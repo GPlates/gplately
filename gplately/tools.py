@@ -365,7 +365,7 @@ def read_rotation_file_pandas(rotation_file_paths):
             "anchor_plate_id",
             "comment",
         ],
-        delim_whitespace=True,
+        sep=r"\s+",
         comment="!",
     )
     with open(rotation_file_paths, "r") as f:
