@@ -29,9 +29,7 @@ on:
         required: true
         type: choice
         options:
-          &supported_python_versions # Conda-forge currently supports Python >=3.10 ...
-          - "3.10"
-          - "3.11"
+          &supported_python_versions # pyGPlates 1.1 with rasterio on conda-forge needs Python >=3.12 ...
           - "3.12"
           - "3.13"
           - "3.14"
@@ -142,9 +140,9 @@ jobs:
         run: echo "date=$(date +%Y-%m-%d)" >> "${GITHUB_OUTPUT}"
 
       - uses: actions/checkout@v4
-      - uses: mamba-org/setup-micromamba@v1
+      - uses: mamba-org/setup-micromamba@v3
         with:
-          micromamba-version: "1.5.8-0"
+          micromamba-version: "2.10.0-0"
           environment-file: tests-dir/test-env.yml
           create-args: >-
             python=${{ env.TEST_PYTHON_VERSION }}
