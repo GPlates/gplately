@@ -1393,10 +1393,9 @@
     <span class="k">try</span><span class="p">:</span>
         <span class="n">features</span> <span class="o">=</span> <span class="n">_FeaturesFunctionArgument</span><span class="p">(</span><span class="n">features</span><span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
         <span class="n">geometries</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">except</span> <span class="ne">Exception</span> <span class="k">as</span> <span class="n">err</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">str</span><span class="p">(</span><span class="n">err</span><span class="p">)</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s2">"Python argument types in"</span><span class="p">):</span>
-            <span class="c1"># Not a Boost.Python.ArgumentError</span>
-            <span class="k">raise</span> <span class="n">err</span>
+    <span class="k">except</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">ArgumentError</span><span class="p">:</span>
+        <span class="c1"># Not features (eg, geometries, or reconstructed geometries). Caught by its class, not its</span>
+        <span class="c1"># message: pyGPlates 1.1.0rc1 changed the message's first line, which this once checked.</span>
         <span class="n">geometries</span> <span class="o">=</span> <span class="n">pygplates_to_shapely</span><span class="p">(</span>
             <span class="n">features</span><span class="p">,</span>
             <span class="n">tessellate_degrees</span><span class="o">=</span><span class="n">tessellate_degrees</span><span class="p">,</span>
