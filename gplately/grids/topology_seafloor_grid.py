@@ -1418,11 +1418,11 @@ class TopologySeafloorGrid(object):
         # have been deactivated (subducted forward in time or consumed by MOR backward in time).
         while True:
 
-            # Get *all* (active and inactive) points at the current time step.
+            # Get the currently *active* points, at their reconstructed positions at the current time step.
             #
-            # This is the same size as 'points', which is either the initial ocean points at `time=max_time` or the MOR seed points at `time`.
-            # Here 'current_points', despite being the same size, differs in that any *inactive* points at the current time
-            # are None and the *active* points are at their reconstructed position at the current time.
+            # These are a subset of 'points' (either the initial ocean points at `time=max_time` or the MOR seed points at `time`).
+            # Inactive points are left out, and 'get_current_active_point_indices()' (below) gives the indices of the
+            # active ones into 'points'.
             active_points = topology_reconstruction.get_current_active_points()
 
             # logger.debug(
@@ -1443,13 +1443,15 @@ class TopologySeafloorGrid(object):
 
                 # Get the indices of the currently *active* points into all the points (active and inactive).
                 #
-                # Note: Points that are None represent currently *inactive* points.
+                # Note: Points whose indices are missing are currently *inactive*.
                 #       These are points that have either:
                 #         1) not been activated yet because the current time is older than their appearance time, or
                 #         2) have been deactivated because the current time is younger than their dissappearance time, or
-                #         3) have been deactivated through collision detection (ie, collided with a continent or trench).
+                #         3) have been deactivated by the reconstruction: they were consumed at a converging plate boundary
+                #            (their plate resolved at the next time step no longer contains them), they fell outside
+                #            all topologies, or they fell inside the continent mask.
                 #       However, note that (2) does not apply here because the points currently don't have a hardwired disappearance time
-                #       (it's implicitly '-inf'). Instead we rely on collision detection to deactivate points.
+                #       (it's implicitly '-inf'). Instead we rely on the reconstruction (3) to deactivate points.
                 #       And note that (1) does not really apply here either, because the initial ocean seed points all exist at the
                 #       start time 'from_time=max_time' and all MOR seed points created at 'from_time' also exist at 'from_time'.
                 #
