@@ -263,6 +263,10 @@ class ReconstructByTopologies(object):
                 curr_resolved_networks,
             )
         )
+        # For rigid plates, find *all* those containing each point, so that where rigid plates overlap the smallest one
+        # can be chosen (below). A plate drawn inside a larger one, without a hole for it, is presumably meant to be carved
+        # out of the larger one. (Asking for the first hit with the polygons sorted smallest first would not do this:
+        # the spatial tree fills a node lying entirely inside a large plate with that plate, and stops.)
         curr_active_point_resolved_boundaries = (
             _ptt.utils.points_in_polygons.find_polygons_using_points_spatial_tree(
                 curr_active_points,
@@ -272,8 +276,13 @@ class ReconstructByTopologies(object):
                     for resolved_topology in curr_resolved_boundaries
                 ],
                 curr_resolved_boundaries,
+                all_polygons=True,
             )
         )
+        curr_resolved_boundary_areas = {
+            resolved_topology: resolved_topology.get_resolved_boundary().get_area()
+            for resolved_topology in curr_resolved_boundaries
+        }
 
         if len(curr_active_point_resolved_networks) != len(
             curr_active_point_resolved_boundaries
@@ -309,9 +318,15 @@ class ReconstructByTopologies(object):
                 index
             ]
             if curr_active_point_resolved_topology is None:
-                curr_active_point_resolved_topology = (
+                # Where rigid plates overlap, the smallest one containing the point wins.
+                curr_active_point_containing_boundaries = (
                     curr_active_point_resolved_boundaries[index]
                 )
+                if curr_active_point_containing_boundaries:
+                    curr_active_point_resolved_topology = min(
+                        curr_active_point_containing_boundaries,
+                        key=curr_resolved_boundary_areas.__getitem__,
+                    )
 
             # See if current active point fell outside all current resolved topologies.
             if curr_active_point_resolved_topology is None:
