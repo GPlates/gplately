@@ -913,15 +913,25 @@ class ReconstructByTopologies(object):
             polygons (no velocities are calculated from them), so its motion doesn't matter.
             """
             pinned_feature = feature.clone()
-            pinned_feature.set_enumeration(
-                pygplates.PropertyName.gpml_reconstruction_method, "ByPlateId"  # type: ignore
+            # Reconstruct it by plate ID. Remove the reconstruction method (rather than set it to 'ByPlateId') since many
+            # feature types don't allow that property (eg, gpml:Fault, gpml:Coastline, gpml:Suture), and absent it means 'ByPlateId'.
+            pinned_feature.remove(pygplates.PropertyName.gpml_reconstruction_method)  # type: ignore
+            # Note: Don't verify against the information model. The feature already has a geometry with this property name,
+            #       but files can hold property names that the feature type doesn't list.
+            pinned_feature.set_reconstruction_plate_id(
+                self.anchor_plate_id,
+                verify_information_model=pygplates.VerifyInformationModel.no,  # type: ignore
             )
-            pinned_feature.set_reconstruction_plate_id(self.anchor_plate_id)
             pinned_feature.set_valid_time(
                 pygplates.GeoTimeInstant.create_distant_past(),  # type: ignore
                 pygplates.GeoTimeInstant.create_distant_future(),  # type: ignore
+                verify_information_model=pygplates.VerifyInformationModel.no,  # type: ignore
             )
-            pinned_feature.set_geometry(geometry, geometry_property_name)
+            pinned_feature.set_geometry(
+                geometry,
+                geometry_property_name,
+                verify_information_model=pygplates.VerifyInformationModel.no,  # type: ignore
+            )
             return pinned_feature
 
     class _NextTopologicalFeatures(object):
