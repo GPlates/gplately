@@ -145,6 +145,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlateReconstruction_object` argument has been deprecated, use `plate_reconstruction` instead",
                     DeprecationWarning,
+                    stacklevel=2,
                 )
                 # See if 'plate_reconstruction' is also specified (as first positional argument or a keyword argument).
                 if len(args) >= 1 or "plate_reconstruction" in kwargs:
@@ -175,6 +176,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlotTopologies_object` argument has been deprecated, use `continent_polygon_features` instead",
                     DeprecationWarning,
+                    stacklevel=2,
                 )
                 # Get the features from the PlotTopologies object
                 # (not the reconstructed geometries at a specific time, as it was previously used for).
@@ -194,6 +196,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`subduction_collision_parameters` keyword argument has been deprecated, it is no longer used",
                     DeprecationWarning,
+                    stacklevel=2,
                 )
 
             #
@@ -203,6 +206,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`zval_names` keyword argument has been deprecated, it is no longer used",
                     DeprecationWarning,
+                    stacklevel=2,
                 )
 
             init(self, *args, **kwargs)
