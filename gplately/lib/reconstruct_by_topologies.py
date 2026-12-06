@@ -333,10 +333,33 @@ class ReconstructByTopologies(object):
 
         # The *next* topology features and their topological section features.
         next_topological_features = self._NextTopologicalFeatures(next_time)
+        # Map of each *next* topology boundary feature to the current resolved topology it was created from.
+        map_next_topology_boundary_feature_to_curr_resolved_topology = {}
+        # Current resolved topologies that could not be carried to the next time, and why.
+        curr_resolved_topology_failures = {}
         # For each current resolved topology, create a corresponding *next* topological boundary feature and
         # all the topological section features referenced by them.
         for curr_resolved_topology in curr_active_resolved_topologies:
-            next_topological_features.add_current_topology(curr_resolved_topology)
+            try:
+                next_topology_boundary_feature = (
+                    next_topological_features.add_current_topology(
+                        curr_resolved_topology
+                    )
+                )
+            except (RuntimeError, pygplates.GPlatesError) as error:  # type: ignore
+                # One unusual topology shouldn't abort the whole reconstruction (which may be hours into a gridding run).
+                # Its points get deactivated below, as for a topology that cannot be resolved at the next time.
+                #
+                # Note: Any section features already added for it are harmless (nothing references them).
+                curr_resolved_topology_failures[curr_resolved_topology] = (
+                    "its boundary could not be rebuilt for the next time ({}: {})".format(
+                        type(error).__name__, error
+                    )
+                )
+                continue
+            map_next_topology_boundary_feature_to_curr_resolved_topology[
+                next_topology_boundary_feature
+            ] = curr_resolved_topology
 
         # Resolve the topologies to the *next* time step.
         next_topological_snapshot = pygplates.TopologicalSnapshot(  # type: ignore
@@ -346,28 +369,19 @@ class ReconstructByTopologies(object):
             next_time,
         )
 
-        # First, map the *next* *boundary* features to their indices into 'next_topological_boundary_features'.
-        #
-        # This will also be the indices into 'curr_active_resolved_topologies' (due to order of insertion).
-        map_next_topology_boundary_feature_to_index = {
-            next_topology_feature: index
-            for index, next_topology_feature in enumerate(
-                next_topological_features.next_topological_boundary_features
-            )
-        }
-        #
-        # Then, map each current resolved topology to its next resolved topology.
+        # Map each current resolved topology to its next resolved topology.
         map_curr_to_next_resolved_topologies = {}
         for (
             next_resolved_topology
         ) in next_topological_snapshot.get_resolved_topologies():
-            index = map_next_topology_boundary_feature_to_index.get(
-                next_resolved_topology.get_feature()
+            curr_resolved_topology = (
+                map_next_topology_boundary_feature_to_curr_resolved_topology.get(
+                    next_resolved_topology.get_feature()
+                )
             )
             # It's possible that the next topology could not get resolved at the next time step.
             # This generally shouldn't happen though.
-            if index is not None:
-                curr_resolved_topology = curr_active_resolved_topologies[index]
+            if curr_resolved_topology is not None:
                 map_curr_to_next_resolved_topologies[curr_resolved_topology] = (
                     next_resolved_topology
                 )
@@ -387,21 +401,42 @@ class ReconstructByTopologies(object):
             )
             if next_resolved_topology is None:
                 # The current topology could not be resolved to the next time step.
-                # So we deactivate all points that it contains. This generally shouldn't happen though.
-                self._point_is_currently_active[
-                    curr_resolved_topology_active_point_indices
-                ] = False
+                # So we deactivate all points that it contains. This generally shouldn't happen though
+                # (it happened in none of about 180,000 topology-steps over 11 plate models).
+                self._deactivate_topology_points(
+                    curr_resolved_topology,
+                    curr_resolved_topology_active_point_indices,
+                    curr_resolved_topology_failures.get(
+                        curr_resolved_topology,
+                        "it could not be resolved at the next time",
+                    ),
+                    current_time,
+                    next_time,
+                )
                 continue
 
             # Get the boundary polygon of the next resolved topology.
             #
             # If the next resolved topology is consistent with the current resolved topology then we're fine,
             # otherwise we need to replace the boundary of the next resolved topology with something more consistent.
-            next_resolved_topology_boundary = self._NextTopologicalBoundary(
-                curr_resolved_topology,
-                next_resolved_topology,
-                self.plate_reconstruction.rotation_model,
-            ).get_next_resolved_topology_boundary()
+            try:
+                next_resolved_topology_boundary = self._NextTopologicalBoundary(
+                    curr_resolved_topology,
+                    next_resolved_topology,
+                    self.plate_reconstruction.rotation_model,
+                ).get_next_resolved_topology_boundary()
+            except (RuntimeError, pygplates.GPlatesError) as error:  # type: ignore
+                # As above, one unusual topology shouldn't abort the whole reconstruction.
+                self._deactivate_topology_points(
+                    curr_resolved_topology,
+                    curr_resolved_topology_active_point_indices,
+                    "its boundary at the next time could not be built ({}: {})".format(
+                        type(error).__name__, error
+                    ),
+                    current_time,
+                    next_time,
+                )
+                continue
 
             # Iterate over the currently active points contained by the current resolved topology.
             for point_index in curr_resolved_topology_active_point_indices:
@@ -409,10 +444,13 @@ class ReconstructByTopologies(object):
                 # Reconstruct the currently active point from its position at current time to its position at the next time step.
                 curr_active_point = self._all_current_points[point_index]
                 # This should not return None because the currently active point has previously been determined to be inside
-                # the current resolved topology (in the previous time step).
+                # the current resolved topology (in the previous time step). But if it does, the point can't be moved, so deactivate it.
                 next_active_point = curr_resolved_topology.reconstruct_point(
                     curr_active_point, next_time
                 )
+                if next_active_point is None:
+                    self._point_is_currently_active[point_index] = False
+                    continue
 
                 # See if the location (of the current active point) reconstructed to the *next* time step
                 # is inside the current topology resolved to the *next* time step.
@@ -429,6 +467,32 @@ class ReconstructByTopologies(object):
                 # The current active point was not consumed by a plate boundary.
                 # So update its position.
                 self._all_current_points[point_index] = next_active_point
+
+    def _deactivate_topology_points(
+        self,
+        curr_resolved_topology,
+        curr_resolved_topology_active_point_indices,
+        reason,
+        current_time,
+        next_time,
+    ):
+        """Deactivate the active points of a topology that cannot be carried to the next time, and log why."""
+
+        self._point_is_currently_active[curr_resolved_topology_active_point_indices] = (
+            False
+        )
+
+        feature = curr_resolved_topology.get_feature()
+        logger.warning(
+            "Reconstructing from %g to %g Ma: deactivated %d point(s) in topology '%s' (plate %s, feature ID %s): %s.",
+            current_time,
+            next_time,
+            len(curr_resolved_topology_active_point_indices),
+            feature.get_name(),
+            feature.get_reconstruction_plate_id(None),
+            feature.get_feature_id().get_string(),
+            reason,
+        )
 
     def _activate_deactivate_points_using_their_begin_end_times(self):
         current_time = self.get_current_time()
@@ -755,6 +819,8 @@ class ReconstructByTopologies(object):
                 ),
             )
             self.next_topological_boundary_features.append(next_boundary_feature)
+
+            return next_boundary_feature
 
     class _NextTopologicalBoundary(object):
         """The next resolved topology boundary.
