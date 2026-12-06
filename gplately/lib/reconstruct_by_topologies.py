@@ -379,8 +379,19 @@ class ReconstructByTopologies(object):
             map_curr_resolved_topology_to_active_point_indices.keys()
         )
 
+        # Decides which plates can't be trusted to place things at the next time (and extrapolates what they move).
+        next_time_placement = self._NextTimePlacement(
+            self.plate_reconstruction,
+            curr_topological_snapshot,
+            current_time - self._reconstruction_time_step,  # the previous time
+            current_time,
+            next_time,
+        )
+
         # The *next* topology features and their topological section features.
-        next_topological_features = self._NextTopologicalFeatures(next_time)
+        next_topological_features = self._NextTopologicalFeatures(
+            next_time, next_time_placement
+        )
         # Map of each *next* topology boundary feature to the current resolved topology it was created from.
         map_next_topology_boundary_feature_to_curr_resolved_topology = {}
         # Current resolved topologies that could not be carried to the next time, and why.
@@ -472,6 +483,7 @@ class ReconstructByTopologies(object):
                     curr_resolved_topology,
                     next_resolved_topology,
                     self.plate_reconstruction.rotation_model,
+                    next_time_placement,
                 ).get_next_resolved_topology_boundary()
             except (RuntimeError, pygplates.GPlatesError) as error:  # type: ignore
                 # As above, one unusual topology shouldn't abort the whole reconstruction.
@@ -486,16 +498,63 @@ class ReconstructByTopologies(object):
                 )
                 continue
 
+            # How to move the topology's points to the next time.
+            #
+            # If its plate (or, for a deforming network, the plate of any of its boundary sections) can't be trusted at the
+            # next time then each point instead continues its motion over the previous time step for one more step:
+            # by the plate's stage rotation (rigid plate), or along each point's own previous motion (deforming network,
+            # whose deformation pyGPlates calculates from the plates of its nearby vertices).
+            #
+            # Note: A network's own plate ID is not used (it needn't name a plate that moves it).
+            extrapolation_rotation = None
+            extrapolate_each_point = False
+            if isinstance(
+                curr_resolved_topology, pygplates.ResolvedTopologicalNetwork  # type: ignore
+            ):
+                extrapolate_each_point = (
+                    next_time_placement.is_topology_boundary_untrusted(
+                        curr_resolved_topology
+                    )
+                )
+            else:
+                plate_id = (
+                    curr_resolved_topology.get_feature().get_reconstruction_plate_id(
+                        None
+                    )
+                )
+                if plate_id is not None and next_time_placement.is_plate_untrusted(
+                    plate_id
+                ):
+                    extrapolation_rotation = (
+                        next_time_placement.get_rigid_plate_extrapolation_rotation(
+                            plate_id
+                        )
+                    )
+
             # Iterate over the currently active points contained by the current resolved topology.
             for point_index in curr_resolved_topology_active_point_indices:
 
                 # Reconstruct the currently active point from its position at current time to its position at the next time step.
                 curr_active_point = self._all_current_points[point_index]
-                # This should not return None because the currently active point has previously been determined to be inside
-                # the current resolved topology (in the previous time step). But if it does, the point can't be moved, so deactivate it.
-                next_active_point = curr_resolved_topology.reconstruct_point(
-                    curr_active_point, next_time
-                )
+                if extrapolation_rotation is not None:
+                    next_active_point = extrapolation_rotation * curr_active_point
+                elif extrapolate_each_point:
+                    previous_active_point = curr_resolved_topology.reconstruct_point(
+                        curr_active_point, next_time_placement.previous_time
+                    )
+                    next_active_point = (
+                        next_time_placement.extrapolate_point(
+                            previous_active_point, curr_active_point
+                        )
+                        if previous_active_point is not None
+                        else None
+                    )
+                else:
+                    next_active_point = curr_resolved_topology.reconstruct_point(
+                        curr_active_point, next_time
+                    )
+                # This should not be None because the currently active point has previously been determined to be inside
+                # the current resolved topology (in the previous time step). But if it is, the point can't be moved, so deactivate it.
                 if next_active_point is None:
                     self._point_is_currently_active[point_index] = False
                     continue
@@ -638,6 +697,233 @@ class ReconstructByTopologies(object):
             curr_active_point_indices[np.where(mask_values >= 0.5)[0]]
         ] = False
 
+    class _NextTimePlacement(object):
+        """Decides which plates can't be trusted to place things at the next time, and extrapolates what they would move.
+
+        A plate's rotation at the next time is not trusted if the plate had a resolved topology at the current time but has
+        none at the next time (the plate has ended, so nobody need have checked its rotations beyond that), or if the
+        rotation model has no rotation for it at the next time (pyGPlates then uses the identity rotation, ie, places it at
+        its present-day position). In some models such a rotation jumps thousands of kms in one step (eg, the Paleotethys
+        plate at 275 Ma in Merdith2021 and Zahirovic2022), throwing the plate's points, and its boundary sections, across
+        other plates.
+
+        Note: A topology *feature* ending before the next time is not a trigger. Models routinely split a persistent plate
+        into a series of short-lived topology features, so a feature ends at nearly every step while its plate carries on
+        (at 1 Myr steps, about 3,600 times in 1000 steps of Merdith2021, with a jump in only 8 of them). And the jumps of a
+        plate that carries on (up to a few hundred kms per Myr, at times where many plates change motion at once) are
+        the rotation model's own motion, which moves a plate's points and its boundary sections together.
+
+        Anything that such a plate moves is instead extrapolated: it continues its motion over the previous time step
+        (from the previous time to the current time) for one more step.
+        """
+
+        def __init__(
+            self,
+            plate_reconstruction,
+            curr_topological_snapshot,
+            previous_time,
+            current_time,
+            next_time,
+        ):
+            self.rotation_model = plate_reconstruction.rotation_model
+            self.anchor_plate_id = self.rotation_model.get_default_anchor_plate_id()
+            self.previous_time = previous_time
+            self.current_time = current_time
+            self.next_time = next_time
+
+            # The plates that have resolved topologies at the current and next times.
+            self._curr_topology_plate_ids = self._get_topology_plate_ids(
+                curr_topological_snapshot
+            )
+            # Note: The next step resolves the topologies at this next time anyway (as its current time),
+            #       and PlateReconstruction keeps the last snapshot it resolved, so this costs no extra resolve.
+            self._next_topology_plate_ids = self._get_topology_plate_ids(
+                plate_reconstruction.topological_snapshot(
+                    next_time, include_topological_slab_boundaries=False
+                )
+            )
+
+            # Cache of whether each plate (that has been asked about) is untrusted at the next time.
+            self._is_plate_untrusted = {}
+
+        @staticmethod
+        def _get_topology_plate_ids(topological_snapshot):
+            plate_ids = set()
+            for resolved_topology in topological_snapshot.get_resolved_topologies(
+                pygplates.ResolveTopologyType.boundary  # type: ignore
+                | pygplates.ResolveTopologyType.network  # type: ignore
+            ):
+                plate_id = resolved_topology.get_feature().get_reconstruction_plate_id(
+                    None
+                )
+                if plate_id is not None:
+                    plate_ids.add(plate_id)
+            return plate_ids
+
+        def is_plate_untrusted(self, plate_id):
+            """Whether the rotation of the plate at the next time can't be trusted (see the class docstring)."""
+            is_untrusted = self._is_plate_untrusted.get(plate_id)
+            if is_untrusted is None:
+                is_untrusted = (
+                    plate_id in self._curr_topology_plate_ids
+                    and plate_id not in self._next_topology_plate_ids
+                ) or (
+                    self.rotation_model.get_rotation(
+                        self.next_time,
+                        plate_id,
+                        use_identity_for_missing_plate_ids=False,
+                    )
+                    is None
+                )
+                self._is_plate_untrusted[plate_id] = is_untrusted
+            return is_untrusted
+
+        @staticmethod
+        def get_feature_plate_ids(feature):
+            """The plates that move a (topological section) feature, according to its reconstruction method.
+
+            A feature reconstructed by half-stage rotation (eg, a mid-ocean ridge) moves with both its left and right plates.
+            Note: This goes by the reconstruction method, not the feature type (a mid-ocean ridge can be reconstructed by
+            plate ID, and features of other types can be reconstructed by half-stage rotation).
+            """
+            reconstruction_method = feature.get_enumeration(
+                pygplates.PropertyName.gpml_reconstruction_method, "ByPlateId"  # type: ignore
+            )
+            if reconstruction_method.startswith("HalfStageRotation"):
+                plate_ids = (feature.get_left_plate(None), feature.get_right_plate(None))
+            else:
+                plate_ids = (feature.get_reconstruction_plate_id(None),)
+            return [plate_id for plate_id in plate_ids if plate_id is not None]
+
+        def is_feature_untrusted(self, feature):
+            """Whether any plate that moves the (topological section) feature is untrusted at the next time."""
+            return any(
+                self.is_plate_untrusted(plate_id)
+                for plate_id in self.get_feature_plate_ids(feature)
+            )
+
+        def is_topology_boundary_untrusted(self, resolved_topology):
+            """Whether the plate of any boundary section of the resolved topology is untrusted at the next time."""
+            for boundary_sub_segment in resolved_topology.get_boundary_sub_segments():
+                # A topological *line* section is moved by the features of its own sub-segments.
+                line_sub_segments = boundary_sub_segment.get_sub_segments()
+                if line_sub_segments:
+                    if any(
+                        self.is_feature_untrusted(line_sub_segment.get_feature())
+                        for line_sub_segment in line_sub_segments
+                    ):
+                        return True
+                elif self.is_feature_untrusted(boundary_sub_segment.get_feature()):
+                    return True
+            return False
+
+        def get_rigid_plate_extrapolation_rotation(self, plate_id):
+            """The plate's stage rotation over the previous step (previous time to current time), to apply once more."""
+            return self.rotation_model.get_rotation(
+                self.current_time, plate_id, self.previous_time
+            )
+
+        @staticmethod
+        def extrapolate_point(previous_point, current_point):
+            """Continue a point's motion from the previous to the current time for one more step (along a great circle)."""
+            if previous_point == current_point:
+                return current_point
+            return pygplates.FiniteRotation(previous_point, current_point) * current_point  # type: ignore
+
+        def extrapolate_geometry(self, previous_geometry, current_geometry):
+            """Extrapolate each vertex of a geometry (the same geometry at the previous and current times)."""
+            if isinstance(current_geometry, pygplates.PointOnSphere):  # type: ignore
+                return self.extrapolate_point(previous_geometry, current_geometry)
+            if isinstance(current_geometry, pygplates.PolygonOnSphere):  # type: ignore
+                previous_points = previous_geometry.get_exterior_ring_points()
+                current_points = current_geometry.get_exterior_ring_points()
+            else:
+                previous_points = previous_geometry.get_points()
+                current_points = current_geometry.get_points()
+            next_points = [
+                self.extrapolate_point(previous_point, current_point)
+                for previous_point, current_point in zip(previous_points, current_points)
+            ]
+            return type(current_geometry)(next_points)
+
+        def _reconstruct_geometry(self, feature, geometry_property_name, time):
+            """Reconstruct the feature's first geometry with the property name to the time (even outside its valid time)."""
+            if not feature.is_valid_at_time(time):
+                feature = feature.clone()
+                feature.set_valid_time(
+                    pygplates.GeoTimeInstant.create_distant_past(),  # type: ignore
+                    pygplates.GeoTimeInstant.create_distant_future(),  # type: ignore
+                )
+            for reconstructed_geometry in pygplates.ReconstructSnapshot(  # type: ignore
+                feature, self.rotation_model, time
+            ).get_reconstructed_geometries(same_order_as_reconstructable_features=True):
+                if reconstructed_geometry.get_property().get_name() == geometry_property_name:
+                    return reconstructed_geometry.get_reconstructed_geometry()
+            raise RuntimeError(
+                "Unable to reconstruct the geometry '{}' of a topological section.".format(
+                    geometry_property_name.to_qualified_string()
+                )
+            )
+
+        def extrapolate_feature_geometry(self, feature, geometry_property_name):
+            """The feature's geometry (first one with the property name) extrapolated to the next time."""
+            return self.extrapolate_geometry(
+                self._reconstruct_geometry(feature, geometry_property_name, self.previous_time),
+                self._reconstruct_geometry(feature, geometry_property_name, self.current_time),
+            )
+
+        def _reconstruct_single_geometry(self, feature, time):
+            """Reconstruct a feature holding a single geometry to the time (even outside its valid time)."""
+            if not feature.is_valid_at_time(time):
+                feature = feature.clone()
+                feature.set_valid_time(
+                    pygplates.GeoTimeInstant.create_distant_past(),  # type: ignore
+                    pygplates.GeoTimeInstant.create_distant_future(),  # type: ignore
+                )
+            reconstructed_geometries = pygplates.ReconstructSnapshot(  # type: ignore
+                feature, self.rotation_model, time
+            ).get_reconstructed_geometries()
+            if len(reconstructed_geometries) != 1:
+                raise RuntimeError("Expected a single reconstructed geometry.")
+            return reconstructed_geometries[0].get_reconstructed_geometry()
+
+        def get_next_points_of_present_day_feature(self, feature):
+            """The points, at the next time, of a feature holding a single geometry (at present day).
+
+            Extrapolated if a plate moving it is untrusted at the next time, otherwise reconstructed to the next time.
+            """
+            if self.is_feature_untrusted(feature):
+                next_geometry = self.extrapolate_geometry(
+                    self._reconstruct_single_geometry(feature, self.previous_time),
+                    self._reconstruct_single_geometry(feature, self.current_time),
+                )
+            else:
+                next_geometry = self._reconstruct_single_geometry(feature, self.next_time)
+            if isinstance(next_geometry, pygplates.PointOnSphere):  # type: ignore
+                return [next_geometry]
+            if isinstance(next_geometry, pygplates.PolygonOnSphere):  # type: ignore
+                return list(next_geometry.get_exterior_ring_points())
+            return list(next_geometry.get_points())
+
+        def create_pinned_feature(self, feature, geometry_property_name, geometry):
+            """A copy of the feature holding the geometry where it is (at the next time), pinned to the anchor plate.
+
+            Reconstructed by the anchor plate (by plate ID, whatever the feature's own reconstruction method), the geometry
+            stays where it is at any time. That's all the next topologies need of it: they are only used for their boundary
+            polygons (no velocities are calculated from them), so its motion doesn't matter.
+            """
+            pinned_feature = feature.clone()
+            pinned_feature.set_enumeration(
+                pygplates.PropertyName.gpml_reconstruction_method, "ByPlateId"  # type: ignore
+            )
+            pinned_feature.set_reconstruction_plate_id(self.anchor_plate_id)
+            pinned_feature.set_valid_time(
+                pygplates.GeoTimeInstant.create_distant_past(),  # type: ignore
+                pygplates.GeoTimeInstant.create_distant_future(),  # type: ignore
+            )
+            pinned_feature.set_geometry(geometry, geometry_property_name)
+            return pinned_feature
+
     class _NextTopologicalFeatures(object):
         """The *next* topology boundary features and their topological section features.
 
@@ -645,9 +931,11 @@ class ReconstructByTopologies(object):
         with their valid time periods modified (if needed) to include the *next* time.
         """
 
-        def __init__(self, next_time):
+        def __init__(self, next_time, next_time_placement):
 
             self.next_time = next_time
+            # Decides which section features can't be placed at the next time by their plates (and extrapolates them).
+            self._next_time_placement = next_time_placement
             # All topology *boundary* features and their referenced topological *section* features ready to be resolved at the next time.
             #
             # Note: Topological *section* features can include topological lines.
@@ -706,8 +994,26 @@ class ReconstructByTopologies(object):
                                 # Line section must be a ReconstructedFeatureGeometry (ie, can't be ResolvedTopologicalLine)
                                 # since a topological line cannot have sections that are also topological lines.
 
+                                # If a plate moving the feature can't be trusted at 'next_time' then use a copy of the feature
+                                # holding its geometry extrapolated to 'next_time'.
+                                if self._next_time_placement.is_feature_untrusted(
+                                    curr_line_section_feature
+                                ):
+                                    curr_line_section_geometry_property_name = (
+                                        curr_line_sub_segment.get_topological_section()
+                                        .get_property()
+                                        .get_name()
+                                    )
+                                    next_line_section_feature = self._next_time_placement.create_pinned_feature(
+                                        curr_line_section_feature,
+                                        curr_line_section_geometry_property_name,
+                                        self._next_time_placement.extrapolate_feature_geometry(
+                                            curr_line_section_feature,
+                                            curr_line_section_geometry_property_name,
+                                        ),
+                                    )
                                 # If feature is not valid at 'next_time' then clone the feature and set a valid time that includes 'next_time'.
-                                if not curr_line_section_feature.is_valid_at_time(
+                                elif not curr_line_section_feature.is_valid_at_time(
                                     self.next_time
                                 ):
                                     next_line_section_feature = (
@@ -791,8 +1097,26 @@ class ReconstructByTopologies(object):
 
                     else:  # boundary section is a ReconstructedFeatureGeometry ...
 
+                        # If a plate moving the feature can't be trusted at 'next_time' then use a copy of the feature
+                        # holding its geometry extrapolated to 'next_time'.
+                        if self._next_time_placement.is_feature_untrusted(
+                            curr_boundary_section_feature
+                        ):
+                            curr_boundary_section_geometry_property_name = (
+                                curr_boundary_sub_segment.get_topological_section()
+                                .get_property()
+                                .get_name()
+                            )
+                            next_boundary_section_feature = self._next_time_placement.create_pinned_feature(
+                                curr_boundary_section_feature,
+                                curr_boundary_section_geometry_property_name,
+                                self._next_time_placement.extrapolate_feature_geometry(
+                                    curr_boundary_section_feature,
+                                    curr_boundary_section_geometry_property_name,
+                                ),
+                            )
                         # If feature is not valid at 'next_time' then clone the feature and set a valid time that includes 'next_time'.
-                        if not curr_boundary_section_feature.is_valid_at_time(
+                        elif not curr_boundary_section_feature.is_valid_at_time(
                             self.next_time
                         ):
                             next_boundary_section_feature = (
@@ -907,9 +1231,14 @@ class ReconstructByTopologies(object):
         MAX_NUM_INTERSECTIONS = 5
 
         def __init__(
-            self, curr_resolved_topology, next_resolved_topology, rotation_model
+            self,
+            curr_resolved_topology,
+            next_resolved_topology,
+            rotation_model,
+            next_time_placement,
         ):
 
+            self.next_time_placement = next_time_placement
             self.curr_resolved_topology = curr_resolved_topology
             self.next_resolved_topology = next_resolved_topology
 
@@ -1017,38 +1346,16 @@ class ReconstructByTopologies(object):
                         self.curr_time,
                     )
 
-                    # The resolved sub-segment feature is valid at the 'curr_time' but not necessarily at 'next_time'.
-                    # If not valid at 'next_time' then set a valid time that includes 'next_time'.
-                    if not curr_boundary_sub_segment_feature.is_valid_at_time(
-                        self.next_time
-                    ):
-                        curr_boundary_sub_segment_feature.set_valid_time(
-                            pygplates.GeoTimeInstant.create_distant_past(), 0.0  # type: ignore
-                        )
-
-                    # Reconstruct to 'next_time' (from present day).
-                    next_boundary_sub_segment_reconstructed_geometries = (
-                        pygplates.ReconstructSnapshot(  # type: ignore
-                            curr_boundary_sub_segment_feature,
-                            self.rotation_model,
-                            self.next_time,
-                        ).get_reconstructed_geometries()
-                    )
-
-                    # Should only be one reconstructed geometry.
-                    if len(next_boundary_sub_segment_reconstructed_geometries) != 1:
-                        raise RuntimeError("Expected a single reconstructed geometry.")
-                    next_boundary_sub_segment_reconstructed_geometry = (
-                        next_boundary_sub_segment_reconstructed_geometries[0]
+                    # Move it to 'next_time' (reconstructed, or extrapolated if a plate moving it can't be trusted there).
+                    next_boundary_sub_segment_points = self.next_time_placement.get_next_points_of_present_day_feature(
+                        curr_boundary_sub_segment_feature
                     )
 
                     # Add the (potentially reversed) points of the sub-segment to the next polygon boundary.
                     next_boundary_polygon_points.extend(
-                        reversed(
-                            next_boundary_sub_segment_reconstructed_geometry.get_reconstructed_geometry_points()
-                        )
+                        reversed(next_boundary_sub_segment_points)
                         if curr_boundary_sub_segment_reversal
-                        else next_boundary_sub_segment_reconstructed_geometry.get_reconstructed_geometry_points()
+                        else next_boundary_sub_segment_points
                     )
 
                     continue
@@ -1102,43 +1409,20 @@ class ReconstructByTopologies(object):
                     self.curr_time,
                 )
 
-                # The resolved sub-segment features are valid at the 'curr_time' but not necessarily at 'next_time'.
-                # If not valid at 'next_time' then set a valid time that includes 'next_time'.
-                for feature in curr_boundary_sub_sub_segment_features:
-                    if not feature.is_valid_at_time(self.next_time):
-                        feature.set_valid_time(
-                            pygplates.GeoTimeInstant.create_distant_past(), 0.0  # type: ignore
-                        )
-
-                # Reconstruct to 'next_time' (from present day).
-                next_boundary_sub_sub_segment_reconstructed_geometries = pygplates.ReconstructSnapshot(  # type: ignore
-                    curr_boundary_sub_sub_segment_features,
-                    self.rotation_model,
-                    self.next_time,
-                ).get_reconstructed_geometries(
-                    # Make sure the order is retained...
-                    same_order_as_reconstructable_features=True
-                )
-
-                # The order and length of reconstructed geometries should match that of the features.
-                if len(next_boundary_sub_sub_segment_reconstructed_geometries) != len(
+                # Move each to 'next_time' (reconstructed, or extrapolated if a plate moving it can't be trusted there),
+                # and add its (potentially reversed) points to the next polygon boundary.
+                for feature_index, feature in enumerate(
                     curr_boundary_sub_sub_segment_features
                 ):
-                    raise RuntimeError(
-                        "Expected number of reconstructed geometries to match number of features."
-                    )
-
-                # Add the (potentially reversed) points of the sub-segments to the next polygon boundary.
-                for (
-                    feature_index,
-                    sub_sub_segment_reconstructed_geometry,
-                ) in enumerate(next_boundary_sub_sub_segment_reconstructed_geometries):
-                    next_boundary_polygon_points.extend(
-                        reversed(
-                            sub_sub_segment_reconstructed_geometry.get_reconstructed_geometry_points()
+                    next_boundary_sub_sub_segment_points = (
+                        self.next_time_placement.get_next_points_of_present_day_feature(
+                            feature
                         )
+                    )
+                    next_boundary_polygon_points.extend(
+                        reversed(next_boundary_sub_sub_segment_points)
                         if curr_boundary_sub_sub_segment_reversals[feature_index]
-                        else sub_sub_segment_reconstructed_geometry.get_reconstructed_geometry_points()
+                        else next_boundary_sub_sub_segment_points
                     )
 
             # Join the (potentially reversed) points of the boundary sub-segments and join them together into a polygon boundary.
