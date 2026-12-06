@@ -64,6 +64,8 @@
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).
 * *(pending)* Improved seafloor seed-point reconstruction algorithm — naturally deactivates seed points at convergent boundaries without empirical velocity/distance thresholds ([#413](https://github.com/GPlates/gplately/pull/413)).
   * There is now one reconstruction method, so these are deprecated: the `subduction_collision_parameters` argument of `TopologySeafloorGrid` and the `use_topological_model` argument of `TopologySeafloorGrid.generate()` (both ignored), and `TopologySeafloorGrid.reconstruct_by_topological_model()` (now an alias of `reconstruct_by_topologies()`).
+  * A seed point that falls outside all topologies (a gap in the plate model) is now deactivated, rather than kept where it is; a warning is logged when a time step loses more than a few such points, since a large gap is usually an error in the plate model.
+  * `gplately.lib.reconstruct_by_topologies.reconstruct_points_by_topologies()` (internal and undocumented) now takes a `PlateReconstruction` in place of a rotation model and topology features, and no longer takes `point_plate_ids` or `detect_collisions`. The function with the old signature remains in `gplately.ptt.utils.reconstruct_by_topologies`.
 * *(pending)* Continental polygon deformation support in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)).
 
 ### Bug Fixes (draft — to be expanded)
