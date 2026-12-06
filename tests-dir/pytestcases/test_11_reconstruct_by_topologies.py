@@ -91,7 +91,11 @@ def _plate_feature(name, plate_id, sections):
     return feature
 
 
-def _two_plate_model(rotation_model, trench_valid_time=(30.0, 0.0)):
+def _two_plate_model(
+    rotation_model,
+    trench_valid_time=(30.0, 0.0),
+    trench_feature_type=pygplates.FeatureType.gpml_subduction_zone,
+):
     """Returns the features of the two plates (and their sections), and the sections by name."""
     sections = {
         # The lines overshoot so that each intersects its neighbours.
@@ -101,7 +105,7 @@ def _two_plate_model(rotation_model, trench_valid_time=(30.0, 0.0)):
             2,
             _densify((-30, 0), (30, 0)),
             valid_time=trench_valid_time,
-            feature_type=pygplates.FeatureType.gpml_subduction_zone,
+            feature_type=trench_feature_type,
         ),
         "W": _line_feature(rotation_model, "W", 1, _densify((-30, -40), (30, -40))),
         "NA": _line_feature(rotation_model, "NA", 1, _densify((20, -50), (20, 10))),
@@ -181,7 +185,17 @@ def test_plate_without_rotation_at_next_time_moves_by_its_previous_motion(tmp_pa
     )
 
 
-def test_trench_without_rotation_at_next_time_moves_by_its_previous_motion(tmp_path):
+@pytest.mark.parametrize(
+    "trench_feature_type",
+    [
+        pygplates.FeatureType.gpml_subduction_zone,
+        # A feature type that doesn't allow a reconstruction method property.
+        pygplates.FeatureType.gpml_fault,
+    ],
+)
+def test_trench_without_rotation_at_next_time_moves_by_its_previous_motion(
+    tmp_path, trench_feature_type
+):
     # Plate B (and its trench) has no rotation at 9 Ma (its rotations stop at 9.5 Ma, as does the trench). Placed at
     # 9 Ma with no rotation, the trench would be at its present-day position (20 degrees west), consuming no points.
     # Instead it continues its motion over the previous step, so the answer is that of the converging trench.
@@ -190,7 +204,11 @@ def test_trench_without_rotation_at_next_time_moves_by_its_previous_motion(tmp_p
         CONVERGING_TRENCH_ROTATIONS[:2]
         + ["2 9.5 90.0 0.0 19.0 0", "2 30.0 90.0 0.0 60.0 0"],
     )
-    features, _ = _two_plate_model(rotation_model, trench_valid_time=(30.0, 9.5))
+    features, _ = _two_plate_model(
+        rotation_model,
+        trench_valid_time=(30.0, 9.5),
+        trench_feature_type=trench_feature_type,
+    )
     active = _reconstruct(rotation_model, features, LONS)
     _assert_moved(active, {-30.0: -29.0, -5.0: -4.0, -3.5: -2.5, 0.5: -1.5, 5.0: 3.0})
 
