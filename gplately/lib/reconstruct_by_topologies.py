@@ -46,6 +46,14 @@ class ReconstructByTopologies(object):
     And this doesn't require plate boundaries to be labelled as converging (ie, subduction zones).
     """
 
+    # A warning is logged when, in one time step, more than this fraction of the active points fall outside all
+    # topologies (and get deactivated), and more than this number of them do. Cracks between topologies (a point or two,
+    # common in some models) stay below both, as does a crack among a small set of points (such as the seed points created at
+    # one time along the ridges), whereas a real gap does not (eg, an inverted topology in one model leaves over 10% of the
+    # globe uncovered for two time steps).
+    UNCOVERED_POINTS_WARNING_FRACTION = 0.001
+    UNCOVERED_POINTS_WARNING_MIN_COUNT = 10
+
     def __init__(
         self,
         plate_reconstruction,
@@ -282,7 +290,14 @@ class ReconstructByTopologies(object):
         # Note: A resolved topology for a currently active point can be None if it fell outside all resolved topologies.
         #       In this case we'll just deactivate the point. Previously we would keep it active but just not reconstruct it
         #       (ie, the current and next positions would be the same). However the point might end up in weird locations.
-        #       So it's best to just remove it. And this shouldn't happen very often at all (for topologies with global coverage).
+        #       Nor would moving it rigidly with a plate ID do: a seafloor point has no plate ID that is right for its whole
+        #       history, and a point of plate 0 would still move when the anchor plate is not 0. Besides, we don't know what
+        #       a gap is or how long it lasts, and a large one is usually an error in the model (eg, an inverted topology),
+        #       so points there can't be trusted anyway. How often it happens depends on the model: rarely, and a point or two
+        #       at a time, in most; but a model with real gaps can lose many points (so a warning is logged below, when the
+        #       loss is large enough not to be a crack between topologies).
+        num_curr_active_points = len(curr_active_points)
+        num_uncovered_points = 0
         for index in range(len(curr_active_points)):
 
             # Index into the active and inactive points 'self._all_current_points'.
@@ -303,6 +318,7 @@ class ReconstructByTopologies(object):
                 # Current point is currently active but it fell outside all resolved topologies.
                 # So we deactivate it.
                 self._point_is_currently_active[curr_point_index] = False
+                num_uncovered_points += 1
 
                 # Continue to next active point.
                 continue
@@ -320,6 +336,23 @@ class ReconstructByTopologies(object):
             map_curr_resolved_topology_to_active_point_indices[
                 curr_active_point_resolved_topology
             ].append(curr_point_index)
+
+        # Warn if enough points fell outside all resolved topologies that it isn't just a crack between topologies.
+        if (
+            num_uncovered_points > self.UNCOVERED_POINTS_WARNING_MIN_COUNT
+            and num_uncovered_points
+            > self.UNCOVERED_POINTS_WARNING_FRACTION * num_curr_active_points
+        ):
+            logger.warning(
+                "Reconstructing from %g to %g Ma: deactivated %d of %d active points (%.2f%%) that fell outside all topologies "
+                "at %g Ma. The topologies leave a gap there, which may be an error in the plate model.",
+                current_time,
+                next_time,
+                num_uncovered_points,
+                num_curr_active_points,
+                100.0 * num_uncovered_points / num_curr_active_points,
+                current_time,
+            )
 
         # Prevent usage since might no longer be representative of the active points because
         # we might've just deactivated some points that fell outside all resolved topologies.
