@@ -350,6 +350,37 @@ def test_pickle_reconstruction_keeps_changes(muller_2019_model, monkeypatch):
     assert pickled_model2.rotation_model.get_rotation(100.0, 801) == m2.rotation_model.get_rotation(100.0, 801)
 
 
+def test_unpickle_gplately_2_0_reconstruction(muller_2019_model):
+    import pickle
+
+    m = gplately.PlateReconstruction(
+        muller_2019_model.get_rotation_model(),
+        muller_2019_model.get_topologies(),
+        muller_2019_model.get_static_polygons(),
+    )
+    # The state GPlately 2.0's __getstate__ gave: the __init__ arguments of the feature collections, not the collections.
+    state = {k: v for k, v in m.__dict__.items() if k != "_rotation_model_from_pickle"}
+    state.update(
+        rotation_model=None,
+        topology_features=None,
+        static_polygons=None,
+        _topological_snapshot=None,
+        _static_polygons_snapshot=None,
+        _anchor_plate_id_pickle=m.anchor_plate_id,
+        _topology_features_pickle=muller_2019_model.get_topologies(),
+        _static_polygons_pickle=muller_2019_model.get_static_polygons(),
+    )
+    old = gplately.PlateReconstruction.__new__(gplately.PlateReconstruction)
+    old.__setstate__(state)
+
+    assert len(old.topology_features) == len(m.topology_features)  # type: ignore
+    assert len(old.static_polygons) == len(m.static_polygons)  # type: ignore
+    assert old.rotation_model.get_rotation(100.0, 701) == m.rotation_model.get_rotation(100.0, 701)  # type: ignore
+    # It pickles (and changes anchor plate) as a current one does.
+    old.anchor_plate_id = 801
+    assert pickle.loads(pickle.dumps(old)).anchor_plate_id == 801
+
+
 def test_copy_reconstruction(muller_2019_model, monkeypatch):
     import copy
 

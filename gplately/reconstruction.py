@@ -186,7 +186,26 @@ class PlateReconstruction(object):
 
         return state
 
+    @staticmethod
+    def _state_from_gplately_2_0(state):
+        """Convert the state of a PlateReconstruction pickled by GPlately 2.0 (eg, in a joblib cache) to the current state.
+
+        GPlately 2.0 didn't pickle the topology features and static polygons: it pickled the __init__ arguments they
+        were loaded from ('_topology_features_pickle' and '_static_polygons_pickle', often filenames), and re-read
+        them when unpickling. Without this they'd be silently None. Its rotation model state is the same as now.
+        """
+        if "_topology_features_pickle" not in state and "_static_polygons_pickle" not in state:
+            return state  # not pickled by GPlately 2.0
+        state = dict(state)
+        state["topology_features"] = _load_FeatureCollection(state.pop("_topology_features_pickle", None))
+        state["static_polygons"] = _load_FeatureCollection(state.pop("_static_polygons_pickle", None))
+        state.setdefault("_rotation_model_from_pickle", None)
+        return state
+
     def __setstate__(self, state):
+        # A PlateReconstruction pickled by GPlately 2.0 has a different state (converted here, kept apart from the rest).
+        state = self._state_from_gplately_2_0(state)
+
         # Extract the anchor plate ID and remove it so that we don't get a 'self._anchor_plate_id_pickle' attribute.
         anchor_plate_id = state.pop("_anchor_plate_id_pickle")
 
