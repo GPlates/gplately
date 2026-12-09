@@ -121,6 +121,16 @@
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_copy_feature_collection</span><span class="p">(</span><span class="n">features</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""A new collection of the same features: a new `pygplates.FeatureCollection` for a feature collection (or a new</span>
+<span class="sd">    list for a list, as PlotTopologies can give a PlateReconstruction for its topology features), else unchanged."""</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span><span class="n">features</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">features</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">list</span><span class="p">(</span><span class="n">features</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">features</span>
+
+
 <div class="viewcode-block" id="PlateReconstruction">
 <a class="viewcode-back" href="../../generated/gplately.PlateReconstruction.html#gplately.PlateReconstruction">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PlateReconstruction</span><span class="p">(</span><span class="nb">object</span><span class="p">):</span>
@@ -186,7 +196,9 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">name</span> <span class="o">=</span> <span class="kc">None</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span> <span class="o">=</span> <span class="n">rotation_model</span>  <span class="c1"># Pickle the __init__ argument (see __getstate__/__setstate__ for details).</span>
+        <span class="c1"># Pickle the __init__ argument, rather than the rotation model, while the rotation model is still the one</span>
+        <span class="c1"># built from it (see __getstate__/__setstate__ for details).</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span> <span class="o">=</span> <span class="n">rotation_model</span>
         <span class="k">if</span> <span class="n">anchor_plate_id</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rotation_model</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">):</span>  <span class="c1"># type: ignore</span>
                 <span class="c1"># Use the default anchor plate of 'rotation_model'.</span>
@@ -201,15 +213,15 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>  <span class="c1"># type: ignore</span>
                 <span class="n">rotation_model</span><span class="p">,</span> <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span>
             <span class="p">)</span>
+        <span class="c1"># The rotation model built from '_rotation_model_pickle' (or from it with another anchor plate).</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_from_pickle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">_topology_features_pickle</span> <span class="o">=</span> <span class="n">topology_features</span>  <span class="c1"># Pickle the __init__ argument (see __getstate__/__setstate__ for details).</span>
         <span class="c1">#: A `pygplates.FeatureCollection &lt;https://www.gplates.org/docs/pygplates/generated/pygplates.featurecollection#pygplates.FeatureCollection&gt;`__</span>
         <span class="c1">#: object containing topological features like trenches, ridges and transforms.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">topology_features</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">_load_FeatureCollection</span><span class="p">(</span><span class="n">topology_features</span><span class="p">)</span>
         <span class="p">)</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">_static_polygons_pickle</span> <span class="o">=</span> <span class="n">static_polygons</span>  <span class="c1"># Pickle the __init__ argument (see __getstate__/__setstate__ for details).</span>
         <span class="c1">#: A `pygplates.FeatureCollection &lt;https://www.gplates.org/docs/pygplates/generated/pygplates.featurecollection#pygplates.FeatureCollection&gt;`__</span>
         <span class="c1">#: object containing the present-day static polygons whose shapes do not change through geological time when reconstructed.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">static_polygons</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
@@ -235,22 +247,26 @@
         <span class="c1"># Save the instance data variables.</span>
         <span class="n">state</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
 
-        <span class="c1"># Set 'rotation_model' to None to avoid pickling it.</span>
-        <span class="c1">#</span>
-        <span class="c1"># Instead we're pickling '_rotation_model_pickle'.</span>
-        <span class="c1"># If that is just rotation filenames then it's faster to rebuild a RotationModel (from files when unpickling)</span>
-        <span class="c1"># than it is to pickle/unpickle a RotationModel.</span>
-        <span class="n">state</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="c1"># Pickle the anchor plate ID since we'll need that when unpickling (if '_rotation_model_pickle' is not a RotationModel).</span>
-        <span class="n">state</span><span class="p">[</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">anchor_plate_id</span>
+        <span class="c1"># The topology features and static polygons are pickled as they are (feature collections), so that features</span>
+        <span class="c1"># added or removed since construction are kept. With pyGPlates 1.1, pickling a feature collection is faster</span>
+        <span class="c1"># than re-reading it from its files: a pickle and unpickle of 7941 topology features (Muller et al. 2019) took</span>
+        <span class="c1"># 0.5 s, against 1.0 s to re-read them, and unpickling alone (what a joblib worker does) 0.3 s.</span>
 
-        <span class="c1"># Set 'topology_features' and 'static_polygons' to None to avoid pickling them.</span>
-        <span class="c1">#</span>
-        <span class="c1"># Instead we're pickling '_topology_features_pickle' and '_static_polygons_pickle'.</span>
-        <span class="c1"># If they are just filenames then it's faster to rebuild FeatureCollection's (from files when unpickling)</span>
-        <span class="c1"># than it is to pickle/unpickle FeatureCollection's.</span>
-        <span class="n">state</span><span class="p">[</span><span class="s2">"topology_features"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="n">state</span><span class="p">[</span><span class="s2">"static_polygons"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="c1"># The rotation model, though, is rebuilt from the __init__ argument '_rotation_model_pickle' when unpickling,</span>
+        <span class="c1"># if it's still the rotation model built from that (or from it with another anchor plate): re-reading a</span>
+        <span class="c1"># rotation file is faster than unpickling a RotationModel (0.16 s against 0.23 s for Muller et al. 2019),</span>
+        <span class="c1"># since a '.rot' file is quick to parse. A rotation model assigned since construction is pickled as it is.</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_from_pickle</span>
+        <span class="p">):</span>
+            <span class="n">state</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="c1"># Pickle the anchor plate ID since we'll need that when unpickling (if '_rotation_model_pickle' is not a RotationModel).</span>
+            <span class="n">state</span><span class="p">[</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">anchor_plate_id</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">state</span><span class="p">[</span><span class="s2">"_rotation_model_pickle"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="n">state</span><span class="p">[</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">state</span><span class="p">[</span><span class="s2">"_rotation_model_from_pickle"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
 
         <span class="c1"># Set the snapshots to None to avoid pickling them (ie, avoids slowing down the pickling).</span>
         <span class="c1">#</span>
@@ -258,27 +274,37 @@
         <span class="n">state</span><span class="p">[</span><span class="s2">"_topological_snapshot"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="n">state</span><span class="p">[</span><span class="s2">"_static_polygons_snapshot"</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
 
-        <span class="c1"># Remove the unpicklable entries.</span>
-        <span class="c1">#</span>
-        <span class="c1"># This includes pygplates reconstructed feature geometries and resolved topological geometries.</span>
-        <span class="c1"># Note: PyGPlates features and features collections (and rotation models) can be pickled though.</span>
-        <span class="c1">#</span>
+        <span class="k">return</span> <span class="n">state</span>
 
+    <span class="nd">@staticmethod</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_state_from_gplately_2_0</span><span class="p">(</span><span class="n">state</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Convert the state of a PlateReconstruction pickled by GPlately 2.0 (eg, in a joblib cache) to the current state.</span>
+
+<span class="sd">        GPlately 2.0 didn't pickle the topology features and static polygons: it pickled the __init__ arguments they</span>
+<span class="sd">        were loaded from ('_topology_features_pickle' and '_static_polygons_pickle', often filenames), and re-read</span>
+<span class="sd">        them when unpickling. Without this they'd be silently None. Its rotation model state is the same as now.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="s2">"_topology_features_pickle"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span> <span class="ow">and</span> <span class="s2">"_static_polygons_pickle"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">state</span>  <span class="c1"># not pickled by GPlately 2.0</span>
+        <span class="n">state</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="n">state</span><span class="p">[</span><span class="s2">"topology_features"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_load_FeatureCollection</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"_topology_features_pickle"</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+        <span class="n">state</span><span class="p">[</span><span class="s2">"static_polygons"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_load_FeatureCollection</span><span class="p">(</span><span class="n">state</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"_static_polygons_pickle"</span><span class="p">,</span> <span class="kc">None</span><span class="p">))</span>
+        <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"_rotation_model_from_pickle"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="k">return</span> <span class="n">state</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">):</span>
+        <span class="c1"># A PlateReconstruction pickled by GPlately 2.0 has a different state (converted here, kept apart from the rest).</span>
+        <span class="n">state</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_state_from_gplately_2_0</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+
         <span class="c1"># Extract the anchor plate ID and remove it so that we don't get a 'self._anchor_plate_id_pickle' attribute.</span>
-        <span class="n">anchor_plate_id</span> <span class="o">=</span> <span class="n">state</span><span class="p">[</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">]</span>
-        <span class="k">del</span> <span class="n">state</span><span class="p">[</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">]</span>
+        <span class="n">anchor_plate_id</span> <span class="o">=</span> <span class="n">state</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"_anchor_plate_id_pickle"</span><span class="p">)</span>
 
         <span class="c1"># Restore the instance data variables.</span>
         <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
 
-        <span class="c1"># Rebuild the pygplates.RotationModel from 'self._rotation_model_pickle'.</span>
-        <span class="c1">#</span>
-        <span class="c1"># If 'self._rotation_model_pickle' is just rotation filenames then it's faster to</span>
-        <span class="c1"># reload a RotationModel from files than it is to pickle/unpickle a RotationModel.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span><span class="p">:</span>
+        <span class="c1"># Rebuild the pygplates.RotationModel from 'self._rotation_model_pickle', unless the rotation model was pickled</span>
+        <span class="c1"># as it is (see __getstate__).</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span><span class="p">:</span>
             <span class="k">if</span> <span class="p">(</span>
                 <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">)</span>
                 <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span><span class="o">.</span><span class="n">get_default_anchor_plate_id</span><span class="p">()</span>
@@ -295,47 +321,27 @@
                     <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_pickle</span><span class="p">,</span>
                     <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
                 <span class="p">)</span>
-        <span class="c1"># else 'self.rotation_model' is None.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_from_pickle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span>
 
-        <span class="c1"># Load the topology features and static polygons.</span>
-        <span class="c1">#</span>
-        <span class="c1"># The pickled attributes could be features and/or filesnames.</span>
-        <span class="c1"># If they are just filenames then it's faster to reload FeatureCollection's</span>
-        <span class="c1"># from files than it is to pickle/unpickle FeatureCollection's.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">topology_features</span> <span class="o">=</span> <span class="n">_load_FeatureCollection</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_topology_features_pickle</span><span class="p">)</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">static_polygons</span> <span class="o">=</span> <span class="n">_load_FeatureCollection</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_static_polygons_pickle</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">__copy__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Return a copy, as :func:`copy.copy` does, whose feature collections are new collections of the same features.</span>
 
-        <span class="c1"># Restore the unpicklable entries.</span>
-        <span class="c1">#</span>
-        <span class="c1"># This includes pygplates reconstructed feature geometries and resolved topological geometries.</span>
-        <span class="c1"># Note: PyGPlates features and features collections (and rotation models) can be pickled though.</span>
-        <span class="c1">#</span>
+<span class="sd">        Adding or removing features in the copy's :py:attr:`topology_features` or :py:attr:`static_polygons` doesn't</span>
+<span class="sd">        affect the original (or the other way round), but the features themselves are shared, so modifying a feature</span>
+<span class="sd">        modifies it in both. The rotation model is shared too (a `pygplates.RotationModel` can't be modified).</span>
 
-<div class="viewcode-block" id="PlateReconstruction.copy">
-<a class="viewcode-back" href="../../generated/gplately.PlateReconstruction.html#gplately.PlateReconstruction.copy">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">copy</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Return a copy of the :py:class:`PlateReconstruction` object.</span>
-<span class="sd">        This is a pure shallow copy, so the copy shares the same underlying data as the original.</span>
-<span class="sd">        For example, if you modify the rotation model of the copy, it will also modify the rotation model of the original.</span>
-<span class="sd">        However, if you assign a new rotation model to the copy, it will not affect the original.</span>
-<span class="sd">        I need this function for a less expensive way to create a copy of the PlateReconstruction object.</span>
+<span class="sd">        Unlike pickling, nothing is re-read from files: copying the PlateReconstruction of a :class:`Raster`</span>
+<span class="sd">        (eg, in ``Raster.clip_by_extent``) once re-read its files.</span>
 <span class="sd">        """</span>
         <span class="bp">cls</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span>
         <span class="n">new_obj</span> <span class="o">=</span> <span class="bp">cls</span><span class="o">.</span><span class="fm">__new__</span><span class="p">(</span><span class="bp">cls</span><span class="p">)</span>
-
-        <span class="c1"># copy __dict__-based attributes, if present</span>
-        <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"__dict__"</span><span class="p">):</span>
-            <span class="n">new_obj</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="p">)</span>
-
-        <span class="c1"># copy __slots__-based attributes, if present (walk the MRO in case</span>
-        <span class="c1"># slots are defined across multiple base classes)</span>
-        <span class="k">for</span> <span class="n">klass</span> <span class="ow">in</span> <span class="bp">cls</span><span class="o">.</span><span class="vm">__mro__</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">slot</span> <span class="ow">in</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">klass</span><span class="p">,</span> <span class="s2">"__slots__"</span><span class="p">,</span> <span class="p">()):</span>
-                <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">slot</span><span class="p">):</span>
-                    <span class="nb">setattr</span><span class="p">(</span><span class="n">new_obj</span><span class="p">,</span> <span class="n">slot</span><span class="p">,</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">slot</span><span class="p">))</span>
-
-        <span class="k">return</span> <span class="n">new_obj</span></div>
-
+        <span class="n">new_obj</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="p">)</span>
+        <span class="n">new_obj</span><span class="o">.</span><span class="n">topology_features</span> <span class="o">=</span> <span class="n">_copy_feature_collection</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">topology_features</span><span class="p">)</span>
+        <span class="n">new_obj</span><span class="o">.</span><span class="n">static_polygons</span> <span class="o">=</span> <span class="n">_copy_feature_collection</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">static_polygons</span><span class="p">)</span>
+        <span class="c1"># The snapshots were made from the original's collections, which the copy's may now diverge from.</span>
+        <span class="n">new_obj</span><span class="o">.</span><span class="n">_topological_snapshot</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">new_obj</span><span class="o">.</span><span class="n">_static_polygons_snapshot</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="k">return</span> <span class="n">new_obj</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">anchor_plate_id</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -352,9 +358,13 @@
         <span class="k">if</span> <span class="n">anchor_plate</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">anchor_plate_id</span><span class="p">:</span>
             <span class="c1"># Update the RotationModel (which is where the anchor plate is stored).</span>
             <span class="c1"># This keeps the same rotation model but just changes the anchor plate.</span>
+            <span class="n">built_from_pickle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_from_pickle</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>  <span class="c1"># type: ignore</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span><span class="p">,</span> <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate</span>
             <span class="p">)</span>
+            <span class="c1"># Same rotations, so pickling can still rebuild it from '_rotation_model_pickle' (see __getstate__).</span>
+            <span class="k">if</span> <span class="n">built_from_pickle</span><span class="p">:</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model_from_pickle</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">rotation_model</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_check_anchor_plate_id</span><span class="p">(</span><span class="nb">id</span><span class="p">):</span>

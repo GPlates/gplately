@@ -2493,7 +2493,7 @@
         <span class="k">assert</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
         <span class="p">),</span> <span class="s2">"The PlateReconstruction object in this Raster object should not be None."</span>
-        <span class="n">ret_raster_obj</span><span class="o">.</span><span class="n">plate_reconstruction</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+        <span class="n">ret_raster_obj</span><span class="o">.</span><span class="n">plate_reconstruction</span> <span class="o">=</span> <span class="n">copy</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">ret_raster_obj</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">rotation_model</span> <span class="o">=</span> <span class="n">rotation_model</span>
         <span class="n">ret_raster_obj</span><span class="o">.</span><span class="n">fill_value</span> <span class="o">=</span> <span class="n">fill_value</span>

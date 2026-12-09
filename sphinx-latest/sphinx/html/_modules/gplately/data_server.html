@@ -278,16 +278,9 @@
                     <span class="p">)</span>
                 <span class="k">else</span><span class="p">:</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model</span> <span class="o">=</span> <span class="n">_RotationModel</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">pmm</span><span class="o">.</span><span class="n">get_rotation_model</span><span class="p">())</span>
+                <span class="c1"># Note: Pickling a pyGPlates object with an attribute set on it (as here) requires pyGPlates 1.1 or later</span>
+                <span class="c1">#       (pyGPlates 1.0 raised "Incomplete pickle support (__getstate_manages_dict__ not set)", gplately#366).</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model</span><span class="o">.</span><span class="n">reconstruction_identifier</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_model_name</span>
-                <span class="c1"># Setting an attribute on a pyGPlates object produces the following error in version 1.0 of pyGPlates:</span>
-                <span class="c1">#   RuntimeError: Incomplete pickle support (__getstate_manages_dict__ not set)</span>
-                <span class="c1">#</span>
-                <span class="c1"># This is fixed in pyGPlates 1.1 (which implements __getstate__ to copy __dict__ just to be sure),</span>
-                <span class="c1"># but until that's released we can just set __getstate_manages_dict__ to True.</span>
-                <span class="c1">#</span>
-                <span class="c1"># This is because it turns out that Boost.Python (used in pyGPlates) copies the __dict__ in its default __getstate__</span>
-                <span class="c1"># so we can just manually set __getstate_manages_dict__ to True (I'm not sure why Boost.Python doesn't set it).</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_rotation_model</span><span class="o">.</span><span class="n">__getstate_manages_dict__</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">Exception</span><span class="p">(</span>
                     <span class="s2">"Unable to get rotation model. The PlateModel object is not initialized in DataServer."</span>

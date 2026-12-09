@@ -275,9 +275,7 @@
                 <span class="p">)</span>
                 <span class="c1"># Get the features from the PlotTopologies object</span>
                 <span class="c1"># (not the reconstructed geometries at a specific time, as it was previously used for).</span>
-                <span class="c1">#</span>
-                <span class="c1"># Note: Prefer filenames over feature collections since it's faster to pickle (see __getstate__/__setstate__ for details).</span>
-                <span class="n">continent_polygon_features</span> <span class="o">=</span> <span class="n">_plot_topologies</span><span class="o">.</span><span class="n">_continents_pickle</span>
+                <span class="n">continent_polygon_features</span> <span class="o">=</span> <span class="n">_plot_topologies</span><span class="o">.</span><span class="n">_continents</span>
                 <span class="k">if</span> <span class="s2">"continent_polygon_features"</span> <span class="ow">in</span> <span class="n">kwargs</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
                         <span class="s2">"Cannot specify a PlotTopologies object and use the 'continent_polygon_features' argument"</span>

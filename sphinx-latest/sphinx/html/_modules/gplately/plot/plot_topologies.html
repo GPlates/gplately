@@ -288,10 +288,6 @@
 <span class="sd">            `Cartopy projection list &lt;https://scitools.org.uk/cartopy/docs/v0.15/crs/projections.html&gt;`__.</span>
 <span class="sd">        """</span>
 
-        <span class="c1"># Pickle the __init__ arguments used to create coastline/continent/COB FeatureCollection's (see __reduce__ for details).</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_coastlines_pickle</span> <span class="o">=</span> <span class="n">coastlines</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_continents_pickle</span> <span class="o">=</span> <span class="n">continents</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_COBs_pickle</span> <span class="o">=</span> <span class="n">COBs</span>
         <span class="c1"># Load the coastline/continent/COB FeatureCollection's.</span>
         <span class="c1">#</span>
         <span class="c1"># These will get used to create reconstructed geometries when the time is updated.</span>
@@ -383,14 +379,13 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">__reduce__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="c1"># Arguments for __init__.</span>
         <span class="c1">#</span>
-        <span class="c1"># Note: Instead of pickling the coastline/continent/COB FeatureCollection's we're pickling the __init__ arguments</span>
-        <span class="c1">#       used to create them. And if they are just filenames then it ends up being faster to rebuild the FeatureCollection's</span>
-        <span class="c1">#       (from files when __init__ is called during unpickling) than it is to pickle/unpickle the FeatureCollection's.</span>
+        <span class="c1"># Note: The coastline/continent/COB FeatureCollection's are pickled as they are (not re-read from their files when</span>
+        <span class="c1">#       unpickling), since with pyGPlates 1.1 that's faster (see PlateReconstruction.__getstate__).</span>
         <span class="n">init_args</span> <span class="o">=</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="p">,</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_coastlines_pickle</span><span class="p">,</span>  <span class="c1"># pickle the __init__ argument</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_continents_pickle</span><span class="p">,</span>  <span class="c1"># pickle the __init__ argument</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_COBs_pickle</span><span class="p">,</span>  <span class="c1"># pickle the __init__ argument</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_coastlines</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_continents</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_COBs</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_time</span><span class="p">,</span>  <span class="c1"># is always valid (due to 'self.time = time' in __init__)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_anchor_plate_id</span><span class="p">,</span>  <span class="c1"># can be None (meaning use PlateReconstruction's anchor plate ID)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_plot_engine</span><span class="p">,</span>
