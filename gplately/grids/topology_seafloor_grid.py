@@ -188,9 +188,7 @@ class TopologySeafloorGrid(object):
                 )
                 # Get the features from the PlotTopologies object
                 # (not the reconstructed geometries at a specific time, as it was previously used for).
-                #
-                # Note: Prefer filenames over feature collections since it's faster to pickle (see __getstate__/__setstate__ for details).
-                continent_polygon_features = _plot_topologies._continents_pickle
+                continent_polygon_features = _plot_topologies._continents
                 if "continent_polygon_features" in kwargs:
                     raise TypeError(
                         "Cannot specify a PlotTopologies object and use the 'continent_polygon_features' argument"

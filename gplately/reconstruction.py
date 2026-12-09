@@ -36,6 +36,16 @@ from .ptt import separate_ridge_transform_segments
 logger = logging.getLogger("gplately")
 
 
+def _copy_feature_collection(features):
+    """A new collection of the same features: a new `pygplates.FeatureCollection` for a feature collection (or a new
+    list for a list, as PlotTopologies can give a PlateReconstruction for its topology features), else unchanged."""
+    if isinstance(features, pygplates.FeatureCollection):
+        return pygplates.FeatureCollection(features)
+    if isinstance(features, list):
+        return list(features)
+    return features
+
+
 class PlateReconstruction(object):
     """Reconstruct topology features to specific geological times given a :py:attr:`~rotation_model`,
     a set of :py:attr:`~topology_features` and a set of :py:attr:`~static_polygons`.
@@ -97,7 +107,9 @@ class PlateReconstruction(object):
         else:
             self.name = None
 
-        self._rotation_model_pickle = rotation_model  # Pickle the __init__ argument (see __getstate__/__setstate__ for details).
+        # Pickle the __init__ argument, rather than the rotation model, while the rotation model is still the one
+        # built from it (see __getstate__/__setstate__ for details).
+        self._rotation_model_pickle = rotation_model
         if anchor_plate_id is None:
             if isinstance(rotation_model, pygplates.RotationModel):  # type: ignore
                 # Use the default anchor plate of 'rotation_model'.
@@ -112,15 +124,15 @@ class PlateReconstruction(object):
             self.rotation_model = pygplates.RotationModel(  # type: ignore
                 rotation_model, default_anchor_plate_id=anchor_plate_id
             )
+        # The rotation model built from '_rotation_model_pickle' (or from it with another anchor plate).
+        self._rotation_model_from_pickle = self.rotation_model
 
-        self._topology_features_pickle = topology_features  # Pickle the __init__ argument (see __getstate__/__setstate__ for details).
         #: A `pygplates.FeatureCollection <https://www.gplates.org/docs/pygplates/generated/pygplates.featurecollection#pygplates.FeatureCollection>`__
         #: object containing topological features like trenches, ridges and transforms.
         self.topology_features: Union[pygplates.FeatureCollection, None] = (
             _load_FeatureCollection(topology_features)
         )
 
-        self._static_polygons_pickle = static_polygons  # Pickle the __init__ argument (see __getstate__/__setstate__ for details).
         #: A `pygplates.FeatureCollection <https://www.gplates.org/docs/pygplates/generated/pygplates.featurecollection#pygplates.FeatureCollection>`__
         #: object containing the present-day static polygons whose shapes do not change through geological time when reconstructed.
         self.static_polygons: Union[pygplates.FeatureCollection, None] = (
@@ -145,22 +157,26 @@ class PlateReconstruction(object):
         # Save the instance data variables.
         state = self.__dict__.copy()
 
-        # Set 'rotation_model' to None to avoid pickling it.
-        #
-        # Instead we're pickling '_rotation_model_pickle'.
-        # If that is just rotation filenames then it's faster to rebuild a RotationModel (from files when unpickling)
-        # than it is to pickle/unpickle a RotationModel.
-        state["rotation_model"] = None
-        # Pickle the anchor plate ID since we'll need that when unpickling (if '_rotation_model_pickle' is not a RotationModel).
-        state["_anchor_plate_id_pickle"] = self.anchor_plate_id
+        # The topology features and static polygons are pickled as they are (feature collections), so that features
+        # added or removed since construction are kept. With pyGPlates 1.1, pickling a feature collection is faster
+        # than re-reading it from its files: a pickle and unpickle of 7941 topology features (Muller et al. 2019) took
+        # 0.5 s, against 1.0 s to re-read them, and unpickling alone (what a joblib worker does) 0.3 s.
 
-        # Set 'topology_features' and 'static_polygons' to None to avoid pickling them.
-        #
-        # Instead we're pickling '_topology_features_pickle' and '_static_polygons_pickle'.
-        # If they are just filenames then it's faster to rebuild FeatureCollection's (from files when unpickling)
-        # than it is to pickle/unpickle FeatureCollection's.
-        state["topology_features"] = None
-        state["static_polygons"] = None
+        # The rotation model, though, is rebuilt from the __init__ argument '_rotation_model_pickle' when unpickling,
+        # if it's still the rotation model built from that (or from it with another anchor plate): re-reading a
+        # rotation file is faster than unpickling a RotationModel (0.16 s against 0.23 s for Muller et al. 2019),
+        # since a '.rot' file is quick to parse. A rotation model assigned since construction is pickled as it is.
+        if (
+            self.rotation_model is not None
+            and self.rotation_model is self._rotation_model_from_pickle
+        ):
+            state["rotation_model"] = None
+            # Pickle the anchor plate ID since we'll need that when unpickling (if '_rotation_model_pickle' is not a RotationModel).
+            state["_anchor_plate_id_pickle"] = self.anchor_plate_id
+        else:
+            state["_rotation_model_pickle"] = None
+            state["_anchor_plate_id_pickle"] = None
+        state["_rotation_model_from_pickle"] = None
 
         # Set the snapshots to None to avoid pickling them (ie, avoids slowing down the pickling).
         #
@@ -168,27 +184,18 @@ class PlateReconstruction(object):
         state["_topological_snapshot"] = None
         state["_static_polygons_snapshot"] = None
 
-        # Remove the unpicklable entries.
-        #
-        # This includes pygplates reconstructed feature geometries and resolved topological geometries.
-        # Note: PyGPlates features and features collections (and rotation models) can be pickled though.
-        #
-
         return state
 
     def __setstate__(self, state):
         # Extract the anchor plate ID and remove it so that we don't get a 'self._anchor_plate_id_pickle' attribute.
-        anchor_plate_id = state["_anchor_plate_id_pickle"]
-        del state["_anchor_plate_id_pickle"]
+        anchor_plate_id = state.pop("_anchor_plate_id_pickle")
 
         # Restore the instance data variables.
         self.__dict__.update(state)
 
-        # Rebuild the pygplates.RotationModel from 'self._rotation_model_pickle'.
-        #
-        # If 'self._rotation_model_pickle' is just rotation filenames then it's faster to
-        # reload a RotationModel from files than it is to pickle/unpickle a RotationModel.
-        if self._rotation_model_pickle:
+        # Rebuild the pygplates.RotationModel from 'self._rotation_model_pickle', unless the rotation model was pickled
+        # as it is (see __getstate__).
+        if self.rotation_model is None and self._rotation_model_pickle:
             if (
                 isinstance(self._rotation_model_pickle, pygplates.RotationModel)
                 and self._rotation_model_pickle.get_default_anchor_plate_id()
@@ -205,21 +212,27 @@ class PlateReconstruction(object):
                     self._rotation_model_pickle,
                     default_anchor_plate_id=anchor_plate_id,
                 )
-        # else 'self.rotation_model' is None.
+            self._rotation_model_from_pickle = self.rotation_model
 
-        # Load the topology features and static polygons.
-        #
-        # The pickled attributes could be features and/or filesnames.
-        # If they are just filenames then it's faster to reload FeatureCollection's
-        # from files than it is to pickle/unpickle FeatureCollection's.
-        self.topology_features = _load_FeatureCollection(self._topology_features_pickle)
-        self.static_polygons = _load_FeatureCollection(self._static_polygons_pickle)
+    def __copy__(self):
+        """Return a copy, as :func:`copy.copy` does, whose feature collections are new collections of the same features.
 
-        # Restore the unpicklable entries.
-        #
-        # This includes pygplates reconstructed feature geometries and resolved topological geometries.
-        # Note: PyGPlates features and features collections (and rotation models) can be pickled though.
-        #
+        Adding or removing features in the copy's :py:attr:`topology_features` or :py:attr:`static_polygons` doesn't
+        affect the original (or the other way round), but the features themselves are shared, so modifying a feature
+        modifies it in both. The rotation model is shared too (a `pygplates.RotationModel` can't be modified).
+
+        Unlike :py:meth:`copy`, which shares the feature collections. Unlike pickling, nothing is re-read from files:
+        copying the PlateReconstruction of a :class:`Raster` (eg, in ``Raster.clip_by_extent``) once re-read its files.
+        """
+        cls = type(self)
+        new_obj = cls.__new__(cls)
+        new_obj.__dict__.update(self.__dict__)
+        new_obj.topology_features = _copy_feature_collection(self.topology_features)
+        new_obj.static_polygons = _copy_feature_collection(self.static_polygons)
+        # The snapshots were made from the original's collections, which the copy's may now diverge from.
+        new_obj._topological_snapshot = None
+        new_obj._static_polygons_snapshot = None
+        return new_obj
 
     def copy(self):
         """Return a copy of the :py:class:`PlateReconstruction` object.
@@ -259,9 +272,13 @@ class PlateReconstruction(object):
         if anchor_plate != self.anchor_plate_id:
             # Update the RotationModel (which is where the anchor plate is stored).
             # This keeps the same rotation model but just changes the anchor plate.
+            built_from_pickle = self.rotation_model is self._rotation_model_from_pickle
             self.rotation_model = pygplates.RotationModel(  # type: ignore
                 self.rotation_model, default_anchor_plate_id=anchor_plate
             )
+            # Same rotations, so pickling can still rebuild it from '_rotation_model_pickle' (see __getstate__).
+            if built_from_pickle:
+                self._rotation_model_from_pickle = self.rotation_model
 
     @staticmethod
     def _check_anchor_plate_id(id):

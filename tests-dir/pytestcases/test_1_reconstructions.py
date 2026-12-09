@@ -224,7 +224,7 @@ def test_pickle_reconstruction(model, muller_2019_model):
     # Test both the model created using PlateModelManager (ie, using filenames) and
     # the model created using actual pygplates objects (ie, not filenames).
     #
-    # Pickling of the former will be faster than the latter.
+    # The former's rotation model is rebuilt from its files when unpickled; the latter's is pickled.
     for m in (model, pygplates_model):
         pickled_model = pickle.loads(pickle.dumps(m))
 
@@ -265,18 +265,14 @@ def test_deepcopy_reconstruction(model, muller_2019_model):
     # This test adds an attribute to a pyGPlates object (RotationModel) and then
     # pickles it (via deep copying a PlateReconstruction).
     #
-    # Version 1.0 of pyGPlates produces the error:
+    # Version 1.0 of pyGPlates produces the error (gplately#366):
     #   RuntimeError: Incomplete pickle support (__getstate_manages_dict__ not set)
-    # ...which is fixed in pyGPlates 1.1.
+    # ...which is fixed in pyGPlates 1.1 (so no workaround here).
     #
 
     # Create a model from actual pygplates objects (instead of filenames).
     pygplates_rotation_model = RotationModel(muller_2019_model.get_rotation_model())
     pygplates_rotation_model.reconstruction_identifier = "RotationModel"
-    # Turns out Boost.Python (used in pyGPlates) copies the __dict__ in its default __getstate__ so we
-    # can just manually set __getstate_manages_dict__ to True (I'm not sure why Boost.Python doesn't set it).
-    # However, PyGPlates 1.1 will implement __getstate__ to copy __dict__ just to be sure.
-    pygplates_rotation_model.__getstate_manages_dict__ = True
     pygplates_topology_features = [
         FeatureCollection(f) for f in muller_2019_model.get_topologies()
     ]
@@ -294,6 +290,111 @@ def test_deepcopy_reconstruction(model, muller_2019_model):
         reconstruction_model_copy.rotation_model.reconstruction_identifier  # type: ignore
         == "RotationModel"
     )
+
+
+def _plate_999_rotation_model():
+    """A rotation model of a single plate (999) rotating about the north pole, unlike any plate model's."""
+    import pygplates
+
+    sequence = pygplates.Feature.create_total_reconstruction_sequence(
+        0,
+        999,
+        pygplates.GpmlIrregularSampling(
+            [
+                pygplates.GpmlTimeSample(pygplates.GpmlFiniteRotation(pygplates.FiniteRotation()), 0.0),
+                pygplates.GpmlTimeSample(
+                    pygplates.GpmlFiniteRotation(pygplates.FiniteRotation((90.0, 0.0), 0.5)), 100.0
+                ),
+            ]
+        ),
+    )
+    return RotationModel([sequence])
+
+
+def _fail_on_reading_features(*args, **kwargs):
+    raise AssertionError("feature collections were re-read (from files) rather than pickled or copied")
+
+
+def test_pickle_reconstruction_keeps_changes(muller_2019_model, monkeypatch):
+    import pickle
+
+    import pygplates
+
+    # A model from filenames, changed after construction: a topology feature added, and a different rotation model.
+    m = gplately.PlateReconstruction(
+        muller_2019_model.get_rotation_model(),
+        muller_2019_model.get_topologies(),
+        muller_2019_model.get_static_polygons(),
+    )
+    m.topology_features.add(pygplates.Feature())  # type: ignore
+    num_topology_features = len(m.topology_features)  # type: ignore
+    m.rotation_model = _plate_999_rotation_model()
+
+    # A model whose anchor plate has changed (same rotations).
+    m2 = gplately.PlateReconstruction(muller_2019_model.get_rotation_model())
+    m2.anchor_plate_id = 701
+
+    # The feature collections are pickled (gplately#366), not re-read from their files.
+    monkeypatch.setattr(gplately.reconstruction, "_load_FeatureCollection", _fail_on_reading_features)
+    pickled_model = pickle.loads(pickle.dumps(m))
+
+    assert len(pickled_model.topology_features) == num_topology_features
+    assert len(pickled_model.static_polygons) == len(m.static_polygons)  # type: ignore
+    # The assigned rotation model is pickled as it is (not rebuilt from the rotation files).
+    assert pickled_model.rotation_model.get_rotation(50.0, 999) == m.rotation_model.get_rotation(50.0, 999)
+    assert pickled_model.rotation_model.get_rotation(50.0, 999) != pygplates.FiniteRotation()
+
+    # A changed anchor plate (same rotations) is still rebuilt from the rotation files, with the new anchor plate.
+    pickled_model2 = pickle.loads(pickle.dumps(m2))
+    assert pickled_model2.anchor_plate_id == 701
+    assert pickled_model2.rotation_model.get_rotation(100.0, 801) == m2.rotation_model.get_rotation(100.0, 801)
+
+
+def test_copy_reconstruction(muller_2019_model, monkeypatch):
+    import copy
+
+    import pygplates
+
+    m = gplately.PlateReconstruction(
+        muller_2019_model.get_rotation_model(),
+        muller_2019_model.get_topologies(),
+        muller_2019_model.get_static_polygons(),
+    )
+    num_topology_features = len(m.topology_features)  # type: ignore
+
+    # Copying doesn't re-read anything from files.
+    monkeypatch.setattr(gplately.reconstruction, "_load_FeatureCollection", _fail_on_reading_features)
+    m_copy = copy.copy(m)
+
+    # New collections: adding a feature to the copy's doesn't add it to the original's.
+    assert m_copy.topology_features is not m.topology_features
+    m_copy.topology_features.add(pygplates.Feature())  # type: ignore
+    assert len(m_copy.topology_features) == num_topology_features + 1  # type: ignore
+    assert len(m.topology_features) == num_topology_features  # type: ignore
+    assert len(m_copy.static_polygons) == len(m.static_polygons)  # type: ignore
+
+    # ...of the same features: modifying one in the copy modifies it in the original.
+    feature = next(iter(m_copy.static_polygons))  # type: ignore
+    feature.set_name("gplately#366 copy test")
+    original = m.static_polygons.get(lambda f: f.get_feature_id() == feature.get_feature_id())  # type: ignore
+    assert original.get_name() == "gplately#366 copy test"
+
+    # The rotation model (which can't be modified) is shared.
+    assert m_copy.rotation_model is m.rotation_model
+
+
+def test_pickle_reconstruct_continents(muller_2019_model, monkeypatch):
+    import pickle
+
+    from gplately.lib.reconstruct_continents import ReconstructContinents
+
+    continents = ReconstructContinents(muller_2019_model.get_continental_polygons(), 100.0, 0.0, 10.0)
+    # The continent features are pickled (gplately#366), not re-read from their files.
+    monkeypatch.setattr(
+        "gplately.lib.reconstruct_continents._load_FeatureCollection", _fail_on_reading_features
+    )
+    pickled_continents = pickle.loads(pickle.dumps(continents))
+    assert len(pickled_continents.continent_features) == len(continents.continent_features)
 
 
 def test_auxiliary_get_plate_reconstruction():
