@@ -10,7 +10,7 @@
 #### Code / Feature Work
 
 - [x] Raster reconstruction performance tuning ([#419](https://github.com/GPlates/gplately/pull/419))
-- [x] Add shallow copy function to `PlateReconstruction` class ([#419](https://github.com/GPlates/gplately/pull/419))
+- [x] Add shallow copy function to `PlateReconstruction` class ([#419](https://github.com/GPlates/gplately/pull/419)) — replaced by `copy.copy()` support, which needs no file reading ([#366](https://github.com/GPlates/gplately/issues/366))
 - [x] New function to create a `Raster` object from scattered points ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance `Raster.copy()` function ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance how `fill_value` is handled in `Raster` ([#419](https://github.com/GPlates/gplately/pull/419))
@@ -58,7 +58,6 @@
 ### New Features (draft — to be expanded)
 
 * Raster reconstruction performance improvements.
-* New `PlateReconstruction.shallow_copy()` method.
 * New `Raster.from_points()` constructor (create a raster from scattered data points).
 * Enhanced `Raster.copy()` and `fill_value` handling.
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).

@@ -221,8 +221,8 @@ class PlateReconstruction(object):
         affect the original (or the other way round), but the features themselves are shared, so modifying a feature
         modifies it in both. The rotation model is shared too (a `pygplates.RotationModel` can't be modified).
 
-        Unlike :py:meth:`copy`, which shares the feature collections. Unlike pickling, nothing is re-read from files:
-        copying the PlateReconstruction of a :class:`Raster` (eg, in ``Raster.clip_by_extent``) once re-read its files.
+        Unlike pickling, nothing is re-read from files: copying the PlateReconstruction of a :class:`Raster`
+        (eg, in ``Raster.clip_by_extent``) once re-read its files.
         """
         cls = type(self)
         new_obj = cls.__new__(cls)
@@ -232,29 +232,6 @@ class PlateReconstruction(object):
         # The snapshots were made from the original's collections, which the copy's may now diverge from.
         new_obj._topological_snapshot = None
         new_obj._static_polygons_snapshot = None
-        return new_obj
-
-    def copy(self):
-        """Return a copy of the :py:class:`PlateReconstruction` object.
-        This is a pure shallow copy, so the copy shares the same underlying data as the original.
-        For example, if you modify the rotation model of the copy, it will also modify the rotation model of the original.
-        However, if you assign a new rotation model to the copy, it will not affect the original.
-        I need this function for a less expensive way to create a copy of the PlateReconstruction object.
-        """
-        cls = type(self)
-        new_obj = cls.__new__(cls)
-
-        # copy __dict__-based attributes, if present
-        if hasattr(self, "__dict__"):
-            new_obj.__dict__.update(self.__dict__)
-
-        # copy __slots__-based attributes, if present (walk the MRO in case
-        # slots are defined across multiple base classes)
-        for klass in cls.__mro__:
-            for slot in getattr(klass, "__slots__", ()):
-                if hasattr(self, slot):
-                    setattr(new_obj, slot, getattr(self, slot))
-
         return new_obj
 
     @property
