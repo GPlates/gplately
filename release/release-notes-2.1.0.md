@@ -10,7 +10,7 @@
 #### Code / Feature Work
 
 - [x] Raster reconstruction performance tuning ([#419](https://github.com/GPlates/gplately/pull/419))
-- [x] Add shallow copy function to `PlateReconstruction` class ([#419](https://github.com/GPlates/gplately/pull/419))
+- [x] Add shallow copy function to `PlateReconstruction` class ([#419](https://github.com/GPlates/gplately/pull/419)) — replaced by `copy.copy()` support, which needs no file reading ([#366](https://github.com/GPlates/gplately/issues/366))
 - [x] New function to create a `Raster` object from scattered points ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance `Raster.copy()` function ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance how `fill_value` is handled in `Raster` ([#419](https://github.com/GPlates/gplately/pull/419))
@@ -19,7 +19,7 @@
 - [ ] ~~Support regional raster reconstruction ([#417](https://github.com/GPlates/gplately/issues/417)) — several open design questions need to be answered~~ Not in this release.
 - [x] Create a new `plot` sub-folder and reorganise plotting code ([#409](https://github.com/GPlates/gplately/issues/409)) — decision needed; backward compatibility via re-exports required
 - [x] Fix `PlateModel.__getstate__` `KeyError: 'executor'` during pickling ([#386](https://github.com/GPlates/gplately/issues/386)) — simple `pop(…, None)` fix in `plate_model_manager`; decide whether to fix upstream or work around in gplately
-- [ ] Fix runtime error for incomplete pickle support ([#366](https://github.com/GPlates/gplately/issues/366))
+- [x] Fix runtime error for incomplete pickle support ([#366](https://github.com/GPlates/gplately/issues/366))
 - [x] Document return-tuple order of `Points.reconstruct(time, return_array=True)` ([#398](https://github.com/GPlates/gplately/issues/398))
 - [x] Clarify `get_layer` vs `get_raster` for time-dependent rasters ([#397](https://github.com/GPlates/gplately/issues/397))
 - [x] Update example notebooks in `Notebooks/Examples` ([#420](https://github.com/GPlates/gplately/issues/420) / [#421](https://github.com/GPlates/gplately/pull/421))
@@ -58,7 +58,6 @@
 ### New Features (draft — to be expanded)
 
 * Raster reconstruction performance improvements.
-* New `PlateReconstruction.shallow_copy()` method.
 * New `Raster.from_points()` constructor (create a raster from scattered data points).
 * Enhanced `Raster.copy()` and `fill_value` handling.
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).
@@ -68,7 +67,7 @@
 ### Bug Fixes (draft — to be expanded)
 
 * *(pending)* Fix `PlateModel.__getstate__` `KeyError: 'executor'` during multiprocessing pickling ([#386](https://github.com/GPlates/gplately/issues/386)).
-* *(pending)* Fix incomplete pickle support runtime error ([#366](https://github.com/GPlates/gplately/issues/366)).
+* Fix incomplete pickle support runtime error ([#366](https://github.com/GPlates/gplately/issues/366)): fixed by pyGPlates 1.1, which GPlately now requires, so GPlately's workaround is removed. Pickling a `PlateReconstruction`, `PlotTopologies` or `ReconstructContinents` now keeps its feature collections (including features added or removed since it was created) rather than re-reading them from their files, which is also faster with pyGPlates 1.1; and copying a `PlateReconstruction` (eg, when a `Raster` is copied or clipped) no longer re-reads its files.
 
 ### Other Changes
 

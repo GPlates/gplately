@@ -2325,7 +2325,7 @@ class Raster(object):
         assert (
             self.plate_reconstruction is not None
         ), "The PlateReconstruction object in this Raster object should not be None."
-        ret_raster_obj.plate_reconstruction = self.plate_reconstruction.copy()
+        ret_raster_obj.plate_reconstruction = copy.copy(self.plate_reconstruction)
         if rotation_model is not None:
             ret_raster_obj.plate_reconstruction.rotation_model = rotation_model
         ret_raster_obj.fill_value = fill_value

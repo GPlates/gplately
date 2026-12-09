@@ -199,10 +199,6 @@ class PlotTopologies(object):
             `Cartopy projection list <https://scitools.org.uk/cartopy/docs/v0.15/crs/projections.html>`__.
         """
 
-        # Pickle the __init__ arguments used to create coastline/continent/COB FeatureCollection's (see __reduce__ for details).
-        self._coastlines_pickle = coastlines
-        self._continents_pickle = continents
-        self._COBs_pickle = COBs
         # Load the coastline/continent/COB FeatureCollection's.
         #
         # These will get used to create reconstructed geometries when the time is updated.
@@ -293,14 +289,13 @@ class PlotTopologies(object):
     def __reduce__(self):
         # Arguments for __init__.
         #
-        # Note: Instead of pickling the coastline/continent/COB FeatureCollection's we're pickling the __init__ arguments
-        #       used to create them. And if they are just filenames then it ends up being faster to rebuild the FeatureCollection's
-        #       (from files when __init__ is called during unpickling) than it is to pickle/unpickle the FeatureCollection's.
+        # Note: The coastline/continent/COB FeatureCollection's are pickled as they are (not re-read from their files when
+        #       unpickling), since with pyGPlates 1.1 that's faster (see PlateReconstruction.__getstate__).
         init_args = (
             self.plate_reconstruction,
-            self._coastlines_pickle,  # pickle the __init__ argument
-            self._continents_pickle,  # pickle the __init__ argument
-            self._COBs_pickle,  # pickle the __init__ argument
+            self._coastlines,
+            self._continents,
+            self._COBs,
             self._time,  # is always valid (due to 'self.time = time' in __init__)
             self._anchor_plate_id,  # can be None (meaning use PlateReconstruction's anchor plate ID)
             self._plot_engine,
