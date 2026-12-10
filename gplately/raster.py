@@ -49,7 +49,7 @@ from scipy.spatial import (
 )
 from scipy.spatial import KDTree
 from scipy.spatial.transform import Rotation as _Rotation
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import distance_transform_edt, map_coordinates
 
 from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
 from .lib.exceptions import NegativeReconstructionTime
@@ -1020,8 +1020,11 @@ class Raster(object):
         Parameters
         ----------
         method : str, default: 'nearest'
-            Interpolation method passed to :func:`scipy.interpolate.griddata`.
-            Typical options are ``'nearest'``, ``'linear'`` and ``'cubic'``.
+            Interpolation method: ``'nearest'``, ``'linear'`` or ``'cubic'``, as for
+            :func:`scipy.interpolate.griddata`, which does the ``'linear'`` and ``'cubic'``
+            interpolation. ``'nearest'`` gives each invalid cell the value of the valid cell
+            nearest to it in longitude and latitude (as ``griddata`` would, except where two
+            are equally near).
         use_gmt : bool, default: False
             If ``True``, use PyGMT ``grdfill``/``fillgrd`` for filling gaps.
             This option currently supports only 2D scalar rasters.
@@ -3137,54 +3140,78 @@ class Raster(object):
         is_image: bool,
         method,
     ) -> np.ndarray:
-        lon_grid, lat_grid = np.meshgrid(self.lons, self.lats)
-        valid_points = np.column_stack(
-            (lon_grid[effective_valid_mask], lat_grid[effective_valid_mask])
-        )
+        # The nearest valid cell to each cell (used for "nearest", and for any gaps "linear" or "cubic" leave), or None
+        # if the grid isn't uniformly spaced.
+        nearest_cells = self._nearest_valid_cells(gap_mask)
+
+        if method != "nearest" or nearest_cells is None:
+            lon_grid, lat_grid = np.meshgrid(self.lons, self.lats)
+            valid_points = np.column_stack(
+                (lon_grid[effective_valid_mask], lat_grid[effective_valid_mask])
+            )
 
         from scipy.interpolate import griddata
 
-        filled_data = np.asarray(data, dtype=np.float64).copy()
-        if is_image:
-            for channel_idx in range(data.shape[2]):
-                channel = data[:, :, channel_idx]
-                valid_values = channel[effective_valid_mask]
-                interpolated = griddata(
-                    valid_points,
-                    valid_values,
-                    (lon_grid, lat_grid),
-                    method=method,
-                )
-                if np.any(np.isnan(interpolated[gap_mask])):
-                    nearest = griddata(
-                        valid_points,
-                        valid_values,
-                        (lon_grid, lat_grid),
-                        method="nearest",
-                    )
-                    interpolated = np.where(
-                        np.isnan(interpolated), nearest, interpolated
-                    )
-                filled_data[:, :, channel_idx][gap_mask] = interpolated[gap_mask]
-        else:
-            valid_values = data[effective_valid_mask]
+        def nearest(values):
+            if nearest_cells is not None:
+                return values[nearest_cells]
+            return griddata(
+                valid_points,
+                values[effective_valid_mask],
+                (lon_grid, lat_grid),
+                method="nearest",
+            )
+
+        def interpolate(values):
+            if method == "nearest":
+                return nearest(values)
             interpolated = griddata(
                 valid_points,
-                valid_values,
+                values[effective_valid_mask],
                 (lon_grid, lat_grid),
                 method=method,
             )
             if np.any(np.isnan(interpolated[gap_mask])):
-                nearest = griddata(
-                    valid_points,
-                    valid_values,
-                    (lon_grid, lat_grid),
-                    method="nearest",
+                interpolated = np.where(
+                    np.isnan(interpolated), nearest(values), interpolated
                 )
-                interpolated = np.where(np.isnan(interpolated), nearest, interpolated)
-            filled_data[gap_mask] = interpolated[gap_mask]
+            return interpolated
+
+        filled_data = np.asarray(data, dtype=np.float64).copy()
+        if is_image:
+            for channel_idx in range(data.shape[2]):
+                filled_data[:, :, channel_idx][gap_mask] = interpolate(
+                    data[:, :, channel_idx]
+                )[gap_mask]
+        else:
+            filled_data[gap_mask] = interpolate(data)[gap_mask]
 
         return filled_data
+
+    def _nearest_valid_cells(self, gap_mask: np.ndarray):
+        """Return the (row, column) indices of the valid cell nearest to each cell, or None if the grid isn't uniform.
+
+        A valid cell is its own nearest. Distance is measured in degrees of longitude and latitude, as
+        ``scipy.interpolate.griddata(method="nearest")`` measures it, so only a cell with two equally near valid cells
+        may get a different one. It is much faster than ``griddata``, which queries a k-d tree with every cell.
+        """
+        spacing = []
+        for coords in (self.lats, self.lons):
+            steps = np.diff(np.asarray(coords, dtype=np.float64))
+            if steps.size == 0:
+                spacing.append(1.0)  # only one row or column, so its spacing doesn't matter
+                continue
+            if not np.allclose(steps, steps[0], rtol=1e-6, atol=0):
+                return None
+            spacing.append(abs(steps[0]))
+        if np.isclose(spacing[0], spacing[1], rtol=1e-6, atol=0):
+            # Equal spacing: measure in cells. The nearest cells are the same, and ties are resolved as GPlately 2.0's
+            # fill_NaNs() resolved them (distances scaled by the spacing can round differently).
+            spacing = None
+        indices = distance_transform_edt(
+            gap_mask, sampling=spacing, return_distances=False, return_indices=True
+        )
+        return tuple(indices)  # type: ignore
 
     def _fill_gaps_with_spatial_tree(
         self,
