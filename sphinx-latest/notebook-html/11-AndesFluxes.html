@@ -8096,6 +8096,10 @@ a.anchor-link {
 <div class="highlight hl-ipython3"><pre><span></span><span class="c1"># We are only interested in the reconstruction time from 120Ma to 0Ma</span>
 <span class="n">time_series</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">121</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
 
+<span class="c1"># Download the rasters at all these times now, several at a time, rather than one by one in the loop below.</span>
+<span class="n">pmm_model</span><span class="o">.</span><span class="n">get_rasters</span><span class="p">(</span><span class="s2">"AgeGrids"</span><span class="p">,</span> <span class="n">time_series</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+<span class="n">pmm_model</span><span class="o">.</span><span class="n">get_rasters</span><span class="p">(</span><span class="s2">"SedimentThickness"</span><span class="p">,</span> <span class="n">time_series</span><span class="o">.</span><span class="n">tolist</span><span class="p">())</span>
+
 <span class="n">area_flux_series</span> <span class="o">=</span> <span class="p">[]</span>
 <span class="n">volume_flux_series</span> <span class="o">=</span> <span class="p">[]</span>
 <span class="n">age_array</span> <span class="o">=</span> <span class="p">[]</span>
