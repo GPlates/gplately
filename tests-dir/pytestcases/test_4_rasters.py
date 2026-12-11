@@ -246,7 +246,123 @@ def test_resample_axis_endpoints_are_exact(spacing):
 # TEST FILLING NaNs IN AGE GRIDS
 def test_fill_NaNs(graster):
     no_NaNs = graster.fill_NaNs(return_array=True)
-    assert not np.isnan(no_NaNs).all(), "Unable to fill NaNs"
+    assert not np.isnan(no_NaNs).any(), "Unable to fill NaNs"
+
+
+def _nearest_valid_by_brute_force(raster, valid):
+    """For each invalid cell (in row-major order): the index, among the valid cells, of the nearest one in degrees of
+    longitude and latitude, and whether another valid cell is as near."""
+    lon_grid, lat_grid = np.meshgrid(raster.lons, raster.lats)
+    squared_distances = (lon_grid[~valid][:, None] - lon_grid[valid][None, :]) ** 2 + (
+        lat_grid[~valid][:, None] - lat_grid[valid][None, :]
+    ) ** 2
+    two_nearest = np.argsort(squared_distances, axis=1)[:, :2]
+    rows = np.arange(len(squared_distances))
+    tie = np.isclose(
+        squared_distances[rows, two_nearest[:, 0]],
+        squared_distances[rows, two_nearest[:, 1]],
+    )
+    return two_nearest[:, 0], tie
+
+
+def _uneven_grid_with_gaps(seed=0):
+    # Longitude spacing (10 degrees) differs from latitude spacing (3 degrees), so a fill that measured distance in
+    # grid cells rather than degrees would choose other cells.
+    rng = np.random.default_rng(seed)
+    data = rng.uniform(0, 100, (61, 37))
+    valid = rng.random(data.shape) < 0.2
+    return data, valid
+
+
+def test_fill_gaps_nearest():
+    data, valid = _uneven_grid_with_gaps()
+    data[~valid] = np.nan
+    raster = gplately.Raster(data=data, extent=(-180, 180, -90, 90))
+
+    filled = np.asarray(raster.fill_gaps(method="nearest").data)
+
+    nearest, tie = _nearest_valid_by_brute_force(raster, valid)
+    assert np.count_nonzero(~tie) > 0.75 * len(tie)
+    assert np.array_equal(filled[~valid][~tie], data[valid][nearest][~tie])
+    assert np.all(np.isfinite(filled))
+    assert np.array_equal(filled[valid], data[valid])
+
+
+def test_fill_NaNs_as_gplately_2_0():
+    # On an equally spaced grid, fill_NaNs() fills as GPlately 2.0's did with fill_raster(), ties included. Here the
+    # spacings are 0.1 degrees but differ in their last bits (as an age grid's do): scaling distances by them would
+    # resolve thousands of ties differently.
+    from gplately.grids._grids import fill_raster
+
+    rng = np.random.default_rng(5)
+    data = rng.uniform(0, 100, (181, 361))
+    data[rng.random(data.shape) < 0.7] = np.nan
+    raster = gplately.Raster(data=data, extent=(-18, 18, -9, 9))
+
+    assert np.array_equal(raster.fill_NaNs(return_array=True), fill_raster(data))
+
+
+def test_fill_gaps_nearest_irregular_grid():
+    # Irregularly spaced longitudes: filled by scipy.interpolate.griddata, which must agree.
+    data, valid = _uneven_grid_with_gaps(seed=1)
+    data[~valid] = np.nan
+    raster = gplately.Raster(data=data, extent=(-180, 180, -90, 90))
+    lons = raster.lons.copy()
+    lons[1:-1] += np.random.default_rng(2).uniform(-2, 2, lons.size - 2)
+    raster.lons = lons
+
+    filled = np.asarray(raster.fill_gaps(method="nearest").data)
+
+    nearest, tie = _nearest_valid_by_brute_force(raster, valid)
+    assert np.array_equal(filled[~valid][~tie], data[valid][nearest][~tie])
+
+
+def test_fill_gaps_nearest_rgb():
+    data, valid = _uneven_grid_with_gaps(seed=3)
+    image = np.stack([data, 100 - data, data / 2], axis=2).round().astype(np.uint8)
+    raster = gplately.Raster(data=image, extent=(-180, 180, -90, 90))
+
+    filled = np.asarray(raster.fill_gaps(method="nearest", valid_mask=valid).data)
+
+    nearest, tie = _nearest_valid_by_brute_force(raster, valid)
+    assert filled.dtype == np.uint8
+    assert np.array_equal(filled[~valid][~tie], image[valid][nearest][~tie])
+
+
+def test_fill_gaps_linear_inside_valid_area(monkeypatch):
+    # Every gap is inside the valid cells' convex hull (the grid's edges are valid), so linear interpolation fills them
+    # all, and the nearest valid cells (which take memory on a large grid) needn't be worked out.
+    rng = np.random.default_rng(6)
+    data = rng.uniform(0, 100, (21, 41))
+    valid = rng.random(data.shape) < 0.5
+    valid[[0, -1], :] = True
+    valid[:, [0, -1]] = True
+    data[~valid] = np.nan
+    raster = gplately.Raster(data=data, extent=(-180, 180, -90, 90))
+
+    def not_needed(self, gap_mask):
+        raise AssertionError("the nearest valid cells were worked out")
+
+    monkeypatch.setattr(gplately.Raster, "_nearest_valid_cells", not_needed)
+    filled = np.asarray(raster.fill_gaps(method="linear").data)
+
+    assert np.all(np.isfinite(filled))
+
+
+def test_fill_gaps_linear_outside_valid_area():
+    # Linear interpolation fills the gaps inside the valid cells' convex hull (here none: it's a block of valid cells),
+    # and the nearest valid cell fills the rest.
+    data = np.random.default_rng(4).uniform(0, 100, (61, 37))
+    valid = np.zeros(data.shape, dtype=bool)
+    valid[20:40, 10:20] = True
+    data[~valid] = np.nan
+    raster = gplately.Raster(data=data, extent=(-180, 180, -90, 90))
+
+    filled = np.asarray(raster.fill_gaps(method="linear").data)
+
+    nearest, tie = _nearest_valid_by_brute_force(raster, valid)
+    assert not tie.any()
+    assert np.allclose(filled[~valid], data[valid][nearest])
 
 
 def test_reconstruct(graster):
