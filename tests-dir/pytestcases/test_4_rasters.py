@@ -329,6 +329,26 @@ def test_fill_gaps_nearest_rgb():
     assert np.array_equal(filled[~valid][~tie], image[valid][nearest][~tie])
 
 
+def test_fill_gaps_linear_inside_valid_area(monkeypatch):
+    # Every gap is inside the valid cells' convex hull (the grid's edges are valid), so linear interpolation fills them
+    # all, and the nearest valid cells (which take memory on a large grid) needn't be worked out.
+    rng = np.random.default_rng(6)
+    data = rng.uniform(0, 100, (21, 41))
+    valid = rng.random(data.shape) < 0.5
+    valid[[0, -1], :] = True
+    valid[:, [0, -1]] = True
+    data[~valid] = np.nan
+    raster = gplately.Raster(data=data, extent=(-180, 180, -90, 90))
+
+    def not_needed(self, gap_mask):
+        raise AssertionError("the nearest valid cells were worked out")
+
+    monkeypatch.setattr(gplately.Raster, "_nearest_valid_cells", not_needed)
+    filled = np.asarray(raster.fill_gaps(method="linear").data)
+
+    assert np.all(np.isfinite(filled))
+
+
 def test_fill_gaps_linear_outside_valid_area():
     # Linear interpolation fills the gaps inside the valid cells' convex hull (here none: it's a block of valid cells),
     # and the nearest valid cell fills the rest.

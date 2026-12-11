@@ -16,6 +16,7 @@
 #
 
 import copy
+import functools
 import logging
 import math
 import numbers
@@ -3140,11 +3141,13 @@ class Raster(object):
         is_image: bool,
         method,
     ) -> np.ndarray:
-        # The nearest valid cell to each cell (used for "nearest", and for any gaps "linear" or "cubic" leave), or None
-        # if the grid isn't uniformly spaced.
-        nearest_cells = self._nearest_valid_cells(gap_mask)
+        @functools.cache
+        def nearest_cells():
+            # The nearest valid cell to each cell, or None if the grid isn't uniformly spaced. Worked out only when
+            # needed (for "nearest", and for any gaps "linear" or "cubic" leave): on a large grid it takes memory.
+            return self._nearest_valid_cells(gap_mask)
 
-        if method != "nearest" or nearest_cells is None:
+        if method != "nearest" or nearest_cells() is None:
             lon_grid, lat_grid = np.meshgrid(self.lons, self.lats)
             valid_points = np.column_stack(
                 (lon_grid[effective_valid_mask], lat_grid[effective_valid_mask])
@@ -3153,8 +3156,8 @@ class Raster(object):
         from scipy.interpolate import griddata
 
         def nearest(values):
-            if nearest_cells is not None:
-                return values[nearest_cells]
+            if nearest_cells() is not None:
+                return values[nearest_cells()]
             return griddata(
                 valid_points,
                 values[effective_valid_mask],
