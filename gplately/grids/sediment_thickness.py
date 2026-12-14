@@ -395,15 +395,20 @@ def generate_distance_grids(
         Stop looking for a proximity feature beyond this distance (radians). ``None`` (the
         default) means no limit.
 
-        Note what this does *not* do: a point with no proximity feature within the threshold
-        is not dropped from its own lifetime mean. It is recorded at ``math.pi`` radians --
-        half the Earth's circumference, about 20,015 km -- and averaged in like any other
-        sample, so setting a threshold pulls the affected points' means towards that maximum
-        rather than leaving them out. The same substitution is made for a point that cannot
-        be reached at all when routing around continent obstacles, because the underlying
-        lookup reports both cases the same way. Whether that is the intended behaviour is
-        `gplately#465 <https://github.com/GPlates/gplately/issues/465>`__; this docstring
-        describes what the code does today.
+        A point with no proximity feature within the threshold is *not* dropped from its own
+        lifetime mean. It is recorded at ``math.pi`` radians -- half the Earth's
+        circumference, about 20,015 km -- and averaged in like any other sample. The same
+        substitution is made for a point that cannot be reached at all when routing around
+        continent obstacles.
+
+        This is deliberate (`gplately#465
+        <https://github.com/GPlates/gplately/issues/465>`__). A point that far from a passive
+        margin receives no sediment from it, so it should pull its mean distance up, towards
+        less sediment. Leaving it out would average only its nearer samples, and predict
+        more sediment than it should get. The true distance of a point beyond the threshold
+        lies somewhere between the threshold and ``math.pi``, so this errs towards the far
+        end: each such sample pulls the mean as much as about 6.7 samples at 3,000 km (the
+        distance :func:`gplately.simple_paleobathymetry` clamps mean distances to).
     continent_obstacle_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
         If given, distances are routed *around* these (reconstructed) obstacle geometries
         (typically continent/coastline polygons) instead of being a great-circle straight line
