@@ -20,7 +20,7 @@ import logging
 
 from plate_model_manager import PlateModelManager
 
-from ..grids.continent_contouring import generate_passive_margins
+from ..grids.passive_margins import generate_passive_margins
 from .sediment_thickness import _time_range
 
 _logger = logging.getLogger("gplately")

@@ -52,22 +52,22 @@ from . import auxiliary, ptt
 from .auxiliary import get_plate_reconstruction, get_gplot
 from .data_server import DataServer
 from .raster import Raster
-from .grids.paleobathymetry import (
+from .lib.paleobathymetry import (
     AGE_DEPTH_MODELS,
     DUTKIEWICZ_2017_SEDIMENT_THICKNESS,
     age_to_basement_depth,
     dutkiewicz_2017_sediment_thickness,
     sediment_isostatic_correction,
     paleobathymetry,
-    simple_paleobathymetry,
 )
+from .grids.simple_paleobathymetry import simple_paleobathymetry
 from .grids.sediment_thickness import (
     generate_input_points_grid,
     generate_distance_grids,
     generate_sediment_thickness_grids,
 )
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
-from .grids.continent_contouring import (
+from .grids.passive_margins import (
     passive_margin_polylines,
     generate_passive_margins,
 )

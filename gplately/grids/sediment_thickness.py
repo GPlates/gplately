@@ -69,8 +69,8 @@ from ._utils import (
     format_time_in_filename,
     resolve_decimal_places_in_time,
 )
-from .paleobathymetry import dutkiewicz_2017_sediment_thickness
 from ..lib import shortest_path
+from ..lib.paleobathymetry import dutkiewicz_2017_sediment_thickness
 from ..ptt.utils.proximity_query import find_closest_geometries_to_points
 
 _DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES = (

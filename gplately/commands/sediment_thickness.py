@@ -116,7 +116,7 @@ def _resolve_rotation_topology_proximity_files(args, plate_model):
 def _resolve_distance_grid_kwargs(args, plate_model):
     """Resolve the continent-obstacle-routing kwargs shared by 'generate-distance-grids' and
     'paleobathymetry'. Returns a dict suitable for **-splatting into generate_distance_grids()
-    (or gplately.grids.paleobathymetry.simple_paleobathymetry()) -- empty if obstacle routing
+    (or gplately.simple_paleobathymetry()) -- empty if obstacle routing
     was not requested.
     """
     if args.continent_obstacle_filenames and args.route_around_continents is False:

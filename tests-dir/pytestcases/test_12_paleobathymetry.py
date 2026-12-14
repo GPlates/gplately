@@ -15,8 +15,8 @@ from gplately.__main__ import main as gplately_main
 
 # Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported below --
 # these are the gplately.commands modules backing the CLI subcommands of the same name.
-from gplately.commands import continent_contouring as continent_contouring_cmd
 from gplately.commands import paleobathymetry as paleobathymetry_cmd
+from gplately.commands import passive_margins as passive_margins_cmd
 from gplately.commands import sediment_thickness as sediment_thickness_cmd
 from gplately.grids._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
@@ -28,18 +28,10 @@ from gplately.grids._utils import (
     time_index_at_or_after,
     uniform_time_step,
 )
-from gplately.grids.continent_contouring import (
+from gplately.grids.passive_margins import (
     _VALID_TIME_EPSILON,
     generate_passive_margins,
     passive_margin_polylines,
-)
-from gplately.grids.paleobathymetry import (
-    AGE_DEPTH_MODELS,
-    age_to_basement_depth,
-    dutkiewicz_2017_sediment_thickness,
-    paleobathymetry,
-    sediment_isostatic_correction,
-    simple_paleobathymetry,
 )
 from gplately.grids.pybacktrack_paleobathymetry import (
     merge_pybacktrack_paleobathymetry,
@@ -51,7 +43,15 @@ from gplately.grids.sediment_thickness import (
     generate_input_points_grid,
     generate_sediment_thickness_grids,
 )
+from gplately.grids.simple_paleobathymetry import simple_paleobathymetry
 from gplately.lib import shortest_path
+from gplately.lib.paleobathymetry import (
+    AGE_DEPTH_MODELS,
+    age_to_basement_depth,
+    dutkiewicz_2017_sediment_thickness,
+    paleobathymetry,
+    sediment_isostatic_correction,
+)
 
 try:
     import pybacktrack  # noqa: F401
@@ -69,7 +69,7 @@ logger.info(__name__)
 
 
 # =============================================================================
-# gplately.grids.paleobathymetry -- Steps 1, 3, 4 (age_to_basement_depth,
+# gplately.lib.paleobathymetry -- Steps 1, 3, 4 (age_to_basement_depth,
 # dutkiewicz_2017_sediment_thickness, sediment_isostatic_correction, paleobathymetry)
 # =============================================================================
 
@@ -1148,8 +1148,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     the default 1 Myr reconstruction increment, pyBacktrack generated 0, 1, 2 ... 20 Ma and
     went looking for paleobathymetry_1Ma.nc -- files Step 4 never wrote.
     """
-    from gplately.grids import pybacktrack_paleobathymetry as pybacktrack_module
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
 
     lon = np.linspace(-180.0, 180.0, 37)
     lat = np.linspace(-90.0, 90.0, 19)
@@ -1157,7 +1156,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     captured = {}
 
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_distance_grids",
         lambda *, age_grid_filenames_and_times, **kwargs: {
             time: (lon, lat, np.full((lat.size, lon.size), 500.0))
@@ -1165,7 +1164,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         },
     )
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_sediment_thickness_grids",
         lambda age_grid_filenames_and_times, distance_grids, **kwargs: {
             time: (lon, lat, np.full((lat.size, lon.size), 100.0))
@@ -1173,7 +1172,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         },
     )
     monkeypatch.setattr(
-        pybacktrack_module,
+        simple_paleobathymetry_module,
         "merge_pybacktrack_paleobathymetry",
         lambda **kwargs: captured.update(kwargs),
     )
@@ -1424,7 +1423,7 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
     down would rename the distance grids to something the CLI reader does not look for, so
     an unset value has to reach each step unresolved.
     """
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
 
     seen = {}
     lon = np.linspace(-180.0, 180.0, 37)
@@ -1445,10 +1444,10 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
         }
 
     monkeypatch.setattr(
-        sediment_thickness_module, "generate_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module, "generate_distance_grids", fake_distance_grids
     )
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_sediment_thickness_grids",
         fake_sediment_grids,
     )
@@ -1855,7 +1854,7 @@ def test_public_api_exports_pybacktrack_paleobathymetry():
 
 
 # =============================================================================
-# gplately.grids.continent_contouring -- dynamically-contoured passive margins
+# gplately.grids.passive_margins -- dynamically-contoured passive margins
 # =============================================================================
 
 
@@ -1972,7 +1971,7 @@ def test_generate_passive_margins_output_directory(
     assert (output_dir / "continent_mask_0.nc").is_file()
 
 
-def test_public_api_exports_continent_contouring():
+def test_public_api_exports_passive_margins():
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
 
@@ -2044,7 +2043,7 @@ def test_target_unreachable_when_completely_enclosed():
 
 
 # =============================================================================
-# gplately.commands.{paleobathymetry,sediment_thickness,continent_contouring} -- CLI
+# gplately.commands.{paleobathymetry,sediment_thickness,passive_margins} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',
 # 'generate-sediment-grids'/'gsg' and 'generate-passive-margins'/'gpm' (#463). These are
 # fast and offline: they parse arguments without running the commands.
@@ -2410,7 +2409,7 @@ def test_generate_sediment_grids_parser_defaults():
             sediment_thickness_cmd.add_parser,
             ["generate-sediment-grids", "outdir", "--distance-grids-dir", "distances"],
         ),
-        (continent_contouring_cmd.add_parser, ["generate-passive-margins", "outdir"]),
+        (passive_margins_cmd.add_parser, ["generate-passive-margins", "outdir"]),
     ],
 )
 def test_decimal_places_in_time_flag_on_every_subcommand(add_parser, argv):
@@ -2443,7 +2442,7 @@ def test_generate_sediment_grids_alias_gsg_resolves_same_subcommand():
 
 
 def test_generate_passive_margins_parser_defaults():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(["generate-passive-margins", "outdir"])
 
     assert args.command == "generate-passive-margins"
@@ -2462,11 +2461,11 @@ def test_generate_passive_margins_parser_defaults():
     assert args.exclusion_area_threshold_km2 == 800000.0
     assert args.max_distance_active_margin_km == 500.0
     assert args.anchor_plate_id is None
-    assert args.func is continent_contouring_cmd._run_generate_passive_margins
+    assert args.func is passive_margins_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_parser_all_flags():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(
         [
             "generate-passive-margins",
@@ -2520,13 +2519,13 @@ def test_generate_passive_margins_parser_all_flags():
 
 
 def test_generate_passive_margins_alias_gpm_resolves_same_subcommand():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(["gpm", "outdir"])
     assert args.output_dir == "outdir"
-    assert args.func is continent_contouring_cmd._run_generate_passive_margins
+    assert args.func is passive_margins_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_requires_output_dir():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["generate-passive-margins"])

@@ -15,12 +15,12 @@
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-"""Merge pyBacktrack's paleobathymetry with :mod:`gplately.grids.paleobathymetry`'s output.
+"""Merge pyBacktrack's paleobathymetry with :func:`gplately.simple_paleobathymetry`'s output.
 
 This is Step 5 of EarthByte's `simple_paleobathymetry
 <https://github.com/EarthByte/simple_paleobathymetry>`__ workflow (`gplately#447
 <https://github.com/GPlates/gplately/issues/447>`__). Steps 1-4
-(:func:`gplately.grids.paleobathymetry.simple_paleobathymetry`) only reconstruct **oceanic**
+(:func:`gplately.simple_paleobathymetry`) only reconstruct **oceanic**
 crust that is defined in the seafloor-age grids; they leave submerged continental crust, and
 ocean crust that has since subducted (and so no longer appears in a present-day age grid), as
 NaN.
@@ -45,7 +45,7 @@ from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     resolve_decimal_places_in_time,
 )
-from .paleobathymetry import age_to_basement_depth
+from ..lib.paleobathymetry import age_to_basement_depth
 
 __all__ = ["merge_pybacktrack_paleobathymetry", "ocean_age_to_depth_function"]
 
@@ -154,7 +154,7 @@ def merge_pybacktrack_paleobathymetry(
     merge_paleobathymetry_filename_format : str
         A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid
         for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by
-        :func:`gplately.grids.paleobathymetry.simple_paleobathymetry` when given an
+        :func:`gplately.simple_paleobathymetry` when given an
         `output_directory`.
     rotation_filenames : str or list of str
         Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --
@@ -176,7 +176,7 @@ def merge_pybacktrack_paleobathymetry(
         (:func:`gplately.generate_distance_grids`'s `time_increment`), which is a different
         quantity and is usually finer.
     age_depth_model : str, default: "gdh1"
-        Any of :data:`gplately.grids.paleobathymetry.AGE_DEPTH_MODELS`, or an alias
+        Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias
         :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`
         used for Steps 1-4: pyBacktrack is given gplately's own conversion rather than one
         of its built-in models (see :func:`ocean_age_to_depth_function`), so whichever is
