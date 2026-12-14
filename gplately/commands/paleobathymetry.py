@@ -22,7 +22,8 @@ import tempfile
 
 import pygplates
 
-from ..grids.paleobathymetry import AGE_DEPTH_MODELS, simple_paleobathymetry
+from ..grids.simple_paleobathymetry import simple_paleobathymetry
+from ..lib.paleobathymetry import AGE_DEPTH_MODELS
 from .sediment_thickness import (
     _add_common_arguments,
     _add_distance_arguments,
@@ -131,7 +132,7 @@ def add_parser(parser):
             "paleobathymetry (Step 4). Optionally (--pybacktrack) also merge in pyBacktrack's "
             "present-day paleobathymetry (Step 5) to also cover submerged continental crust "
             "and crust that has since subducted. A port of EarthByte's simple_paleobathymetry "
-            "workflow; see gplately.grids.paleobathymetry for the Python API. Step 2 "
+            "workflow; see gplately.simple_paleobathymetry() for the Python API. Step 2 "
             "routes distances around continents by default, as the original workflow "
             "does; pass --no-route-around-continents for straight-line great-circle "
             "distances.\n\n"

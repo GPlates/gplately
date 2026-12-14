@@ -15,8 +15,8 @@ from gplately.__main__ import main as gplately_main
 
 # Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported below --
 # these are the gplately.commands modules backing the CLI subcommands of the same name.
-from gplately.commands import continent_contouring as continent_contouring_cmd
 from gplately.commands import paleobathymetry as paleobathymetry_cmd
+from gplately.commands import passive_margins as passive_margins_cmd
 from gplately.commands import sediment_thickness as sediment_thickness_cmd
 from gplately.grids._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
@@ -28,18 +28,10 @@ from gplately.grids._utils import (
     time_index_at_or_after,
     uniform_time_step,
 )
-from gplately.grids.continent_contouring import (
+from gplately.grids.passive_margins import (
     _VALID_TIME_EPSILON,
     generate_passive_margins,
     passive_margin_polylines,
-)
-from gplately.grids.paleobathymetry import (
-    AGE_DEPTH_MODELS,
-    age_to_basement_depth,
-    dutkiewicz_2017_sediment_thickness,
-    paleobathymetry,
-    sediment_isostatic_correction,
-    simple_paleobathymetry,
 )
 from gplately.grids.pybacktrack_paleobathymetry import (
     merge_pybacktrack_paleobathymetry,
@@ -51,7 +43,15 @@ from gplately.grids.sediment_thickness import (
     generate_input_points_grid,
     generate_sediment_thickness_grids,
 )
+from gplately.grids.simple_paleobathymetry import simple_paleobathymetry
 from gplately.lib import shortest_path
+from gplately.lib.paleobathymetry import (
+    AGE_DEPTH_MODELS,
+    age_to_basement_depth,
+    dutkiewicz_2017_sediment_thickness,
+    paleobathymetry,
+    sediment_isostatic_correction,
+)
 
 try:
     import pybacktrack  # noqa: F401
@@ -69,7 +69,7 @@ logger.info(__name__)
 
 
 # =============================================================================
-# gplately.grids.paleobathymetry -- Steps 1, 3, 4 (age_to_basement_depth,
+# gplately.lib.paleobathymetry -- Steps 1, 3, 4 (age_to_basement_depth,
 # dutkiewicz_2017_sediment_thickness, sediment_isostatic_correction, paleobathymetry)
 # =============================================================================
 
@@ -117,13 +117,15 @@ def test_age_to_basement_depth_unknown_model():
 
 
 def test_age_to_basement_depth_gdh1_reference_values():
-    # Stein & Stein (1992) GDH1, checked against the published formula by hand.
-    age = np.array([0.0, 20.0, 100.0])
+    # Stein & Stein (1992) GDH1, checked against the published formula by hand: the
+    # square-root formula is for t < 20 Ma, and the exponential one applies from 20 Ma on.
+    age = np.array([0.0, 19.9, 20.0, 100.0])
     depth = age_to_basement_depth(age, model="gdh1")
     expected = np.array(
         [
             -2600.0,
-            -(2600.0 + 365.0 * np.sqrt(20.0)),
+            -(2600.0 + 365.0 * np.sqrt(19.9)),
+            -(5651.0 - 2473.0 * np.exp(-0.0278 * 20.0)),
             -(5651.0 - 2473.0 * np.exp(-0.0278 * 100.0)),
         ]
     )
@@ -174,6 +176,310 @@ def test_paleobathymetry_combines_basement_and_sediment():
     )
     # zero sediment thickness means paleobathymetry equals basement depth exactly.
     assert result[0] == basement_depth_m[0]
+
+
+# -----------------------------------------------------------------------------
+# Steps 1, 3 and 4 against the code they were ported from (#464).
+#
+# Those steps retype about 40 digits of published constants, and a transposed digit gives a
+# plausible grid and no error. So these tests compare against literal transcriptions of the
+# original workflows, rather than against the formulas a second time. Transcribed from:
+#
+#   EarthByte/simple_paleobathymetry b03232e, run_paleobathymetry.py:
+#       convert_age_to_depth() and _load_age_depth_table() (Step 1),
+#       step_paleobathymetry() (Step 4), and config.yml's `sediment_thickness:` (Step 3)
+#   EarthByte/predicting-sediment-thickness 4dc393a, predict_sediment_thickness.py:
+#       predict_sediment_thickness(), and the NaN and clamp handling in
+#       get_ages_and_distances() (Step 3)
+#
+# The transcriptions are the reference, so leave them as they are rather than tidying them.
+# -----------------------------------------------------------------------------
+
+
+def _original_convert_age_to_depth(age, model, richards_table_path):
+    import pandas as pd
+
+    age = np.asarray(age, dtype="float64")
+    depth = np.full(age.shape, np.nan, dtype="float64")
+    valid = ~np.isnan(age)
+
+    if model == "gdh1":
+        neg = valid & (age < 0)
+        young = valid & (age >= 0) & (age <= 20)
+        old = valid & (age > 20)
+        depth[neg] = -2600.0  # zero-age ridge depth
+        depth[young] = -(2600.0 + 365.0 * np.sqrt(age[young]))
+        depth[old] = -(5651.0 - 2473.0 * np.exp(-0.0278 * age[old]))
+
+    elif model == "rhcw18":
+        # _load_age_depth_table(), without its cache.
+        tbl = pd.read_csv(
+            richards_table_path,
+            sep=r"\s+",
+            header=None,
+            names=["age", "depth"],
+            engine="python",
+        )
+        tbl = tbl.dropna().sort_values("age")
+        ages_tbl = tbl["age"].to_numpy(dtype="float64")
+        depths_tbl = tbl["depth"].to_numpy(dtype="float64")
+        depth[valid] = -1.0 * np.interp(age[valid], ages_tbl, depths_tbl, left=0.0)
+
+    elif model == "parsons_sclater":
+        neg = valid & (age < 0)
+        young = valid & (age >= 0) & (age < 70)
+        old = valid & (age >= 70)
+        depth[neg] = -2500.0  # zero-age ridge depth
+        depth[young] = -(2500.0 + 350.0 * np.sqrt(age[young]))
+        depth[old] = -(6400.0 - 3200.0 * np.exp(-age[old] / 62.8))
+
+    elif model == "crosby09":
+        young = valid & (age >= 0) & (age <= 75)
+        mid = valid & (age > 75) & (age <= 160)
+        old = valid & (age > 160)
+        depth[young] = -(2652.0 + 324.0 * np.sqrt(age[young]))
+        depth[mid] = -(
+            5028.0 + 5.26 * age[mid] - 250.0 * np.sin((age[mid] - 75.0) / 30.0)
+        )
+        depth[old] = -5750.0
+
+    return depth
+
+
+@pytest.mark.parametrize("model", AGE_DEPTH_MODELS)
+def test_age_depth_models_match_the_original(model):
+    from importlib.resources import files
+
+    richards_table_path = str(files("gplately") / "data" / "RHCW18_age_depth.dat")
+
+    # Every branch boundary of every model, ages past the end of the RHCW18 table, NaN, and a
+    # dense sweep in between.
+    age = np.concatenate(
+        [
+            [np.nan, 0.0, 20.0, 70.0, 75.0, 160.0, 299.9, 300.0, 400.0, 1000.0],
+            np.linspace(0.0, 350.0, 7001),
+        ]
+    )
+    if model != "rhcw18":
+        # The original treats negative ages as the ridge crest (or as no data, for crosby09).
+        # For rhcw18 the port deliberately does not follow it: np.interp's `left=0.0` puts
+        # negative ages at sea level, which is
+        # test_age_to_basement_depth_rhcw18_negative_age_is_ridge_crest_not_sea_level.
+        age = np.concatenate([age, [-1e-9, -0.01, -5.0]])
+
+    if model == "gdh1":
+        # The port deliberately puts exactly 20 Ma on the other side of GDH1's step from the
+        # original, as the paper does; that is test_age_to_basement_depth_gdh1_reference_values.
+        age = age[age != 20.0]
+
+    ours = age_to_basement_depth(age, model=model)
+    original = _original_convert_age_to_depth(age, model, richards_table_path)
+    if model == "rhcw18":
+        # Both read the same table, but np.loadtxt and pandas parse a few of its entries one
+        # bit apart (1.6e-16 relative), and the interpolation carries that through.
+        np.testing.assert_allclose(ours, original, rtol=1e-15, atol=0)
+    else:
+        np.testing.assert_array_equal(ours, original)
+
+
+def _original_predict_sediment_thickness(
+    age,
+    distance,
+    mean_age,
+    mean_distance,
+    std_deviation_age,
+    std_deviation_distance,
+    age_distance_polynomial_coefficients,
+):
+    # We need to remove the mean and scale to unit variance (for the age and distance values)
+    # based on the machine learning training scaler.
+    age = (age - mean_age) / std_deviation_age
+    distance = (distance - mean_distance) / std_deviation_distance
+
+    age_distance_polynomial_features = [
+        1,
+        age,
+        distance,
+        age * age,
+        age * distance,
+        distance * distance,
+        age * age * age,
+        age * age * distance,
+        age * distance * distance,
+        distance * distance * distance,
+    ]
+
+    # Evaluate the polynomial to get the log of the predicated sediment thickness.
+    log_sediment_thickness = sum(
+        age_distance_polynomial_coefficients[i] * age_distance_polynomial_features[i]
+        for i in range(10)
+    )
+
+    # Return the predicted sediment thickness (not as a logarithm).
+    return math.exp(log_sediment_thickness)
+
+
+# simple_paleobathymetry's config.yml, `sediment_thickness:`.
+_ORIGINAL_SEDIMENT_THICKNESS_CONFIG = {
+    "max_age": 191.87276,
+    "mean_age": 61.18406823,
+    "mean_distance": 1835.28118479,
+    "variance_age": 1934.6999014,
+    "variance_distance": 1207521.8995806,
+    "max_distance": 3000,
+    "polynomial_coefficients": [
+        5.441401190368497,
+        0.46893096,
+        -0.07320928,
+        -0.24077496,
+        -0.10840657,
+        0.00381672,
+        0.06831728,
+        0.01179914,
+        0.01158149,
+        -0.39880562,
+    ],
+}
+
+
+def test_dutkiewicz_constants_are_the_originals():
+    """Exactly, digit for digit: some digits change the result by less than rounding noise.
+
+    A transposed pair in the last digits of the first coefficient, for example, moves the
+    prediction by about 2e-14 relative -- too little for the comparison with the original
+    code below to tell from rounding differences.
+    """
+    original = _ORIGINAL_SEDIMENT_THICKNESS_CONFIG
+    ours = gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS
+    assert ours["max_age"] == original["max_age"]
+    assert ours["mean_age"] == original["mean_age"]
+    assert ours["mean_distance_km"] == original["mean_distance"]
+    assert ours["variance_age"] == original["variance_age"]
+    assert ours["variance_distance_km2"] == original["variance_distance"]
+    assert ours["max_distance_km"] == original["max_distance"]
+    assert list(ours["polynomial_coefficients"]) == original["polynomial_coefficients"]
+
+
+def test_dutkiewicz_matches_the_original_scalar_implementation():
+    original = _ORIGINAL_SEDIMENT_THICKNESS_CONFIG
+    std_deviation_age = math.sqrt(original["variance_age"])
+    std_deviation_distance = math.sqrt(original["variance_distance"])
+
+    rng = np.random.default_rng(2017)
+    num_samples = 10_000
+    # Negative values, and values past both clamps (191.9 Ma and 3000 km), are included.
+    age = rng.uniform(-10.0, 260.0, num_samples)
+    distance_km = rng.uniform(-100.0, 4500.0, num_samples)
+    age[:6] = [0.0, original["max_age"], original["max_age"] + 1e-9, 100.0, 100.0, 1e3]
+    distance_km[:6] = [0.0, 1000.0, 1000.0, 3000.0, 3000.0 + 1e-9, 1e6]
+    age[::97] = np.nan
+    distance_km[::89] = np.nan
+
+    # Called with its defaults, so the defaults are what is being compared.
+    ours = dutkiewicz_2017_sediment_thickness(age, distance_km)
+
+    expected = np.full(num_samples, np.nan)
+    for index in range(num_samples):
+        point_age = float(age[index])
+        point_distance = float(distance_km[index])
+        # get_ages_and_distances(): a point with a NaN age or distance gets no output, and
+        # the others are clamped to the maxima.
+        if math.isnan(point_age) or math.isnan(point_distance):
+            continue
+        if point_age > original["max_age"]:
+            point_age = original["max_age"]
+        if point_distance > original["max_distance"]:
+            point_distance = original["max_distance"]
+        expected[index] = _original_predict_sediment_thickness(
+            point_age,
+            point_distance,
+            original["mean_age"],
+            original["mean_distance"],
+            std_deviation_age,
+            std_deviation_distance,
+            original["polynomial_coefficients"],
+        )
+
+    np.testing.assert_array_equal(np.isnan(ours), np.isnan(expected))
+    # Not bit for bit: the cubic terms multiply in a different order, and `math.exp` and
+    # numpy's `exp` can round the last bit differently. Together that is up to about 4e-15
+    # relative (measured over 200,000 samples); a wrong digit in any of the constants is
+    # 1e-9 or more, except in the last few digits, which the test above checks exactly.
+    np.testing.assert_allclose(ours, expected, rtol=1e-13, atol=0)
+
+
+def _original_step_4(sed_m, basement_m):
+    # Isostatic sediment-load correction (Sykes, 1996), thickness in km:
+    #   correction(m) = (0.43422 * h_km - 0.010395 * h_km^2) * 1000, >= 0
+    h_km = sed_m / 1000.0
+    iso = (0.43422 * h_km - 0.010395 * (h_km**2)) * 1000.0
+    iso = np.where(iso >= 0.0, iso, 0.0)
+
+    # Seafloor depth including the (isostatically compensated) sediment pile.
+    paleobath = basement_m + sed_m - iso
+    return iso, paleobath
+
+
+def test_isostatic_correction_and_paleobathymetry_match_the_original():
+    rng = np.random.default_rng(1996)
+    # Past about 41.8 km of sediment the correction formula goes negative and is clamped to 0.
+    sediment_thickness_m = np.concatenate(
+        [[0.0, 41772.0, 41773.0, 60000.0], rng.uniform(0.0, 60000.0, 10_000)]
+    )
+    basement_depth_m = rng.uniform(-6500.0, -2500.0, sediment_thickness_m.size)
+
+    original_correction, original_paleobathymetry = _original_step_4(
+        sediment_thickness_m, basement_depth_m
+    )
+    # Not bit for bit: the port multiplies `0.010395 * h_km * h_km` where the original has
+    # `0.010395 * (h_km**2)`, and the two terms nearly cancel close to the 41.8 km crossover,
+    # which magnifies the last-bit difference (to about 4e-12 m here). A wrong digit in either
+    # coefficient is metres.
+    np.testing.assert_allclose(
+        sediment_isostatic_correction(sediment_thickness_m),
+        original_correction,
+        rtol=0,
+        atol=1e-8,
+    )
+    np.testing.assert_allclose(
+        paleobathymetry(basement_depth_m, sediment_thickness_m),
+        original_paleobathymetry,
+        rtol=0,
+        atol=1e-8,
+    )
+
+    # NaN sediment thickness: the original's correction is 0 there (np.where), the port's is
+    # NaN (np.clip), deliberately -- but the paleobathymetry is NaN either way.
+    nan = np.array([np.nan])
+    assert np.isnan(sediment_isostatic_correction(nan)[0])
+    assert np.isnan(paleobathymetry(np.array([-4000.0]), nan)[0])
+    assert np.isnan(_original_step_4(nan, np.array([-4000.0]))[1][0])
+
+
+@requires_pybacktrack
+@pytest.mark.parametrize(
+    "model, pybacktrack_model_name",
+    [("gdh1", "AGE_TO_DEPTH_MODEL_GDH1"), ("rhcw18", "AGE_TO_DEPTH_MODEL_RHCW18")],
+)
+def test_gdh1_and_rhcw18_match_pybacktracks_own_models(model, pybacktrack_model_name):
+    """Two independent implementations of the same models agree, so neither has drifted.
+
+    (This is not the Step 5 hand-off, which now uses gplately's conversion for every model;
+    see test_step_5_depths_match_steps_1_to_4_exactly.)
+    """
+    import pybacktrack
+
+    pybacktrack_model = getattr(pybacktrack, pybacktrack_model_name)
+    # Includes exactly 20 Ma, where GDH1 steps by 0.41 m.
+    ages = np.arange(0.0, 300.5, 0.5)
+    ours = -age_to_basement_depth(ages, model=model)
+    theirs = np.array(
+        [
+            pybacktrack.convert_age_to_depth(float(age), pybacktrack_model)
+            for age in ages
+        ]
+    )
+    np.testing.assert_allclose(ours, theirs, rtol=0, atol=1e-6)
 
 
 _SPHINX_FUNCTIONS_RST = (
@@ -635,6 +941,49 @@ def test_cli_does_not_take_proximity_features_from_the_plate_model():
         )
 
 
+@pytest.mark.parametrize(
+    "continents_args, expected_continent_files",
+    [
+        # From the plate model: its separate Cratons layer is merged in.
+        ([], ["continentalpolygons.gpml", "cratons.gpml"]),
+        # Given with --continents: used as they are, even though -m supplies the rest.
+        (["--continents", "mine.gpml"], ["mine.gpml"]),
+    ],
+)
+def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
+    monkeypatch, continents_args, expected_continent_files
+):
+    class PlateModelWithCratons:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+        def get_avail_layers(self):
+            return ["Rotations", "Topologies", "ContinentalPolygons", "Cratons"]
+
+    class FakePlateModelManager:
+        def get_model(self, model_name, data_dir=None):
+            return PlateModelWithCratons()
+
+    captured = {}
+    monkeypatch.setattr(passive_margins_cmd, "PlateModelManager", FakePlateModelManager)
+    monkeypatch.setattr(
+        passive_margins_cmd,
+        "generate_passive_margins",
+        lambda **kwargs: captured.update(kwargs),
+    )
+
+    parser = _build_subparser(passive_margins_cmd.add_parser)
+    args = parser.parse_args(
+        ["generate-passive-margins", "outdir", "-m", "some-model", *continents_args]
+    )
+    args.func(args)
+
+    assert captured["continent_features"] == expected_continent_files
+
+
 def test_an_all_nan_age_grid_produces_no_output(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -820,6 +1169,7 @@ def test_uneven_times_rejected_before_steps_1_to_4_run(synthetic_age_grid_filena
         )
 
 
+@requires_pybacktrack
 def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     monkeypatch, synthetic_age_grid_filename, tmp_path
 ):
@@ -829,8 +1179,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     the default 1 Myr reconstruction increment, pyBacktrack generated 0, 1, 2 ... 20 Ma and
     went looking for paleobathymetry_1Ma.nc -- files Step 4 never wrote.
     """
-    from gplately.grids import pybacktrack_paleobathymetry as pybacktrack_module
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
 
     lon = np.linspace(-180.0, 180.0, 37)
     lat = np.linspace(-90.0, 90.0, 19)
@@ -838,7 +1187,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     captured = {}
 
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_distance_grids",
         lambda *, age_grid_filenames_and_times, **kwargs: {
             time: (lon, lat, np.full((lat.size, lon.size), 500.0))
@@ -846,7 +1195,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         },
     )
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_sediment_thickness_grids",
         lambda age_grid_filenames_and_times, distance_grids, **kwargs: {
             time: (lon, lat, np.full((lat.size, lon.size), 100.0))
@@ -854,7 +1203,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         },
     )
     monkeypatch.setattr(
-        pybacktrack_module,
+        simple_paleobathymetry_module,
         "merge_pybacktrack_paleobathymetry",
         lambda **kwargs: captured.update(kwargs),
     )
@@ -1105,7 +1454,7 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
     down would rename the distance grids to something the CLI reader does not look for, so
     an unset value has to reach each step unresolved.
     """
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
 
     seen = {}
     lon = np.linspace(-180.0, 180.0, 37)
@@ -1126,10 +1475,10 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
         }
 
     monkeypatch.setattr(
-        sediment_thickness_module, "generate_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module, "generate_distance_grids", fake_distance_grids
     )
     monkeypatch.setattr(
-        sediment_thickness_module,
+        simple_paleobathymetry_module,
         "generate_sediment_thickness_grids",
         fake_sediment_grids,
     )
@@ -1536,7 +1885,7 @@ def test_public_api_exports_pybacktrack_paleobathymetry():
 
 
 # =============================================================================
-# gplately.grids.continent_contouring -- dynamically-contoured passive margins
+# gplately.grids.passive_margins -- dynamically-contoured passive margins
 # =============================================================================
 
 
@@ -1653,7 +2002,7 @@ def test_generate_passive_margins_output_directory(
     assert (output_dir / "continent_mask_0.nc").is_file()
 
 
-def test_public_api_exports_continent_contouring():
+def test_public_api_exports_passive_margins():
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
 
@@ -1725,7 +2074,7 @@ def test_target_unreachable_when_completely_enclosed():
 
 
 # =============================================================================
-# gplately.commands.{paleobathymetry,sediment_thickness,continent_contouring} -- CLI
+# gplately.commands.{paleobathymetry,sediment_thickness,passive_margins} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',
 # 'generate-sediment-grids'/'gsg' and 'generate-passive-margins'/'gpm' (#463). These are
 # fast and offline: they parse arguments without running the commands.
@@ -2091,7 +2440,7 @@ def test_generate_sediment_grids_parser_defaults():
             sediment_thickness_cmd.add_parser,
             ["generate-sediment-grids", "outdir", "--distance-grids-dir", "distances"],
         ),
-        (continent_contouring_cmd.add_parser, ["generate-passive-margins", "outdir"]),
+        (passive_margins_cmd.add_parser, ["generate-passive-margins", "outdir"]),
     ],
 )
 def test_decimal_places_in_time_flag_on_every_subcommand(add_parser, argv):
@@ -2124,7 +2473,7 @@ def test_generate_sediment_grids_alias_gsg_resolves_same_subcommand():
 
 
 def test_generate_passive_margins_parser_defaults():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(["generate-passive-margins", "outdir"])
 
     assert args.command == "generate-passive-margins"
@@ -2143,11 +2492,11 @@ def test_generate_passive_margins_parser_defaults():
     assert args.exclusion_area_threshold_km2 == 800000.0
     assert args.max_distance_active_margin_km == 500.0
     assert args.anchor_plate_id is None
-    assert args.func is continent_contouring_cmd._run_generate_passive_margins
+    assert args.func is passive_margins_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_parser_all_flags():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(
         [
             "generate-passive-margins",
@@ -2201,13 +2550,13 @@ def test_generate_passive_margins_parser_all_flags():
 
 
 def test_generate_passive_margins_alias_gpm_resolves_same_subcommand():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     args = parser.parse_args(["gpm", "outdir"])
     assert args.output_dir == "outdir"
-    assert args.func is continent_contouring_cmd._run_generate_passive_margins
+    assert args.func is passive_margins_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_requires_output_dir():
-    parser = _build_subparser(continent_contouring_cmd.add_parser)
+    parser = _build_subparser(passive_margins_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["generate-passive-margins"])

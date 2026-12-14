@@ -27,10 +27,10 @@ from gplately import __version__
 from .commands._plate_model_args import add_model_arguments
 from .commands import (
     seafloor_grids,
-    continent_contouring,
     feature_filter_cmd,
     list_models,
     paleobathymetry,
+    passive_margins,
     regrid,
     reset_feature_type,
     ridge_spreading_rate,
@@ -145,7 +145,7 @@ def main():
     paleobathymetry.add_parser(subparser)
 
     # add "generate-passive-margins" sub-command
-    continent_contouring.add_parser(subparser)
+    passive_margins.add_parser(subparser)
 
     # add "fix crossovers" sub-command
     fix_crossovers_cmd = subparser.add_parser(
