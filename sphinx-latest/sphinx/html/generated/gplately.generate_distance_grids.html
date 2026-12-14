@@ -157,15 +157,18 @@ finite distance range; see its docstring).</p></li>
 <code class="docutils literal notranslate"><span class="pre">[&quot;gpml:PassiveContinentalBoundary&quot;]</span></code>) before measuring distance.</p></li>
 <li><p><strong>distance_threshold_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – <p>Stop looking for a proximity feature beyond this distance (radians). <code class="docutils literal notranslate"><span class="pre">None</span></code> (the
 default) means no limit.</p>
-<p>Note what this does <em>not</em> do: a point with no proximity feature within the threshold
-is not dropped from its own lifetime mean. It is recorded at <code class="docutils literal notranslate"><span class="pre">math.pi</span></code> radians –
-half the Earth’s circumference, about 20,015 km – and averaged in like any other
-sample, so setting a threshold pulls the affected points’ means towards that maximum
-rather than leaving them out. The same substitution is made for a point that cannot
-be reached at all when routing around continent obstacles, because the underlying
-lookup reports both cases the same way. Whether that is the intended behaviour is
-<a class="reference external" href="https://github.com/GPlates/gplately/issues/465">gplately#465</a>; this docstring
-describes what the code does today.</p>
+<p>A point with no proximity feature within the threshold is <em>not</em> dropped from its own
+lifetime mean. It is recorded at <code class="docutils literal notranslate"><span class="pre">math.pi</span></code> radians – half the Earth’s
+circumference, about 20,015 km – and averaged in like any other sample. The same
+substitution is made for a point that cannot be reached at all when routing around
+continent obstacles.</p>
+<p>This is deliberate (<a class="reference external" href="https://github.com/GPlates/gplately/issues/465">gplately#465</a>). A point that far from a passive
+margin receives no sediment from it, so it should pull its mean distance up, towards
+less sediment. Leaving it out would average only its nearer samples, and predict
+more sediment than it should get. The true distance of a point beyond the threshold
+lies somewhere between the threshold and <code class="docutils literal notranslate"><span class="pre">math.pi</span></code>, so this errs towards the far
+end: each such sample pulls the mean as much as about 6.7 samples at 3,000 km (the
+distance <a class="reference internal" href="gplately.simple_paleobathymetry.html#gplately.simple_paleobathymetry" title="gplately.simple_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.simple_paleobathymetry()</span></code></a> clamps mean distances to).</p>
 </p></li>
 <li><p><strong>continent_obstacle_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em><em>, </em><em>optional</em>) – If given, distances are routed <em>around</em> these (reconstructed) obstacle geometries
 (typically continent/coastline polygons) instead of being a great-circle straight line

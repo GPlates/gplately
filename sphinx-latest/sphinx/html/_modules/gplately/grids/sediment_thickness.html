@@ -154,8 +154,8 @@
     <span class="n">format_time_in_filename</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib</span><span class="w"> </span><span class="kn">import</span> <span class="n">shortest_path</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.utils.proximity_query</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_closest_geometries_to_points</span>
 
 <span class="n">_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES</span> <span class="o">=</span> <span class="p">(</span>
@@ -485,15 +485,20 @@
 <span class="sd">        Stop looking for a proximity feature beyond this distance (radians). ``None`` (the</span>
 <span class="sd">        default) means no limit.</span>
 
-<span class="sd">        Note what this does *not* do: a point with no proximity feature within the threshold</span>
-<span class="sd">        is not dropped from its own lifetime mean. It is recorded at ``math.pi`` radians --</span>
-<span class="sd">        half the Earth's circumference, about 20,015 km -- and averaged in like any other</span>
-<span class="sd">        sample, so setting a threshold pulls the affected points' means towards that maximum</span>
-<span class="sd">        rather than leaving them out. The same substitution is made for a point that cannot</span>
-<span class="sd">        be reached at all when routing around continent obstacles, because the underlying</span>
-<span class="sd">        lookup reports both cases the same way. Whether that is the intended behaviour is</span>
-<span class="sd">        `gplately#465 &lt;https://github.com/GPlates/gplately/issues/465&gt;`__; this docstring</span>
-<span class="sd">        describes what the code does today.</span>
+<span class="sd">        A point with no proximity feature within the threshold is *not* dropped from its own</span>
+<span class="sd">        lifetime mean. It is recorded at ``math.pi`` radians -- half the Earth's</span>
+<span class="sd">        circumference, about 20,015 km -- and averaged in like any other sample. The same</span>
+<span class="sd">        substitution is made for a point that cannot be reached at all when routing around</span>
+<span class="sd">        continent obstacles.</span>
+
+<span class="sd">        This is deliberate (`gplately#465</span>
+<span class="sd">        &lt;https://github.com/GPlates/gplately/issues/465&gt;`__). A point that far from a passive</span>
+<span class="sd">        margin receives no sediment from it, so it should pull its mean distance up, towards</span>
+<span class="sd">        less sediment. Leaving it out would average only its nearer samples, and predict</span>
+<span class="sd">        more sediment than it should get. The true distance of a point beyond the threshold</span>
+<span class="sd">        lies somewhere between the threshold and ``math.pi``, so this errs towards the far</span>
+<span class="sd">        end: each such sample pulls the mean as much as about 6.7 samples at 3,000 km (the</span>
+<span class="sd">        distance :func:`gplately.simple_paleobathymetry` clamps mean distances to).</span>
 <span class="sd">    continent_obstacle_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional</span>
 <span class="sd">        If given, distances are routed *around* these (reconstructed) obstacle geometries</span>
 <span class="sd">        (typically continent/coastline polygons) instead of being a great-circle straight line</span>

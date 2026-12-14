@@ -100,12 +100,12 @@
 <span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
 <span class="c1">#</span>
 
-<span class="sd">"""Merge pyBacktrack's paleobathymetry with :mod:`gplately.grids.paleobathymetry`'s output.</span>
+<span class="sd">"""Merge pyBacktrack's paleobathymetry with :func:`gplately.simple_paleobathymetry`'s output.</span>
 
 <span class="sd">This is Step 5 of EarthByte's `simple_paleobathymetry</span>
 <span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ workflow (`gplately#447</span>
 <span class="sd">&lt;https://github.com/GPlates/gplately/issues/447&gt;`__). Steps 1-4</span>
-<span class="sd">(:func:`gplately.grids.paleobathymetry.simple_paleobathymetry`) only reconstruct **oceanic**</span>
+<span class="sd">(:func:`gplately.simple_paleobathymetry`) only reconstruct **oceanic**</span>
 <span class="sd">crust that is defined in the seafloor-age grids; they leave submerged continental crust, and</span>
 <span class="sd">ocean crust that has since subducted (and so no longer appears in a present-day age grid), as</span>
 <span class="sd">NaN.</span>
@@ -130,7 +130,7 @@
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"merge_pybacktrack_paleobathymetry"</span><span class="p">,</span> <span class="s2">"ocean_age_to_depth_function"</span><span class="p">]</span>
 
@@ -241,7 +241,7 @@
 <span class="sd">    merge_paleobathymetry_filename_format : str</span>
 <span class="sd">        A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid</span>
 <span class="sd">        for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by</span>
-<span class="sd">        :func:`gplately.grids.paleobathymetry.simple_paleobathymetry` when given an</span>
+<span class="sd">        :func:`gplately.simple_paleobathymetry` when given an</span>
 <span class="sd">        `output_directory`.</span>
 <span class="sd">    rotation_filenames : str or list of str</span>
 <span class="sd">        Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --</span>
@@ -263,7 +263,7 @@
 <span class="sd">        (:func:`gplately.generate_distance_grids`'s `time_increment`), which is a different</span>
 <span class="sd">        quantity and is usually finer.</span>
 <span class="sd">    age_depth_model : str, default: "gdh1"</span>
-<span class="sd">        Any of :data:`gplately.grids.paleobathymetry.AGE_DEPTH_MODELS`, or an alias</span>
+<span class="sd">        Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias</span>
 <span class="sd">        :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`</span>
 <span class="sd">        used for Steps 1-4: pyBacktrack is given gplately's own conversion rather than one</span>
 <span class="sd">        of its built-in models (see :func:`ocean_age_to_depth_function`), so whichever is</span>
