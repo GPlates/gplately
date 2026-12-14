@@ -98,7 +98,7 @@ def simple_paleobathymetry(
     basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into
     paleobathymetry (:func:`gplately.paleobathymetry`). If `pybacktrack` is true, Step 5 additionally merges in
     pyBacktrack's present-day paleobathymetry (see
-    :func:`gplately.grids.pybacktrack_paleobathymetry.merge_pybacktrack_paleobathymetry`) to
+    :func:`gplately.merge_pybacktrack_paleobathymetry`) to
     also cover submerged continental crust and crust that has since subducted.
 
     Parameters
@@ -163,7 +163,7 @@ def simple_paleobathymetry(
         pyBacktrack backtracks from the present day); required if `pybacktrack` is true.
     pybacktrack_kwargs : dict, optional
         Extra keyword arguments passed to
-        :func:`gplately.grids.pybacktrack_paleobathymetry.merge_pybacktrack_paleobathymetry`.
+        :func:`gplately.merge_pybacktrack_paleobathymetry`.
 
     Returns
     -------
@@ -228,11 +228,11 @@ def simple_paleobathymetry(
                 "already-constructed pygplates.RotationModel -- pyBacktrack builds its own "
                 "rotation model internally and needs the raw file path(s)."
             )
-        # Imported here, not at module level, for the same reason the Step 5 call at the
-        # end of this function does it: pybacktrack is an optional dependency. Importing it
-        # now is also the check -- finding out it is missing after Steps 1-4 have run is
-        # finding out too late.
-        import pybacktrack  # noqa: F401
+        # Imported here, not at module level, because pybacktrack is an optional dependency.
+        # Importing it now is also the check -- finding out it is missing after Steps 1-4
+        # have run is finding out too late. It is imported under another name so that the
+        # `pybacktrack` parameter keeps its value.
+        import pybacktrack as _pybacktrack  # noqa: F401
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.

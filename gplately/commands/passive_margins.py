@@ -52,9 +52,15 @@ def _run_generate_passive_margins(args):
         if plate_model
         else None
     )
-    if continent_files and plate_model and "Cratons" in plate_model.get_avail_layers():
-        # Cratons are stored as a separate layer for some models; merge them in, matching
-        # gplately agegrid's own continent-file resolution (commands/seafloor_grids.py).
+    if (
+        not args.continent_filenames
+        and continent_files
+        and "Cratons" in plate_model.get_avail_layers()
+    ):
+        # Cratons are stored as a separate layer for some models, so merge them into the
+        # model's continental polygons -- but not into continents given with --continents,
+        # which are the user's whole choice. This matches gplately agegrid's own
+        # continent-file resolution (commands/seafloor_grids.py).
         continent_files = continent_files + plate_model.get_layer("Cratons")
     if not rotation_files or not topology_files:
         raise Exception(
@@ -100,7 +106,8 @@ def add_parser(parser):
             "For each time, contour continental polygons into continents (gplately's "
             "ContinentContouring engine), then split each contour into passive-margin "
             "segments by removing the parts close to a subduction zone. A port of "
-            "EarthByte's continent-contouring create_passive_margins.py.\n\n"
+            "EarthByte's simple_paleobathymetry generate_continent_contours.py (its "
+            "defaults differ from continent-contouring's create_passive_margins.py).\n\n"
             "Example usage:\n"
             "    gplately gpm output_dir -m muller2025 -e 0 -s 100\n"
         ),

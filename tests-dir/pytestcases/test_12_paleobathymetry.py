@@ -954,6 +954,49 @@ def test_cli_does_not_take_proximity_features_from_the_plate_model():
         )
 
 
+@pytest.mark.parametrize(
+    "continents_args, expected_continent_files",
+    [
+        # From the plate model: its separate Cratons layer is merged in.
+        ([], ["continentalpolygons.gpml", "cratons.gpml"]),
+        # Given with --continents: used as they are, even though -m supplies the rest.
+        (["--continents", "mine.gpml"], ["mine.gpml"]),
+    ],
+)
+def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
+    monkeypatch, continents_args, expected_continent_files
+):
+    class PlateModelWithCratons:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+        def get_avail_layers(self):
+            return ["Rotations", "Topologies", "ContinentalPolygons", "Cratons"]
+
+    class FakePlateModelManager:
+        def get_model(self, model_name, data_dir=None):
+            return PlateModelWithCratons()
+
+    captured = {}
+    monkeypatch.setattr(passive_margins_cmd, "PlateModelManager", FakePlateModelManager)
+    monkeypatch.setattr(
+        passive_margins_cmd,
+        "generate_passive_margins",
+        lambda **kwargs: captured.update(kwargs),
+    )
+
+    parser = _build_subparser(passive_margins_cmd.add_parser)
+    args = parser.parse_args(
+        ["generate-passive-margins", "outdir", "-m", "some-model", *continents_args]
+    )
+    args.func(args)
+
+    assert captured["continent_features"] == expected_continent_files
+
+
 def test_an_all_nan_age_grid_produces_no_output(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -1139,6 +1182,7 @@ def test_uneven_times_rejected_before_steps_1_to_4_run(synthetic_age_grid_filena
         )
 
 
+@requires_pybacktrack
 def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     monkeypatch, synthetic_age_grid_filename, tmp_path
 ):
