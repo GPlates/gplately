@@ -962,6 +962,23 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
     )
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (1.0, 4.0)
 
+    # And Step 5 on every CPU: the command line's entry point is guarded against the
+    # re-import that worker processes do on Windows and macOS (#461).
+    paleobathymetry_cmd._run_paleobathymetry(
+        parser.parse_args(
+            [
+                "pb",
+                str(tmp_path),
+                "--pybacktrack",
+                "--static-polygons",
+                "static.gpml",
+                "--present-day-age-grid",
+                "age_0Ma.nc",
+            ]
+        )
+    )
+    assert captured["pybacktrack_kwargs"] == {"use_all_cpus": True}
+
 
 # -----------------------------------------------------------------------------
 # Holding one age grid's grids at a time (#460: at 0.1 degrees each is about 52 MB)
@@ -1129,6 +1146,56 @@ def test_sediment_grids_cli_reads_one_distance_grid_at_a_time(monkeypatch, tmp_p
         ([("unused.nc", 0.0)], [0.0], False),
         ([("unused.nc", 1.0)], [1.0], False),
     ]
+
+
+@requires_pybacktrack
+def test_a_skip_that_rules_out_step_5_stops_the_run_when_it_is_detected(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """As soon as a later age grid arrives, not after Steps 3 and 4 have run on all of them."""
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    handed_over = []
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        # 0 Ma has nothing usable, so Step 2 leaves it out.
+        for filename, time in age_grid_filenames_and_times[1:]:
+            handed_over.append(time)
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+    )
+
+    with pytest.raises(ValueError, match="Step 5 cannot run because Step 2 skipped 1"):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            proximity_features="cobs.gpml",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[
+                (synthetic_age_grid_filename, time) for time in (0.0, 10.0, 20.0)
+            ],
+            output_directory=str(tmp_path),
+            pybacktrack=True,
+            static_polygon_filename="static_polygons.gpml",
+            present_day_age_grid_filename=synthetic_age_grid_filename,
+        )
+
+    # Stopped on receiving 10 Ma, before running Steps 3 and 4 on it or asking for 20 Ma.
+    assert handed_over == [10.0]
+    assert not list(tmp_path.glob("**/*.nc"))
+
+
+def test_sediment_thickness_grids_refuse_filenames_with_a_clear_error(
+    synthetic_age_grid_filename,
+):
+    """generate_distance_grids(return_grids=False) returns filenames, which this cannot use."""
+    with pytest.raises(TypeError, match="holds a filename"):
+        generate_sediment_thickness_grids(
+            [(synthetic_age_grid_filename, 0.0)], {0.0: "mean_distance_0.1d_0.0.nc"}
+        )
 
 
 def test_generate_distance_grids_with_continent_obstacles(
@@ -1707,10 +1774,11 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     assert captured["time_increment"] == 10.0
     assert captured["oldest_time"] == 20.0
     assert captured["youngest_time"] == 0.0
-    # Every CPU by default (#461) ...
-    assert captured["use_all_cpus"] is True
+    # pyBacktrack's own default, one CPU: more starts worker processes, which on Windows and
+    # macOS re-import the calling script, so a library caller has to opt in ...
+    assert "use_all_cpus" not in captured
 
-    # ... unless pybacktrack_kwargs says otherwise, which must not collide with the default.
+    # ... through pybacktrack_kwargs (the command line does, with every CPU).
     simple_paleobathymetry(
         rotation_model="rotations.rot",
         proximity_features="cobs.gpml",

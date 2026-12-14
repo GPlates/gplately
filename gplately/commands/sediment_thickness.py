@@ -214,8 +214,8 @@ def _run_generate_distance_grids(args):
 def _run_generate_sediment_grids(args):
     age_grid_filenames_and_times, _ = _resolve_age_grid_filenames_and_times(args)
 
-    # Check the output names before reading anything: the library raises on a collision,
-    # but only after this function has already read every distance grid off disk.
+    # Check the output names before reading anything. This is the only check: the library is
+    # called one time at a time below, so it never sees two times that would collide.
     check_times_are_distinct_in_filenames(
         [time for _, time in age_grid_filenames_and_times],
         resolve_decimal_places_in_time(

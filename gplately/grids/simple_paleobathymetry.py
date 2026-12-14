@@ -63,6 +63,15 @@ logger = logging.getLogger("gplately")
 __all__ = ["simple_paleobathymetry"]
 
 
+def _refuse_step_5(skipped):
+    raise ValueError(
+        "Step 5 cannot run because Step 2 skipped "
+        f"{len(skipped)} age grid(s) with no usable data ({skipped}): it merges the "
+        "Step 4 grids by filename, and those times have no grid. Remove those "
+        "age grids from age_grid_filenames_and_times, or set pybacktrack=False."
+    )
+
+
 def simple_paleobathymetry(
     rotation_model,
     # Everything after this point must be passed by name. These signatures are long, and
@@ -170,7 +179,12 @@ def simple_paleobathymetry(
         decimal place than the step needs and the question does not arise. The failure is
         loud, not silent: Step 5 stops on the missing file.
 
-        Step 5 uses every CPU unless `pybacktrack_kwargs` sets ``use_all_cpus``.
+        Step 5 runs on one CPU unless `pybacktrack_kwargs` sets ``use_all_cpus`` (``True``
+        for every CPU, or a number), as ``gplately paleobathymetry --pybacktrack`` does. At
+        0.1 degrees pyBacktrack backtracks millions of points per time, so it is worth it,
+        but pyBacktrack then starts worker processes, which on Windows and macOS re-import
+        the calling script: a script doing this needs an ``if __name__ == "__main__":``
+        guard.
     static_polygon_filename : str, optional
         Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if
         `pybacktrack` is true.
@@ -317,14 +331,25 @@ def simple_paleobathymetry(
     # distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB
     # for 101 times.
     results = {}
+    skipped = []
+    next_requested = 0  # index of the next age grid Step 2 is due to hand over
     for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
+        # Step 2 hands the age grids over in order, leaving out any it found nothing usable
+        # in, so a skip is known as soon as a later age grid arrives. One that rules out
+        # Step 5 stops the run then, not after Steps 3 and 4 have run on all the others.
+        while age_grid_filenames_and_times[next_requested][1] != time:
+            skipped.append(age_grid_filenames_and_times[next_requested][0])
+            next_requested += 1
+        next_requested += 1
+        if skipped and pybacktrack:
+            _refuse_step_5(skipped)
+
         # Steps 1 and 3 both need the ages at the output grid's nodes.
         ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
 
         sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
             ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
         )
-        del distance_km
         if sediment_thickness_output_dir:
             write_netcdf_grid(
                 os.path.join(
@@ -352,21 +377,14 @@ def simple_paleobathymetry(
             write_netcdf_grid(output_path, paleobathymetry_m)
         results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
 
-    # Step 2 skips an age grid it found nothing usable in, so Step 5 works from what was
+    # Skipped age grids after the last one Step 2 handed over. Step 5 works from what was
     # actually produced rather than from what was asked for.
-    skipped = [
-        filename
-        for filename, time in age_grid_filenames_and_times
-        if time not in results
-    ]
+    skipped.extend(
+        filename for filename, _ in age_grid_filenames_and_times[next_requested:]
+    )
     if skipped:
         if pybacktrack:
-            raise ValueError(
-                "Step 5 cannot run because Step 2 skipped "
-                f"{len(skipped)} age grid(s) with no usable data ({skipped}): it merges the "
-                "Step 4 grids by filename, and those times have no grid. Remove those "
-                "age grids from age_grid_filenames_and_times, or set pybacktrack=False."
-            )
+            _refuse_step_5(skipped)
         logger.warning(
             "Continued without %d age grid(s) that Step 2 skipped: %s",
             len(skipped),
@@ -384,11 +402,6 @@ def simple_paleobathymetry(
             output_directory, "PaleobathymetryPyBacktrack"
         )
         os.makedirs(pybacktrack_output_dir, exist_ok=True)
-
-        # Every CPU unless pybacktrack_kwargs says otherwise: at 0.1 degrees pyBacktrack
-        # backtracks millions of points per time.
-        step_5_kwargs = {"use_all_cpus": True}
-        step_5_kwargs.update(pybacktrack_kwargs or {})
 
         merge_pybacktrack_paleobathymetry(
             output_file_prefix=os.path.join(
@@ -413,7 +426,7 @@ def simple_paleobathymetry(
             richards_table_filename=richards_table_filename,
             anchor_plate_id=anchor_plate_id,
             decimal_places_in_time=requested_decimal_places_in_time,
-            **step_5_kwargs,
+            **(pybacktrack_kwargs or {}),
         )
 
     return results
