@@ -176,6 +176,325 @@ def test_paleobathymetry_combines_basement_and_sediment():
     assert result[0] == basement_depth_m[0]
 
 
+# -----------------------------------------------------------------------------
+# Steps 1, 3 and 4 against the code they were ported from (#464).
+#
+# Those steps retype about 40 digits of published constants, and a transposed digit gives a
+# plausible grid and no error. So these tests compare against literal transcriptions of the
+# original workflows, rather than against the formulas a second time. Transcribed from:
+#
+#   EarthByte/simple_paleobathymetry b03232e, run_paleobathymetry.py:
+#       convert_age_to_depth() and _load_age_depth_table() (Step 1),
+#       step_paleobathymetry() (Step 4), and config.yml's `sediment_thickness:` (Step 3)
+#   EarthByte/predicting-sediment-thickness 4dc393a, predict_sediment_thickness.py:
+#       predict_sediment_thickness(), and the NaN and clamp handling in
+#       get_ages_and_distances() (Step 3)
+#
+# The transcriptions are the reference, so leave them as they are rather than tidying them.
+# -----------------------------------------------------------------------------
+
+
+def _original_convert_age_to_depth(age, model, richards_table_path):
+    import pandas as pd
+
+    age = np.asarray(age, dtype="float64")
+    depth = np.full(age.shape, np.nan, dtype="float64")
+    valid = ~np.isnan(age)
+
+    if model == "gdh1":
+        neg = valid & (age < 0)
+        young = valid & (age >= 0) & (age <= 20)
+        old = valid & (age > 20)
+        depth[neg] = -2600.0  # zero-age ridge depth
+        depth[young] = -(2600.0 + 365.0 * np.sqrt(age[young]))
+        depth[old] = -(5651.0 - 2473.0 * np.exp(-0.0278 * age[old]))
+
+    elif model == "rhcw18":
+        # _load_age_depth_table(), without its cache.
+        tbl = pd.read_csv(
+            richards_table_path,
+            sep=r"\s+",
+            header=None,
+            names=["age", "depth"],
+            engine="python",
+        )
+        tbl = tbl.dropna().sort_values("age")
+        ages_tbl = tbl["age"].to_numpy(dtype="float64")
+        depths_tbl = tbl["depth"].to_numpy(dtype="float64")
+        depth[valid] = -1.0 * np.interp(age[valid], ages_tbl, depths_tbl, left=0.0)
+
+    elif model == "parsons_sclater":
+        neg = valid & (age < 0)
+        young = valid & (age >= 0) & (age < 70)
+        old = valid & (age >= 70)
+        depth[neg] = -2500.0  # zero-age ridge depth
+        depth[young] = -(2500.0 + 350.0 * np.sqrt(age[young]))
+        depth[old] = -(6400.0 - 3200.0 * np.exp(-age[old] / 62.8))
+
+    elif model == "crosby09":
+        young = valid & (age >= 0) & (age <= 75)
+        mid = valid & (age > 75) & (age <= 160)
+        old = valid & (age > 160)
+        depth[young] = -(2652.0 + 324.0 * np.sqrt(age[young]))
+        depth[mid] = -(
+            5028.0 + 5.26 * age[mid] - 250.0 * np.sin((age[mid] - 75.0) / 30.0)
+        )
+        depth[old] = -5750.0
+
+    return depth
+
+
+@pytest.mark.parametrize("model", AGE_DEPTH_MODELS)
+def test_age_depth_models_match_the_original(model):
+    from importlib.resources import files
+
+    richards_table_path = str(files("gplately") / "data" / "RHCW18_age_depth.dat")
+
+    # Every branch boundary of every model, ages past the end of the RHCW18 table, NaN, and a
+    # dense sweep in between.
+    age = np.concatenate(
+        [
+            [np.nan, 0.0, 20.0, 70.0, 75.0, 160.0, 299.9, 300.0, 400.0, 1000.0],
+            np.linspace(0.0, 350.0, 7001),
+        ]
+    )
+    if model != "rhcw18":
+        # The original treats negative ages as the ridge crest (or as no data, for crosby09).
+        # For rhcw18 the port deliberately does not follow it: np.interp's `left=0.0` puts
+        # negative ages at sea level, which is
+        # test_age_to_basement_depth_rhcw18_negative_age_is_ridge_crest_not_sea_level.
+        age = np.concatenate([age, [-1e-9, -0.01, -5.0]])
+
+    ours = age_to_basement_depth(age, model=model)
+    original = _original_convert_age_to_depth(age, model, richards_table_path)
+    if model == "rhcw18":
+        # Both read the same table, but np.loadtxt and pandas parse a few of its entries one
+        # bit apart (1.6e-16 relative), and the interpolation carries that through.
+        np.testing.assert_allclose(ours, original, rtol=1e-15, atol=0)
+    else:
+        np.testing.assert_array_equal(ours, original)
+
+
+def _original_predict_sediment_thickness(
+    age,
+    distance,
+    mean_age,
+    mean_distance,
+    std_deviation_age,
+    std_deviation_distance,
+    age_distance_polynomial_coefficients,
+):
+    # We need to remove the mean and scale to unit variance (for the age and distance values)
+    # based on the machine learning training scaler.
+    age = (age - mean_age) / std_deviation_age
+    distance = (distance - mean_distance) / std_deviation_distance
+
+    age_distance_polynomial_features = [
+        1,
+        age,
+        distance,
+        age * age,
+        age * distance,
+        distance * distance,
+        age * age * age,
+        age * age * distance,
+        age * distance * distance,
+        distance * distance * distance,
+    ]
+
+    # Evaluate the polynomial to get the log of the predicated sediment thickness.
+    log_sediment_thickness = sum(
+        age_distance_polynomial_coefficients[i] * age_distance_polynomial_features[i]
+        for i in range(10)
+    )
+
+    # Return the predicted sediment thickness (not as a logarithm).
+    return math.exp(log_sediment_thickness)
+
+
+# simple_paleobathymetry's config.yml, `sediment_thickness:`.
+_ORIGINAL_SEDIMENT_THICKNESS_CONFIG = {
+    "max_age": 191.87276,
+    "mean_age": 61.18406823,
+    "mean_distance": 1835.28118479,
+    "variance_age": 1934.6999014,
+    "variance_distance": 1207521.8995806,
+    "max_distance": 3000,
+    "polynomial_coefficients": [
+        5.441401190368497,
+        0.46893096,
+        -0.07320928,
+        -0.24077496,
+        -0.10840657,
+        0.00381672,
+        0.06831728,
+        0.01179914,
+        0.01158149,
+        -0.39880562,
+    ],
+}
+
+
+def test_dutkiewicz_constants_are_the_originals():
+    """Exactly, digit for digit: some digits change the result by less than rounding noise.
+
+    A transposed pair in the last digits of the first coefficient, for example, moves the
+    prediction by about 2e-14 relative -- too little for the comparison with the original
+    code below to tell from rounding differences.
+    """
+    original = _ORIGINAL_SEDIMENT_THICKNESS_CONFIG
+    ours = gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS
+    assert ours["max_age"] == original["max_age"]
+    assert ours["mean_age"] == original["mean_age"]
+    assert ours["mean_distance_km"] == original["mean_distance"]
+    assert ours["variance_age"] == original["variance_age"]
+    assert ours["variance_distance_km2"] == original["variance_distance"]
+    assert ours["max_distance_km"] == original["max_distance"]
+    assert list(ours["polynomial_coefficients"]) == original["polynomial_coefficients"]
+
+
+def test_dutkiewicz_matches_the_original_scalar_implementation():
+    original = _ORIGINAL_SEDIMENT_THICKNESS_CONFIG
+    std_deviation_age = math.sqrt(original["variance_age"])
+    std_deviation_distance = math.sqrt(original["variance_distance"])
+
+    rng = np.random.default_rng(2017)
+    num_samples = 10_000
+    # Negative values, and values past both clamps (191.9 Ma and 3000 km), are included.
+    age = rng.uniform(-10.0, 260.0, num_samples)
+    distance_km = rng.uniform(-100.0, 4500.0, num_samples)
+    age[:6] = [0.0, original["max_age"], original["max_age"] + 1e-9, 100.0, 100.0, 1e3]
+    distance_km[:6] = [0.0, 1000.0, 1000.0, 3000.0, 3000.0 + 1e-9, 1e6]
+    age[::97] = np.nan
+    distance_km[::89] = np.nan
+
+    # Called with its defaults, so the defaults are what is being compared.
+    ours = dutkiewicz_2017_sediment_thickness(age, distance_km)
+
+    expected = np.full(num_samples, np.nan)
+    for index in range(num_samples):
+        point_age = float(age[index])
+        point_distance = float(distance_km[index])
+        # get_ages_and_distances(): a point with a NaN age or distance gets no output, and
+        # the others are clamped to the maxima.
+        if math.isnan(point_age) or math.isnan(point_distance):
+            continue
+        if point_age > original["max_age"]:
+            point_age = original["max_age"]
+        if point_distance > original["max_distance"]:
+            point_distance = original["max_distance"]
+        expected[index] = _original_predict_sediment_thickness(
+            point_age,
+            point_distance,
+            original["mean_age"],
+            original["mean_distance"],
+            std_deviation_age,
+            std_deviation_distance,
+            original["polynomial_coefficients"],
+        )
+
+    np.testing.assert_array_equal(np.isnan(ours), np.isnan(expected))
+    # Not bit for bit: the cubic terms multiply in a different order, and `math.exp` and
+    # numpy's `exp` can round the last bit differently. Together that is up to about 4e-15
+    # relative (measured over 200,000 samples); a wrong digit in any of the constants is
+    # 1e-9 or more, except in the last few digits, which the test above checks exactly.
+    np.testing.assert_allclose(ours, expected, rtol=1e-13, atol=0)
+
+
+def _original_step_4(sed_m, basement_m):
+    # Isostatic sediment-load correction (Sykes, 1996), thickness in km:
+    #   correction(m) = (0.43422 * h_km - 0.010395 * h_km^2) * 1000, >= 0
+    h_km = sed_m / 1000.0
+    iso = (0.43422 * h_km - 0.010395 * (h_km**2)) * 1000.0
+    iso = np.where(iso >= 0.0, iso, 0.0)
+
+    # Seafloor depth including the (isostatically compensated) sediment pile.
+    paleobath = basement_m + sed_m - iso
+    return iso, paleobath
+
+
+def test_isostatic_correction_and_paleobathymetry_match_the_original():
+    rng = np.random.default_rng(1996)
+    # Past about 41.8 km of sediment the correction formula goes negative and is clamped to 0.
+    sediment_thickness_m = np.concatenate(
+        [[0.0, 41772.0, 41773.0, 60000.0], rng.uniform(0.0, 60000.0, 10_000)]
+    )
+    basement_depth_m = rng.uniform(-6500.0, -2500.0, sediment_thickness_m.size)
+
+    original_correction, original_paleobathymetry = _original_step_4(
+        sediment_thickness_m, basement_depth_m
+    )
+    # Not bit for bit: the port multiplies `0.010395 * h_km * h_km` where the original has
+    # `0.010395 * (h_km**2)`, and the two terms nearly cancel close to the 41.8 km crossover,
+    # which magnifies the last-bit difference (to about 4e-12 m here). A wrong digit in either
+    # coefficient is metres.
+    np.testing.assert_allclose(
+        sediment_isostatic_correction(sediment_thickness_m),
+        original_correction,
+        rtol=0,
+        atol=1e-8,
+    )
+    np.testing.assert_allclose(
+        paleobathymetry(basement_depth_m, sediment_thickness_m),
+        original_paleobathymetry,
+        rtol=0,
+        atol=1e-8,
+    )
+
+    # NaN sediment thickness: the original's correction is 0 there (np.where), the port's is
+    # NaN (np.clip), deliberately -- but the paleobathymetry is NaN either way.
+    nan = np.array([np.nan])
+    assert np.isnan(sediment_isostatic_correction(nan)[0])
+    assert np.isnan(paleobathymetry(np.array([-4000.0]), nan)[0])
+    assert np.isnan(_original_step_4(nan, np.array([-4000.0]))[1][0])
+
+
+@requires_pybacktrack
+@pytest.mark.parametrize(
+    "model, pybacktrack_model_name",
+    [("gdh1", "AGE_TO_DEPTH_MODEL_GDH1"), ("rhcw18", "AGE_TO_DEPTH_MODEL_RHCW18")],
+)
+def test_gdh1_and_rhcw18_match_pybacktracks_own_models(model, pybacktrack_model_name):
+    """Two independent implementations of the same models agree, so neither has drifted.
+
+    Except at exactly 20 Ma for GDH1, which is test_gdh1_at_20_ma_differs_from_pybacktrack.
+    (This is not the Step 5 hand-off, which now uses gplately's conversion for every model;
+    see test_step_5_depths_match_steps_1_to_4_exactly.)
+    """
+    import pybacktrack
+
+    pybacktrack_model = getattr(pybacktrack, pybacktrack_model_name)
+    ages = np.arange(0.0, 300.5, 0.5)
+    if model == "gdh1":
+        ages = ages[ages != 20.0]
+    ours = -age_to_basement_depth(ages, model=model)
+    theirs = np.array(
+        [
+            pybacktrack.convert_age_to_depth(float(age), pybacktrack_model)
+            for age in ages
+        ]
+    )
+    np.testing.assert_allclose(ours, theirs, rtol=0, atol=1e-6)
+
+
+@requires_pybacktrack
+def test_gdh1_at_20_ma_differs_from_pybacktrack():
+    """GDH1 is discontinuous at 20 Ma, and the two ancestors put 20 Ma itself on different sides.
+
+    simple_paleobathymetry (and so the port) uses the young-crust formula for `age <= 20`;
+    pyBacktrack uses the old-crust formula from 20 Ma on. The two formulas are 0.41 m apart
+    there. Recorded as a measurement: it only affects ages of exactly 20.0, and Step 5 uses
+    gplately's conversion, so it causes no step at the merge boundary.
+    """
+    import pybacktrack
+
+    ours = -age_to_basement_depth(np.array([20.0]), model="gdh1")[0]
+    theirs = pybacktrack.convert_age_to_depth(20.0, pybacktrack.AGE_TO_DEPTH_MODEL_GDH1)
+    assert ours == pytest.approx(2600.0 + 365.0 * math.sqrt(20.0))
+    assert theirs == pytest.approx(5651.0 - 2473.0 * math.exp(-0.0278 * 20.0))
+    assert theirs - ours == pytest.approx(0.4086, abs=1e-4)
+
+
 _SPHINX_FUNCTIONS_RST = (
     pathlib.Path(__file__).resolve().parents[2]
     / "sphinx-doc"
