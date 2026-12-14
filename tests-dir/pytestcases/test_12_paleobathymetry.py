@@ -1,6 +1,7 @@
 import argparse
 import inspect
 import math
+import os
 import pathlib
 import sys
 
@@ -907,26 +908,14 @@ def test_simple_paleobathymetry_passes_both_spacings_to_step_2(
     lon = np.linspace(-180.0, 180.0, 37)
     lat = np.linspace(-90.0, 90.0, 19)
 
-    def fake_distance_grids(*, age_grid_filenames_and_times, **kwargs):
+    # Step 2 is the expensive step, so it is stubbed; Steps 1, 3 and 4 run for real.
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
         seen.update(kwargs)
-        return {
-            time: (lon, lat, np.full((lat.size, lon.size), 500.0))
-            for _, time in age_grid_filenames_and_times
-        }
-
-    def fake_sediment_grids(age_grid_filenames_and_times, distance_grids, **kwargs):
-        return {
-            time: (lon, lat, np.full((lat.size, lon.size), 100.0))
-            for _, time in age_grid_filenames_and_times
-        }
+        for filename, time in age_grid_filenames_and_times:
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "generate_distance_grids", fake_distance_grids
-    )
-    monkeypatch.setattr(
-        simple_paleobathymetry_module,
-        "generate_sediment_thickness_grids",
-        fake_sediment_grids,
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
     )
 
     simple_paleobathymetry(
@@ -964,6 +953,7 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
     parser = _build_subparser(paleobathymetry_cmd.add_parser)
     paleobathymetry_cmd._run_paleobathymetry(parser.parse_args(["pb", str(tmp_path)]))
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
+    assert captured["return_grids"] is False
 
     paleobathymetry_cmd._run_paleobathymetry(
         parser.parse_args(
@@ -971,6 +961,174 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
         )
     )
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (1.0, 4.0)
+
+
+# -----------------------------------------------------------------------------
+# Holding one age grid's grids at a time (#460: at 0.1 degrees each is about 52 MB)
+# -----------------------------------------------------------------------------
+
+
+def test_simple_paleobathymetry_finishes_each_age_grid_before_step_2_starts_the_next(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    events = []
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        for filename, time in age_grid_filenames_and_times:
+            events.append(f"step 2 at {time:g}")
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
+
+    real_write = simple_paleobathymetry_module.write_netcdf_grid
+
+    def recording_write(path, grid, *args, **kwargs):
+        events.append(f"write {os.path.basename(path)}")
+        return real_write(path, grid, *args, **kwargs)
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "write_netcdf_grid", recording_write
+    )
+
+    results = simple_paleobathymetry(
+        rotation_model="unused.rot",
+        proximity_features="unused.gpml",
+        topological_features="unused.gpml",
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, 0.0),
+            (synthetic_age_grid_filename, 10.0),
+        ],
+        output_directory=str(tmp_path),
+        return_grids=False,
+    )
+
+    assert events == [
+        "step 2 at 0",
+        "write sediment_thickness_0Ma.nc",
+        "write paleobathymetry_0Ma.nc",
+        "step 2 at 10",
+        "write sediment_thickness_10Ma.nc",
+        "write paleobathymetry_10Ma.nc",
+    ]
+    # Filenames, not grids.
+    assert results == {
+        0.0: str(tmp_path / "paleobathymetry_0Ma.nc"),
+        10.0: str(tmp_path / "paleobathymetry_10Ma.nc"),
+    }
+
+
+def test_return_grids_false_needs_an_output_directory(
+    monkeypatch, synthetic_age_grid_filename
+):
+    """Without one the grids would be neither kept nor written. Refused before any work."""
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fail_if_called
+    )
+
+    unused = dict(
+        rotation_model="unused.rot",
+        proximity_features="unused.gpml",
+        topological_features="unused.gpml",
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        return_grids=False,
+    )
+    with pytest.raises(ValueError, match="return_grids=False needs output_directory"):
+        simple_paleobathymetry(**unused)
+    with pytest.raises(ValueError, match="return_grids=False needs output_directory"):
+        generate_distance_grids(**unused)
+    with pytest.raises(ValueError, match="return_grids=False needs output_directory"):
+        generate_sediment_thickness_grids(
+            [(synthetic_age_grid_filename, 0.0)],
+            _flat_distance_grids([0.0]),
+            return_grids=False,
+        )
+
+
+def test_return_grids_false_returns_the_filenames_written(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+    tmp_path,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, _, cobs = gplately_muller_static_geometries
+
+    distance_paths = generate_distance_grids(
+        rotation_model=rotation_model,
+        proximity_features=cobs,
+        topological_features=topology_features,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        grid_spacing=20.0,
+        max_reconstruction_time=5,
+        output_directory=str(tmp_path / "distances"),
+        return_grids=False,
+    )
+    assert distance_paths == {
+        0.0: str(tmp_path / "distances" / "mean_distance_20.0d_0.0.nc")
+    }
+    assert os.path.isfile(distance_paths[0.0])
+
+    sediment_paths = generate_sediment_thickness_grids(
+        [(synthetic_age_grid_filename, 0.0)],
+        _flat_distance_grids([0.0]),
+        output_directory=str(tmp_path / "sediment"),
+        return_grids=False,
+    )
+    assert sediment_paths == {
+        0.0: str(tmp_path / "sediment" / "sediment_thickness_0Ma.nc")
+    }
+    assert os.path.isfile(sediment_paths[0.0])
+
+
+def test_sediment_grids_cli_reads_one_distance_grid_at_a_time(monkeypatch, tmp_path):
+    times = [0.0, 1.0]
+    monkeypatch.setattr(
+        sediment_thickness_cmd,
+        "_resolve_age_grid_filenames_and_times",
+        lambda args: ([("unused.nc", time) for time in times], None),
+    )
+    calls = []
+    monkeypatch.setattr(
+        sediment_thickness_cmd,
+        "generate_sediment_thickness_grids",
+        lambda pairs, distance_grids, **kwargs: calls.append(
+            (list(pairs), sorted(distance_grids), kwargs["return_grids"])
+        ),
+    )
+    monkeypatch.setattr(
+        sediment_thickness_cmd,
+        "read_netcdf_grid",
+        lambda path, **kwargs: (np.zeros((2, 2)), np.zeros(2), np.zeros(2)),
+    )
+    for time in times:
+        (tmp_path / distance_grid_filename(0.1, time, 1)).write_text("")
+
+    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    sediment_thickness_cmd._run_generate_sediment_grids(
+        parser.parse_args(
+            [
+                "generate-sediment-grids",
+                str(tmp_path),
+                "--distance-grids-dir",
+                str(tmp_path),
+            ]
+        )
+    )
+
+    assert calls == [
+        ([("unused.nc", 0.0)], [0.0], False),
+        ([("unused.nc", 1.0)], [1.0], False),
+    ]
 
 
 def test_generate_distance_grids_with_continent_obstacles(
@@ -1519,21 +1677,12 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     times = [0.0, 10.0, 20.0]
     captured = {}
 
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        for filename, time in age_grid_filenames_and_times:
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
+
     monkeypatch.setattr(
-        simple_paleobathymetry_module,
-        "generate_distance_grids",
-        lambda *, age_grid_filenames_and_times, **kwargs: {
-            time: (lon, lat, np.full((lat.size, lon.size), 500.0))
-            for _, time in age_grid_filenames_and_times
-        },
-    )
-    monkeypatch.setattr(
-        simple_paleobathymetry_module,
-        "generate_sediment_thickness_grids",
-        lambda age_grid_filenames_and_times, distance_grids, **kwargs: {
-            time: (lon, lat, np.full((lat.size, lon.size), 100.0))
-            for _, time in age_grid_filenames_and_times
-        },
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
     )
     monkeypatch.setattr(
         simple_paleobathymetry_module,
@@ -1558,6 +1707,24 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
     assert captured["time_increment"] == 10.0
     assert captured["oldest_time"] == 20.0
     assert captured["youngest_time"] == 0.0
+    # Every CPU by default (#461) ...
+    assert captured["use_all_cpus"] is True
+
+    # ... unless pybacktrack_kwargs says otherwise, which must not collide with the default.
+    simple_paleobathymetry(
+        rotation_model="rotations.rot",
+        proximity_features="cobs.gpml",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in times
+        ],
+        output_directory=str(tmp_path),
+        pybacktrack=True,
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename=synthetic_age_grid_filename,
+        pybacktrack_kwargs={"use_all_cpus": 2},
+    )
+    assert captured["use_all_cpus"] == 2
 
 
 @pytest.mark.parametrize(
@@ -1611,6 +1778,8 @@ def test_distance_grids_cli_passes_the_reconstruction_increment(monkeypatch, tmp
     assert captured["time_increment"] == 1
     # And both spacings, at their defaults: compute at 0.5 degrees, filter up to 0.1.
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
+    # The grids are written, so they are not kept too.
+    assert captured["return_grids"] is False
 
 
 # =============================================================================
@@ -1810,27 +1979,13 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
     lon = np.linspace(-180.0, 180.0, 37)
     lat = np.linspace(-90.0, 90.0, 19)
 
-    def fake_distance_grids(*, age_grid_filenames_and_times, **kwargs):
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
         seen["distance"] = kwargs.get("decimal_places_in_time")
-        return {
-            time: (lon, lat, np.full((lat.size, lon.size), 500.0))
-            for _, time in age_grid_filenames_and_times
-        }
-
-    def fake_sediment_grids(age_grid_filenames_and_times, distance_grids, **kwargs):
-        seen["sediment"] = kwargs.get("decimal_places_in_time")
-        return {
-            time: (lon, lat, np.full((lat.size, lon.size), 100.0))
-            for _, time in age_grid_filenames_and_times
-        }
+        for filename, time in age_grid_filenames_and_times:
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "generate_distance_grids", fake_distance_grids
-    )
-    monkeypatch.setattr(
-        simple_paleobathymetry_module,
-        "generate_sediment_thickness_grids",
-        fake_sediment_grids,
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
     )
 
     simple_paleobathymetry(
@@ -1841,7 +1996,10 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
         output_directory=str(tmp_path),
     )
 
-    assert seen == {"distance": None, "sediment": None}
+    # Step 2 gets the value unresolved (so its own default of one decimal place applies);
+    # the sediment-thickness and paleobathymetry grids keep theirs, of none.
+    assert seen == {"distance": None}
+    assert (tmp_path / "SedimentThickness" / "sediment_thickness_0Ma.nc").is_file()
     assert (tmp_path / "paleobathymetry_0Ma.nc").is_file()
 
 

@@ -204,6 +204,8 @@ def _run_generate_distance_grids(args):
         clamp_distance_km=args.clamp_distance_km,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
+        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+        return_grids=False,
         **distance_grid_kwargs,
     )
     _logger.info(f"Distance grids written to {args.output_dir}")
@@ -227,23 +229,22 @@ def _run_generate_sediment_grids(args):
     distance_grid_decimal_places = resolve_decimal_places_in_time(
         args.decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
     )
-    distance_grids = {}
+    distance_paths = {}
     missing = []
     for _, t in age_grid_filenames_and_times:
         distance_path = os.path.join(
             args.distance_grids_dir,
             distance_grid_filename(args.grid_spacing, t, distance_grid_decimal_places),
         )
-        if not os.path.isfile(distance_path):
+        if os.path.isfile(distance_path):
+            distance_paths[t] = distance_path
+        else:
             # 'generate-distance-grids' writes nothing for an age grid it found no usable
             # data in, so one absent file is a skip rather than a mistake. All of them
             # absent is a mistake.
             missing.append(distance_path)
-            continue
-        grid, lon, lat = read_netcdf_grid(distance_path, return_grids=True)
-        distance_grids[t] = (lon, lat, grid)
 
-    if not distance_grids:
+    if not distance_paths:
         raise Exception(
             f"No distance grids found in {args.distance_grids_dir!r} for times "
             f"{[t for _, t in age_grid_filenames_and_times]}. Check --distance-grids-dir, "
@@ -257,15 +258,20 @@ def _run_generate_sediment_grids(args):
         age_grid_filenames_and_times = [
             (filename, t)
             for filename, t in age_grid_filenames_and_times
-            if t in distance_grids
+            if t in distance_paths
         ]
 
-    generate_sediment_thickness_grids(
-        age_grid_filenames_and_times,
-        distance_grids,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-    )
+    # One time at a time, so only one distance grid is in memory: at 0.1 degrees each is
+    # about 52 MB.
+    for filename, t in age_grid_filenames_and_times:
+        grid, lon, lat = read_netcdf_grid(distance_paths[t], return_grids=True)
+        generate_sediment_thickness_grids(
+            [(filename, t)],
+            {t: (lon, lat, grid)},
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            return_grids=False,
+        )
     _logger.info(f"Sediment thickness grids written to {args.output_dir}")
 
 

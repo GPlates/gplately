@@ -113,6 +113,8 @@ def _run_paleobathymetry_in(args, scratch_dir):
         richards_table_filename=args.richards_table,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
+        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+        return_grids=False,
         **kwargs,
     )
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")
@@ -169,7 +171,7 @@ def add_parser(parser):
         help="also run Step 5: merge in pyBacktrack's present-day paleobathymetry, to also "
         "cover submerged continental crust and crust that has since subducted. Requires the "
         "optional 'pybacktrack' package (pip install pybacktrack, or "
-        "gplately[paleobathymetry]).",
+        "gplately[paleobathymetry]). Uses every CPU.",
     )
     cmd.add_argument(
         "--static-polygons",
