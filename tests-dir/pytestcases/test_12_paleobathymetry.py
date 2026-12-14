@@ -39,6 +39,7 @@ from gplately.grids.pybacktrack_paleobathymetry import (
 )
 from gplately.grids.sediment_thickness import (
     _check_proximity_features,
+    _upscale_mean_distances,
     generate_distance_grids,
     generate_input_points_grid,
     generate_sediment_thickness_grids,
@@ -638,6 +639,313 @@ def test_generate_distance_grids(
     assert finite.any()
     assert np.all(grid[finite] >= 0.0)
     assert np.all(grid[finite] <= 3000.0)
+
+
+# -----------------------------------------------------------------------------
+# Computing distances at a coarse internal spacing and filtering them up (#460)
+# -----------------------------------------------------------------------------
+
+
+def _original_upscale(
+    src_lon_lats, src_grid_spacing, upscaled_masked_lon_lats, scalars
+):
+    # Transcribed from EarthByte/predicting-sediment-thickness 4dc393a, ocean_basin_proximity.py:
+    # calculate_upscaled_mask_interpolation_params() from just after its GMT sampling of the
+    # age grid (`upscaled_masked_lon_lats` is what that produces), then the scalar calculation
+    # in write_upscaled_grd_file() up to its GMT xyz2grd. Left as transcribed, profiling and
+    # comments aside: it is the reference.
+    from scipy.spatial import KDTree
+
+    num_upscaled_points = len(upscaled_masked_lon_lats)
+    src_kdtree = KDTree(src_lon_lats)
+    upscaled_masked_lon_lat_index6_weight6 = np.zeros(
+        num_upscaled_points,
+        dtype=[("lon", "f8"), ("lat", "f8"), ("index", "i4", 6), ("weight", "f8", 6)],
+    )
+    upscaled_masked_valid_index = 0
+    max_upscaled_points_per_kdtree = 100 * 1000
+    upscaled_point_base_index = 0
+    while upscaled_point_base_index < num_upscaled_points:
+        upscaled_masked_kdtree = KDTree(
+            upscaled_masked_lon_lats[
+                upscaled_point_base_index : upscaled_point_base_index
+                + max_upscaled_points_per_kdtree
+            ]
+        )
+        search_radius = 1.2 * src_grid_spacing
+        upscaled_src_indices = upscaled_masked_kdtree.query_ball_tree(
+            src_kdtree, search_radius
+        )
+        for upscaled_point_index, src_indices in enumerate(upscaled_src_indices):
+            if not src_indices:
+                continue
+            upscaled_lon, upscaled_lat = upscaled_masked_lon_lats[
+                upscaled_point_base_index + upscaled_point_index
+            ]
+            upscaled_lon, upscaled_lat = float(upscaled_lon), float(upscaled_lat)
+            upscaled_src_index6 = [0, 0, 0, 0, 0, 0]
+            upscaled_src_weight6 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            current_src_weight_index = 0
+            for src_index in src_indices:
+                src_lon, src_lat = src_lon_lats[src_index]
+                src_lon, src_lat = float(src_lon), float(src_lat)
+                delta_lon = upscaled_lon - src_lon
+                delta_lat = upscaled_lat - src_lat
+                distance = math.sqrt(delta_lon * delta_lon + delta_lat * delta_lat)
+                upscaled_src_weight6[current_src_weight_index] = (
+                    1.0001 * search_radius - distance
+                ) / (1 + 2 * distance / search_radius)
+                upscaled_src_index6[current_src_weight_index] = src_index
+                current_src_weight_index += 1
+                if current_src_weight_index == 6:
+                    break
+            inv_sum_upscaled_src_weight6 = 1.0 / sum(upscaled_src_weight6)
+            upscaled_src_weight6[0] *= inv_sum_upscaled_src_weight6
+            upscaled_src_weight6[1] *= inv_sum_upscaled_src_weight6
+            upscaled_src_weight6[2] *= inv_sum_upscaled_src_weight6
+            upscaled_src_weight6[3] *= inv_sum_upscaled_src_weight6
+            upscaled_src_weight6[4] *= inv_sum_upscaled_src_weight6
+            upscaled_src_weight6[5] *= inv_sum_upscaled_src_weight6
+            upscaled_masked_lon_lat_index6_weight6[upscaled_masked_valid_index] = (
+                upscaled_lon,
+                upscaled_lat,
+                upscaled_src_index6,
+                upscaled_src_weight6,
+            )
+            upscaled_masked_valid_index += 1
+        upscaled_point_base_index += max_upscaled_points_per_kdtree
+    upscaled_masked_lon_lat_index6_weight6 = upscaled_masked_lon_lat_index6_weight6[
+        :upscaled_masked_valid_index
+    ]
+
+    # write_upscaled_grd_file()
+    upscaled_lon_lat_scalars = np.column_stack(
+        (
+            upscaled_masked_lon_lat_index6_weight6["lon"],
+            upscaled_masked_lon_lat_index6_weight6["lat"],
+            np.sum(
+                scalars[upscaled_masked_lon_lat_index6_weight6["index"]]
+                * upscaled_masked_lon_lat_index6_weight6["weight"],
+                axis=1,
+            ),
+        )
+    )
+    return upscaled_lon_lat_scalars
+
+
+def test_upscaling_matches_the_original_filter():
+    rng = np.random.default_rng(460)
+    # A 2 degree output grid puts some output points exactly 1.2 internal spacings (12
+    # degrees) from an internal point, the search radius, which the original includes.
+    _, _, internal_lon_flat, internal_lat_flat = generate_input_points_grid(10.0)
+    _, _, output_lon_flat, output_lat_flat = generate_input_points_grid(2.0)
+
+    mean_distance_km = rng.uniform(0.0, 3000.0, internal_lon_flat.size)
+    mean_distance_km[rng.random(internal_lon_flat.size) < 0.2] = np.nan
+    output_is_ocean = rng.random(output_lon_flat.size) < 0.8
+
+    ours = _upscale_mean_distances(
+        mean_distance_km,
+        internal_lon_flat,
+        internal_lat_flat,
+        10.0,
+        output_lon_flat,
+        output_lat_flat,
+        output_is_ocean,
+    )
+
+    has_mean = np.isfinite(mean_distance_km)
+    original_rows = _original_upscale(
+        np.column_stack((internal_lon_flat[has_mean], internal_lat_flat[has_mean])),
+        10.0,
+        np.column_stack(
+            (output_lon_flat[output_is_ocean], output_lat_flat[output_is_ocean])
+        ),
+        mean_distance_km[has_mean],
+    )
+    # The original returns rows only for the ocean points with a neighbour.
+    original_by_point = {(lon, lat): value for lon, lat, value in original_rows}
+    original = np.array(
+        [
+            original_by_point.get((lon, lat), np.nan)
+            for lon, lat in zip(output_lon_flat, output_lat_flat)
+        ]
+    )
+
+    assert np.isfinite(original).sum() > 1000
+    np.testing.assert_array_equal(np.isnan(ours), np.isnan(original))
+    # Not bit for bit: the neighbours are summed in a different order.
+    np.testing.assert_allclose(ours, original, rtol=1e-12, atol=0)
+
+
+def test_distance_grids_are_filtered_up_from_the_internal_spacing(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+    tmp_path,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, _, cobs = gplately_muller_static_geometries
+    common = dict(
+        rotation_model=rotation_model,
+        proximity_features=cobs,
+        topological_features=topology_features,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        max_reconstruction_time=5,
+        clamp_distance_km=3000.0,
+    )
+
+    internal_lon, internal_lat, internal_grid = generate_distance_grids(
+        grid_spacing=20.0, internal_grid_spacing=None, **common
+    )[0.0]
+    lon, lat, grid = generate_distance_grids(
+        grid_spacing=10.0,
+        internal_grid_spacing=20.0,
+        output_directory=str(tmp_path),
+        **common,
+    )[0.0]
+
+    # The output spacing names the file and sets the grid; the internal one does neither.
+    assert [path.name for path in tmp_path.iterdir()] == ["mean_distance_10.0d_0.0.nc"]
+    assert lon.size == 37 and lat.size == 19
+
+    # It is the filter applied to the distances computed at the internal spacing. The age
+    # grid is at the output spacing, so the ocean mask is exactly its own.
+    ages, _, _ = gplately.read_netcdf_grid(
+        synthetic_age_grid_filename, return_grids=True
+    )
+    internal_lon_2d, internal_lat_2d = np.meshgrid(internal_lon, internal_lat)
+    lon_2d, lat_2d = np.meshgrid(lon, lat)
+    expected = _upscale_mean_distances(
+        internal_grid.ravel(),
+        internal_lon_2d.ravel(),
+        internal_lat_2d.ravel(),
+        20.0,
+        lon_2d.ravel(),
+        lat_2d.ravel(),
+        np.isfinite(np.asarray(ages, dtype=float)).ravel(),
+    ).reshape(grid.shape)
+    np.testing.assert_array_equal(grid, expected)
+    assert np.isnan(grid[~np.isfinite(np.asarray(ages, dtype=float))]).all()
+
+
+@pytest.mark.parametrize("internal_grid_spacing", [20.0, 10.0])
+def test_an_internal_spacing_no_coarser_than_the_output_computes_directly(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+    internal_grid_spacing,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, _, cobs = gplately_muller_static_geometries
+    common = dict(
+        rotation_model=rotation_model,
+        proximity_features=cobs,
+        topological_features=topology_features,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        grid_spacing=20.0,
+        max_reconstruction_time=5,
+    )
+    _, _, direct = generate_distance_grids(internal_grid_spacing=None, **common)[0.0]
+    _, _, grid = generate_distance_grids(
+        internal_grid_spacing=internal_grid_spacing, **common
+    )[0.0]
+    np.testing.assert_array_equal(grid, direct)
+
+
+@pytest.mark.parametrize("bad", [0.0, -0.5])
+def test_internal_grid_spacing_must_be_positive_or_none(bad):
+    with pytest.raises(ValueError, match="internal_grid_spacing"):
+        generate_distance_grids(
+            rotation_model="unused.rot",
+            proximity_features="unused.gpml",
+            topological_features="unused.gpml",
+            age_grid_filenames_and_times=[("unused.nc", 0.0)],
+            internal_grid_spacing=bad,
+        )
+
+
+@pytest.mark.parametrize(
+    "spacing_kwargs, expected",
+    [
+        # The defaults: compute at 0.5 degrees, filter up to 0.1 (the original workflow's).
+        ({}, (0.1, 0.5)),
+        ({"grid_spacing": 2.0, "internal_grid_spacing": None}, (2.0, None)),
+    ],
+)
+def test_simple_paleobathymetry_passes_both_spacings_to_step_2(
+    monkeypatch, synthetic_age_grid_filename, spacing_kwargs, expected
+):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    seen = {}
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+
+    def fake_distance_grids(*, age_grid_filenames_and_times, **kwargs):
+        seen.update(kwargs)
+        return {
+            time: (lon, lat, np.full((lat.size, lon.size), 500.0))
+            for _, time in age_grid_filenames_and_times
+        }
+
+    def fake_sediment_grids(age_grid_filenames_and_times, distance_grids, **kwargs):
+        return {
+            time: (lon, lat, np.full((lat.size, lon.size), 100.0))
+            for _, time in age_grid_filenames_and_times
+        }
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "generate_distance_grids", fake_distance_grids
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module,
+        "generate_sediment_thickness_grids",
+        fake_sediment_grids,
+    )
+
+    simple_paleobathymetry(
+        rotation_model="unused.rot",
+        proximity_features="unused.gpml",
+        topological_features="unused.gpml",
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        **spacing_kwargs,
+    )
+
+    assert (seen["grid_spacing"], seen["internal_grid_spacing"]) == expected
+
+
+def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
+    captured = {}
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "_resolve_age_grid_filenames_and_times",
+        lambda args: ([("unused.nc", 0.0)], None),
+    )
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "_resolve_rotation_topology_proximity_files",
+        lambda args, plate_model: ("rot", "topo", "cobs"),
+    )
+    monkeypatch.setattr(
+        paleobathymetry_cmd, "_resolve_distance_grid_kwargs", lambda args, model: {}
+    )
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "simple_paleobathymetry",
+        lambda **kwargs: captured.update(kwargs),
+    )
+
+    parser = _build_subparser(paleobathymetry_cmd.add_parser)
+    paleobathymetry_cmd._run_paleobathymetry(parser.parse_args(["pb", str(tmp_path)]))
+    assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
+
+    paleobathymetry_cmd._run_paleobathymetry(
+        parser.parse_args(
+            ["pb", str(tmp_path), "-r", "1", "--internal-grid-spacing", "4"]
+        )
+    )
+    assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (1.0, 4.0)
 
 
 def test_generate_distance_grids_with_continent_obstacles(
@@ -1276,6 +1584,8 @@ def test_distance_grids_cli_passes_the_reconstruction_increment(monkeypatch, tmp
     sediment_thickness_cmd._run_generate_distance_grids(args)
 
     assert captured["time_increment"] == 1
+    # And both spacings, at their defaults: compute at 0.5 degrees, filter up to 0.1.
+    assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
 
 
 # =============================================================================
@@ -2127,7 +2437,8 @@ def test_paleobathymetry_parser_defaults():
     assert args.min_time == 0
     assert args.max_time == 100
     assert args.time_step == 1
-    assert args.grid_spacing == 0.5
+    assert args.grid_spacing == 0.1
+    assert args.internal_grid_spacing == 0.5
     assert args.anchor_plate_id is None
     assert args.proximity_filenames == []
     assert args.rotation_filenames == []
@@ -2167,6 +2478,8 @@ def test_paleobathymetry_parser_all_flags():
             "2",
             "-r",
             "0.25",
+            "--internal-grid-spacing",
+            "1.0",
             "-a",
             "701",
             "--proximity-features",
@@ -2206,6 +2519,7 @@ def test_paleobathymetry_parser_all_flags():
     assert args.max_time == 50
     assert args.time_step == 2
     assert args.grid_spacing == 0.25
+    assert args.internal_grid_spacing == 1.0
     assert args.anchor_plate_id == 701
     assert args.proximity_filenames == ["cobs1.gpml", "cobs2.gpml"]
     assert args.rotation_filenames == ["a.rot", "b.rot"]
@@ -2332,7 +2646,8 @@ def test_generate_distance_grids_parser_defaults():
     assert args.min_time == 0
     assert args.max_time == 100
     assert args.time_step == 1
-    assert args.grid_spacing == 0.5
+    assert args.grid_spacing == 0.1
+    assert args.internal_grid_spacing == 0.5
     assert args.anchor_plate_id is None
     assert args.proximity_filenames == []
     assert args.rotation_filenames == []
@@ -2367,6 +2682,8 @@ def test_generate_distance_grids_parser_all_flags():
             "5",
             "-r",
             "1.0",
+            "--internal-grid-spacing",
+            "2.0",
             "-a",
             "701",
             "--proximity-features",
@@ -2395,6 +2712,7 @@ def test_generate_distance_grids_parser_all_flags():
     assert args.max_time == 60
     assert args.time_step == 5
     assert args.grid_spacing == 1.0
+    assert args.internal_grid_spacing == 2.0
     assert args.anchor_plate_id == 701
     assert args.proximity_filenames == ["cobs.gpml"]
     assert args.rotation_filenames == ["a.rot"]
@@ -2426,7 +2744,7 @@ def test_generate_sediment_grids_parser_defaults():
     assert args.min_time == 0
     assert args.max_time == 100
     assert args.time_step == 1
-    assert args.grid_spacing == 0.5
+    assert args.grid_spacing == 0.1
     assert args.anchor_plate_id is None
     assert args.func is sediment_thickness_cmd._run_generate_sediment_grids
 

@@ -105,6 +105,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         age_depth_model=args.age_depth_model,
         grid_spacing=args.grid_spacing,
+        internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
         max_reconstruction_time=args.max_reconstruction_time,
         anchor_plate_id=args.anchor_plate_id or 0,

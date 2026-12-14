@@ -116,6 +116,105 @@ def generate_input_points_grid(grid_spacing_degrees):
     return lon_1d, lat_1d, lon_grid.ravel(), lat_grid.ravel()
 
 
+# Upscaled points are queried this many at a time, to bound the memory of the neighbour
+# arrays (6 distances and 6 indices per point) at fine output spacings.
+_UPSCALE_POINTS_PER_QUERY = 500_000
+
+
+def _upscale_mean_distances(
+    mean_distance_km,
+    internal_lon_flat,
+    internal_lat_flat,
+    internal_grid_spacing,
+    output_lon_flat,
+    output_lat_flat,
+    output_is_ocean,
+):
+    """Filter mean distances from a coarse internal grid up to a finer output grid.
+
+    A port of ``calculate_upscaled_mask_interpolation_params()`` and
+    ``write_upscaled_grd_file()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.
+    Each output point the age grid marks as ocean takes a weighted average of the internal
+    points within ``1.2 * internal_grid_spacing`` of it (at most 6, for a uniform grid), with a
+    weight that falls from its maximum at zero distance to nearly zero at that radius. Distances
+    are measured in longitude/latitude degrees, as in the original, not along the sphere. An
+    output point that is not ocean, or that has no internal point with a mean distance within
+    the radius, is NaN.
+
+    Parameters
+    ----------
+    mean_distance_km : numpy.ndarray
+        Mean distance at each internal point (NaN where there is none), flattened to match
+        `internal_lon_flat` and `internal_lat_flat`.
+    internal_lon_flat, internal_lat_flat : numpy.ndarray
+        Coordinates (degrees) of the internal points.
+    internal_grid_spacing : float
+        Spacing (degrees) of the internal points.
+    output_lon_flat, output_lat_flat : numpy.ndarray
+        Coordinates (degrees) of the output points.
+    output_is_ocean : numpy.ndarray of bool
+        Whether the age grid has a value at each output point.
+
+    Returns
+    -------
+    numpy.ndarray
+        The filtered mean distance at each output point.
+    """
+    from scipy.spatial import cKDTree
+
+    upscaled = np.full(output_lon_flat.shape, np.nan)
+
+    has_mean = np.isfinite(mean_distance_km)
+    source_lon_lats = np.column_stack(
+        (internal_lon_flat[has_mean], internal_lat_flat[has_mean])
+    )
+    source_means = mean_distance_km[has_mean]
+    num_sources = source_means.size
+    if num_sources == 0:
+        return upscaled
+
+    # Between sqrt(1^2 + 0.5^2) = 1.118 and sqrt(1^2 + 1^2) = 1.414 grid spacings, so it
+    # captures at most the 6 nearest internal points.
+    search_radius = 1.2 * internal_grid_spacing
+    source_kdtree = cKDTree(source_lon_lats)
+
+    ocean_indices = np.flatnonzero(output_is_ocean)
+    for start in range(0, ocean_indices.size, _UPSCALE_POINTS_PER_QUERY):
+        indices = ocean_indices[start : start + _UPSCALE_POINTS_PER_QUERY]
+        distances, neighbours = source_kdtree.query(
+            np.column_stack((output_lon_flat[indices], output_lat_flat[indices])),
+            k=6,
+            # The original includes a point exactly at the search radius (it uses
+            # query_ball_tree), whereas this bound is exclusive.
+            distance_upper_bound=np.nextafter(search_radius, np.inf),
+        )
+        found = np.isfinite(distances)
+        # A missing neighbour's distance is infinite; its weight is zeroed below.
+        distances = np.where(found, distances, 0.0)
+
+        # Linear from 'search_radius' at the centre to ~0 at the radius, divided by a term
+        # linear from 1 at the centre to 3 at the radius for a steeper drop-off. The 1.0001
+        # keeps the weight non-zero at the radius itself, so the normalisation below never
+        # divides by zero for a point with at least one neighbour.
+        weights = np.where(
+            found,
+            (1.0001 * search_radius - distances) / (1 + 2 * distances / search_radius),
+            0.0,
+        )
+        has_neighbour = found.any(axis=1)
+        weights = weights[has_neighbour]
+        weights *= (1.0 / weights.sum(axis=1))[:, np.newaxis]
+
+        # Missing neighbours are indexed `num_sources`; their weight is zero, so any valid
+        # index will do in their place.
+        neighbours = np.where(found, neighbours, 0)[has_neighbour]
+        upscaled[indices[has_neighbour]] = np.sum(
+            source_means[neighbours] * weights, axis=1
+        )
+
+    return upscaled
+
+
 def _accumulate_mean_distance_for_age_grid(
     flat_indices,
     point_lons,
@@ -328,7 +427,8 @@ def generate_distance_grids(
     proximity_features,
     topological_features,
     age_grid_filenames_and_times,
-    grid_spacing=0.5,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
     time_increment=1,
     max_reconstruction_time=None,
     anchor_plate_id=0,
@@ -367,8 +467,20 @@ def generate_distance_grids(
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
         non-ocean and excluded.
-    grid_spacing : float, default: 0.5
-        Spacing (degrees) of the point grid that distances are computed/output on.
+    grid_spacing : float, default: 0.1
+        Spacing (degrees) of the returned (and written) mean-distance grids.
+    internal_grid_spacing : float or None, default: 0.5
+        Spacing (degrees) that distances are computed at, when it is coarser than
+        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the
+        original workflow does: each output point the age grid marks as ocean takes a
+        weighted average of the computed points within 1.2 internal spacings of it. Computing
+        distances is the expensive part, and much of its cost grows with the number of
+        points, of which a 0.1 degree grid has about 25 times as many as a 0.5 degree one.
+
+        ``None``, or a spacing no coarser than `grid_spacing`, computes distances directly at
+        `grid_spacing` instead, with no filter. The two paths do not give identical grids: the
+        filter smooths. The original workflow's published grids used the filter (0.5 degrees
+        internal, 0.1 output), so anything compared against them should too.
     time_increment : float, default: 1
         Time increment (Myr) used both for stepping the backward reconstruction and for
         sampling distance along each point's lifetime. This is independent of the spacing of
@@ -457,6 +569,12 @@ def generate_distance_grids(
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+    if internal_grid_spacing is not None and not internal_grid_spacing > 0:
+        raise ValueError(
+            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
+        )
+    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
     check_time_increment_covers_times(age_grid_times, time_increment)
     decimal_places_in_time = resolve_decimal_places_in_time(
@@ -510,8 +628,18 @@ def generate_distance_grids(
             for feature_type in (plate_boundary_obstacle_feature_types or [])
         ]
 
-    lon_1d, lat_1d, lon_flat, lat_flat = generate_input_points_grid(grid_spacing)
-    num_output_points = lon_flat.size
+    # The points distances are computed at, and the points of the output grids. They are the
+    # same points unless the mean distances are filtered up to a finer output grid.
+    lon_1d, lat_1d, lon_flat, lat_flat = generate_input_points_grid(
+        internal_grid_spacing if upscale else grid_spacing
+    )
+    num_points = lon_flat.size
+    if upscale:
+        output_lon_1d, output_lat_1d, output_lon_flat, output_lat_flat = (
+            generate_input_points_grid(grid_spacing)
+        )
+    else:
+        output_lon_1d, output_lat_1d = lon_1d, lat_1d
 
     if output_directory:
         os.makedirs(output_directory, exist_ok=True)
@@ -521,19 +649,16 @@ def generate_distance_grids(
         age_grid, grid_lon, grid_lat = read_netcdf_grid(
             age_grid_filename, return_grids=True
         )
+        # First/last coordinates, not min/max: a descending latitude axis must keep its
+        # sign, since that is how sample_grid() knows the row order of the grid.
+        age_grid_extent = (
+            float(grid_lon[0]),
+            float(grid_lon[-1]),
+            float(grid_lat[0]),
+            float(grid_lat[-1]),
+        )
         ages = sample_grid(
-            lon_flat,
-            lat_flat,
-            age_grid,
-            method="linear",
-            # First/last coordinates, not min/max: a descending latitude axis must keep
-            # its sign, since that is how sample_grid() knows the row order of the grid.
-            extent=(
-                float(grid_lon[0]),
-                float(grid_lon[-1]),
-                float(grid_lat[0]),
-                float(grid_lat[-1]),
-            ),
+            lon_flat, lat_flat, age_grid, method="linear", extent=age_grid_extent
         )
         valid = np.isfinite(ages)
 
@@ -552,7 +677,7 @@ def generate_distance_grids(
             point_lats=lat_flat[valid],
             point_ages=ages[valid],
             age_grid_time=age_grid_time,
-            num_output_points=num_output_points,
+            num_output_points=num_points,
             rotation_model=rotation_model,
             proximity_features=proximity_feature_list,
             topological_features=topological_feature_list,
@@ -570,8 +695,31 @@ def generate_distance_grids(
                 mean_distance_km,
             )
 
-        grid = mean_distance_km.reshape(lat_1d.size, lon_1d.size)
-        results[age_grid_time] = (lon_1d, lat_1d, grid)
+        if upscale:
+            # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
+            # around it. On an age grid at the output spacing the output points are its own
+            # nodes, so this is exactly the age grid's ocean.
+            output_is_ocean = np.isfinite(
+                sample_grid(
+                    output_lon_flat,
+                    output_lat_flat,
+                    age_grid,
+                    method="nearest",
+                    extent=age_grid_extent,
+                )
+            )
+            mean_distance_km = _upscale_mean_distances(
+                mean_distance_km,
+                lon_flat,
+                lat_flat,
+                internal_grid_spacing,
+                output_lon_flat,
+                output_lat_flat,
+                output_is_ocean,
+            )
+
+        grid = mean_distance_km.reshape(output_lat_1d.size, output_lon_1d.size)
+        results[age_grid_time] = (output_lon_1d, output_lat_1d, grid)
 
         if output_directory:
             output_path = os.path.join(

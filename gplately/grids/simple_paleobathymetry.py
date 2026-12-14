@@ -70,7 +70,8 @@ def simple_paleobathymetry(
     topological_features,
     age_grid_filenames_and_times,
     age_depth_model="gdh1",
-    grid_spacing=0.5,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
     time_increment=1,
     max_reconstruction_time=None,
     anchor_plate_id=0,
@@ -103,10 +104,18 @@ def simple_paleobathymetry(
 
     Parameters
     ----------
-    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, grid_spacing, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km
+    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km
         Passed to :func:`gplately.generate_distance_grids`; see its
         docstring. `proximity_features` should be passive-margin continent-ocean-boundary line
         segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why).
+    grid_spacing : float, default: 0.1
+        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The
+        default matches the original workflow's output spacing, and the age grids that
+        GPlately generates and that its plate models provide.
+    internal_grid_spacing : float or None, default: 0.5
+        Spacing (degrees) that Step 2 computes distances at, before filtering them up to
+        `grid_spacing`, as the original workflow does; ``None`` computes them directly at
+        `grid_spacing`. See :func:`gplately.generate_distance_grids`.
     age_depth_model : str, default: "gdh1"
         Passed to :func:`gplately.age_to_basement_depth` as `model`.
     richards_table_filename : str, optional
@@ -262,6 +271,7 @@ def simple_paleobathymetry(
         topological_features=topological_features,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         grid_spacing=grid_spacing,
+        internal_grid_spacing=internal_grid_spacing,
         time_increment=time_increment,
         max_reconstruction_time=max_reconstruction_time,
         anchor_plate_id=anchor_plate_id,

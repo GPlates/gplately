@@ -188,6 +188,7 @@ def _run_generate_distance_grids(args):
         topological_features=topology_files,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         grid_spacing=args.grid_spacing,
+        internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
         max_reconstruction_time=args.max_reconstruction_time,
         anchor_plate_id=args.anchor_plate_id or 0,
@@ -336,9 +337,10 @@ def _add_common_arguments(cmd):
         "--grid-spacing",
         metavar="grid_spacing",
         type=float,
-        default=0.5,
+        default=0.1,
         dest="grid_spacing",
-        help="grid spacing (degrees); default: 0.5",
+        help="spacing (degrees) of the output grids; default: 0.1, the original workflow's "
+        "output spacing",
     )
     cmd.add_argument(
         "-a",
@@ -352,6 +354,17 @@ def _add_common_arguments(cmd):
 
 
 def _add_distance_arguments(cmd):
+    cmd.add_argument(
+        "--internal-grid-spacing",
+        metavar="internal_grid_spacing",
+        type=float,
+        default=0.5,
+        dest="internal_grid_spacing",
+        help="spacing (degrees) that distances are computed at, before being filtered up to "
+        "--grid-spacing, as the original workflow does; default: 0.5. A spacing no coarser "
+        "than --grid-spacing computes distances directly at --grid-spacing, without the "
+        "filter, which is much slower at fine spacings",
+    )
     cmd.add_argument(
         "--time-increment",
         metavar="time_increment",
