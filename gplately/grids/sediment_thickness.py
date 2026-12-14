@@ -66,6 +66,7 @@ from ._utils import (
     check_times_are_distinct_in_filenames,
     time_index_at_or_after,
     distance_grid_filename,
+    format_spacing_in_filename,
     format_time_in_filename,
     resolve_decimal_places_in_time,
 )
@@ -553,7 +554,10 @@ def generate_distance_grids(
     dict
         Maps reconstruction time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude
         coordinate arrays and a 2-D ``(lat, lon)`` array of lifetime-mean distance in
-        kilometres (NaN where the age grid has no data). An age grid with no input points
+        kilometres. It is NaN where the age grid has no data and, when filtering up from
+        `internal_grid_spacing`, at the few ocean points with no computed point within 1.2
+        internal spacings -- narrow seas the coarser grid misses -- as in the original
+        workflow (about 0.1% of the ocean at the defaults). An age grid with no input points
         inside it at all is warned about and skipped, so it has no entry here and no output
         file -- callers should not assume every time in `age_grid_filenames_and_times` is
         present.
@@ -561,15 +565,21 @@ def generate_distance_grids(
     Raises
     ------
     ValueError
-        If `time_increment` is not positive, if some time in `age_grid_filenames_and_times`
-        is not a multiple of it, if two of those times would be written to the same file, or
-        if `proximity_features` is empty or contains polygons.
+        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``
+        nor positive, if `time_increment` is not positive, if some time in
+        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
+        be written to the same file, or if `proximity_features` is empty or contains
+        polygons.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
-    if internal_grid_spacing is not None and not internal_grid_spacing > 0:
+    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
+        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
+    if internal_grid_spacing is not None and not (
+        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
+    ):
         raise ValueError(
             f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
         )
@@ -584,7 +594,9 @@ def generate_distance_grids(
         check_times_are_distinct_in_filenames(
             age_grid_times,
             decimal_places_in_time,
-            "mean_distance_{:.1f}d_{{}}.nc".format(grid_spacing),
+            "mean_distance_{}d_{{}}.nc".format(
+                format_spacing_in_filename(grid_spacing)
+            ),
         )
 
     rotation_model = pygplates.RotationModel(

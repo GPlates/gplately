@@ -179,7 +179,8 @@ def simple_paleobathymetry(
     dict
         Maps each time (as given in `age_grid_filenames_and_times`) to a ``(lon, lat, grid)``
         tuple: 1-D longitude/latitude coordinate arrays and a 2-D ``(lat, lon)`` array of
-        paleobathymetry in metres, negative downwards. Reflects Step 4's output even when
+        paleobathymetry in metres, negative downwards. It is NaN wherever Step 2's distance
+        grid is (see :func:`gplately.generate_distance_grids`). Reflects Step 4's output even when
         `pybacktrack` is true (Step 5's merged grids are written to
         ``<output_directory>/PaleobathymetryPyBacktrack/`` but not re-loaded into the returned
         dict, to avoid a second, potentially large, disk read).

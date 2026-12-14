@@ -17,6 +17,7 @@
 
 import argparse
 import logging
+import math
 import os
 
 from plate_model_manager import PlateModelManager
@@ -35,6 +36,14 @@ from ..grids.sediment_thickness import (
 )
 
 _logger = logging.getLogger("gplately")
+
+
+def _positive_float(value):
+    """argparse type for a spacing: checked as it is parsed, before anything is downloaded."""
+    number = float(value)
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError(f"must be a positive number, not {value!r}")
+    return number
 
 
 def _time_range(min_time, max_time, time_step):
@@ -260,7 +269,7 @@ def _run_generate_sediment_grids(args):
     _logger.info(f"Sediment thickness grids written to {args.output_dir}")
 
 
-def _add_common_arguments(cmd):
+def _add_common_arguments(cmd, grid_spacing_help=None):
     cmd.add_argument(
         metavar="output_dir",
         help="(required) output directory",
@@ -336,10 +345,11 @@ def _add_common_arguments(cmd):
         "-r",
         "--grid-spacing",
         metavar="grid_spacing",
-        type=float,
+        type=_positive_float,
         default=0.1,
         dest="grid_spacing",
-        help="spacing (degrees) of the output grids; default: 0.1, the original workflow's "
+        help=grid_spacing_help
+        or "spacing (degrees) of the output grids; default: 0.1, the original workflow's "
         "output spacing",
     )
     cmd.add_argument(
@@ -357,7 +367,7 @@ def _add_distance_arguments(cmd):
     cmd.add_argument(
         "--internal-grid-spacing",
         metavar="internal_grid_spacing",
-        type=float,
+        type=_positive_float,
         default=0.5,
         dest="internal_grid_spacing",
         help="spacing (degrees) that distances are computed at, before being filtered up to "
@@ -486,7 +496,12 @@ def add_parser(parser):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(sediment_cmd)
+    _add_common_arguments(
+        sediment_cmd,
+        grid_spacing_help="spacing (degrees) of the distance grids to read, as it appears "
+        "in their filenames, which is also the spacing of the output grids; default: 0.1, "
+        "what 'generate-distance-grids' writes by default",
+    )
     sediment_cmd.add_argument(
         "--distance-grids-dir",
         metavar="distance_grids_dir",

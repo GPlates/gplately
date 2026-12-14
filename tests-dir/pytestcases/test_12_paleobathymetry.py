@@ -853,16 +853,41 @@ def test_an_internal_spacing_no_coarser_than_the_output_computes_directly(
     np.testing.assert_array_equal(grid, direct)
 
 
-@pytest.mark.parametrize("bad", [0.0, -0.5])
-def test_internal_grid_spacing_must_be_positive_or_none(bad):
-    with pytest.raises(ValueError, match="internal_grid_spacing"):
+@pytest.mark.parametrize(
+    "spacing_kwargs, message",
+    [
+        ({"internal_grid_spacing": 0.0}, "internal_grid_spacing"),
+        ({"internal_grid_spacing": -0.5}, "internal_grid_spacing"),
+        ({"internal_grid_spacing": float("nan")}, "internal_grid_spacing"),
+        ({"grid_spacing": 0.0}, "grid_spacing must be positive"),
+        ({"grid_spacing": float("nan")}, "grid_spacing must be positive"),
+    ],
+)
+def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message):
+    # The filenames do not exist, so loading anything would fail differently.
+    with pytest.raises(ValueError, match=message):
         generate_distance_grids(
             rotation_model="unused.rot",
             proximity_features="unused.gpml",
             topological_features="unused.gpml",
             age_grid_filenames_and_times=[("unused.nc", 0.0)],
-            internal_grid_spacing=bad,
+            **spacing_kwargs,
         )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["generate-distance-grids", "out", "--internal-grid-spacing", "0"],
+        ["generate-distance-grids", "out", "-r", "-1"],
+        ["generate-sediment-grids", "out", "--distance-grids-dir", "d", "-r", "nan"],
+    ],
+)
+def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(argv):
+    """Before the plate model and its age grids are downloaded, not after."""
+    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(argv)
 
 
 @pytest.mark.parametrize(
@@ -1613,6 +1638,21 @@ def test_time_in_filename_matches_pybacktrack_format():
             assert format_time_in_filename(time, places) == "{:.{}f}".format(
                 time, places
             )
+
+
+@pytest.mark.parametrize(
+    "grid_spacing, name",
+    [
+        (0.1, "mean_distance_0.1d_0.0.nc"),
+        (1, "mean_distance_1.0d_0.0.nc"),
+        (10.0, "mean_distance_10.0d_0.0.nc"),
+        # One decimal place would name these 0.1d (overwriting a 0.1 degree run) and 0.2d.
+        (0.05, "mean_distance_0.05d_0.0.nc"),
+        (0.25, "mean_distance_0.25d_0.0.nc"),
+    ],
+)
+def test_distance_grid_filename_keeps_every_digit_of_the_spacing(grid_spacing, name):
+    assert distance_grid_filename(grid_spacing, 0.0, 1) == name
 
 
 def test_distance_grid_filename_reproduces_original_workflow_names():
