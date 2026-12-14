@@ -15,7 +15,8 @@
 - [x] Enhance `Raster.copy()` function ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance how `fill_value` is handled in `Raster` ([#419](https://github.com/GPlates/gplately/pull/419))
 - [ ] Improve seed point reconstruction in seafloor gridding ([#413](https://github.com/GPlates/gplately/pull/413)) — milestone: release 2.1 (still open/draft; depends on pyGPlates ≥ 1.1)
-- [ ] Deform continental polygons in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)) — milestone: release 2.1 (still open/draft; depends on #413)
+- [ ] ~~Deform continental polygons in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)) — milestone: release 2.1 (still open/draft; depends on #413)~~ Not in this release.
+- [ ] Simple paleobathymetry workflow, ported from EarthByte's simple_paleobathymetry and its dependencies ([#448](https://github.com/GPlates/gplately/issues/448)) — the port is [#449](https://github.com/GPlates/gplately/pull/449), with follow-up work in [#457](https://github.com/GPlates/gplately/issues/457)
 - [ ] ~~Support regional raster reconstruction ([#417](https://github.com/GPlates/gplately/issues/417)) — several open design questions need to be answered~~ Not in this release.
 - [x] Create a new `plot` sub-folder and reorganise plotting code ([#409](https://github.com/GPlates/gplately/issues/409)) — decision needed; backward compatibility via re-exports required
 - [x] Fix `PlateModel.__getstate__` `KeyError: 'executor'` during pickling ([#386](https://github.com/GPlates/gplately/issues/386)) — simple `pop(…, None)` fix in `plate_model_manager`; decide whether to fix upstream or work around in gplately
@@ -62,7 +63,8 @@
 * Enhanced `Raster.copy()` and `fill_value` handling.
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).
 * *(pending)* Improved seafloor seed-point reconstruction algorithm — naturally deactivates seed points at convergent boundaries without empirical velocity/distance thresholds ([#413](https://github.com/GPlates/gplately/pull/413)).
-* *(pending)* Continental polygon deformation support in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)).
+* ~~*(pending)* Continental polygon deformation support in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)).~~ Not in this release.
+* Paleobathymetry from seafloor age grids, ported from EarthByte's [simple_paleobathymetry](https://github.com/EarthByte/simple_paleobathymetry) workflow ([#449](https://github.com/GPlates/gplately/pull/449)). `simple_paleobathymetry()` (CLI: `gplately paleobathymetry`) runs it end to end, and its parts are also available on their own: age to basement depth, distance-to-passive-margin and sediment-thickness grids (`generate-distance-grids`, `generate-sediment-grids`), dynamically contoured passive margins (`generate-passive-margins`), and, with pyBacktrack installed, merging in the paleobathymetry of ocean floor that has since been subducted.
 
 ### Bug Fixes (draft — to be expanded)
 

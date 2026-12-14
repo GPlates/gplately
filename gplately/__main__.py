@@ -27,12 +27,15 @@ from gplately import __version__
 from .commands._plate_model_args import add_model_arguments
 from .commands import (
     seafloor_grids,
+    continent_contouring,
     feature_filter_cmd,
     list_models,
+    paleobathymetry,
     regrid,
     reset_feature_type,
     ridge_spreading_rate,
     rotate_grid,
+    sediment_thickness,
     subduction_convergence,
 )
 from .ptt import (
@@ -134,6 +137,15 @@ def main():
 
     # add "rotate_grid" sub-command
     rotate_grid.add_parser(subparser)
+
+    # add "generate-distance-grids"/"generate-sediment-grids" sub-commands
+    sediment_thickness.add_parser(subparser)
+
+    # add "paleobathymetry" sub-command
+    paleobathymetry.add_parser(subparser)
+
+    # add "generate-passive-margins" sub-command
+    continent_contouring.add_parser(subparser)
 
     # add "fix crossovers" sub-command
     fix_crossovers_cmd = subparser.add_parser(
