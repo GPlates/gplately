@@ -117,13 +117,15 @@ def test_age_to_basement_depth_unknown_model():
 
 
 def test_age_to_basement_depth_gdh1_reference_values():
-    # Stein & Stein (1992) GDH1, checked against the published formula by hand.
-    age = np.array([0.0, 20.0, 100.0])
+    # Stein & Stein (1992) GDH1, checked against the published formula by hand: the
+    # square-root formula is for t < 20 Ma, and the exponential one applies from 20 Ma on.
+    age = np.array([0.0, 19.9, 20.0, 100.0])
     depth = age_to_basement_depth(age, model="gdh1")
     expected = np.array(
         [
             -2600.0,
-            -(2600.0 + 365.0 * np.sqrt(20.0)),
+            -(2600.0 + 365.0 * np.sqrt(19.9)),
+            -(5651.0 - 2473.0 * np.exp(-0.0278 * 20.0)),
             -(5651.0 - 2473.0 * np.exp(-0.0278 * 100.0)),
         ]
     )
@@ -264,6 +266,11 @@ def test_age_depth_models_match_the_original(model):
         # negative ages at sea level, which is
         # test_age_to_basement_depth_rhcw18_negative_age_is_ridge_crest_not_sea_level.
         age = np.concatenate([age, [-1e-9, -0.01, -5.0]])
+
+    if model == "gdh1":
+        # The port deliberately puts exactly 20 Ma on the other side of GDH1's step from the
+        # original, as the paper does; that is test_age_to_basement_depth_gdh1_reference_values.
+        age = age[age != 20.0]
 
     ours = age_to_basement_depth(age, model=model)
     original = _original_convert_age_to_depth(age, model, richards_table_path)
@@ -457,16 +464,14 @@ def test_isostatic_correction_and_paleobathymetry_match_the_original():
 def test_gdh1_and_rhcw18_match_pybacktracks_own_models(model, pybacktrack_model_name):
     """Two independent implementations of the same models agree, so neither has drifted.
 
-    Except at exactly 20 Ma for GDH1, which is test_gdh1_at_20_ma_differs_from_pybacktrack.
     (This is not the Step 5 hand-off, which now uses gplately's conversion for every model;
     see test_step_5_depths_match_steps_1_to_4_exactly.)
     """
     import pybacktrack
 
     pybacktrack_model = getattr(pybacktrack, pybacktrack_model_name)
+    # Includes exactly 20 Ma, where GDH1 steps by 0.41 m.
     ages = np.arange(0.0, 300.5, 0.5)
-    if model == "gdh1":
-        ages = ages[ages != 20.0]
     ours = -age_to_basement_depth(ages, model=model)
     theirs = np.array(
         [
@@ -475,24 +480,6 @@ def test_gdh1_and_rhcw18_match_pybacktracks_own_models(model, pybacktrack_model_
         ]
     )
     np.testing.assert_allclose(ours, theirs, rtol=0, atol=1e-6)
-
-
-@requires_pybacktrack
-def test_gdh1_at_20_ma_differs_from_pybacktrack():
-    """GDH1 is discontinuous at 20 Ma, and the two ancestors put 20 Ma itself on different sides.
-
-    simple_paleobathymetry (and so the port) uses the young-crust formula for `age <= 20`;
-    pyBacktrack uses the old-crust formula from 20 Ma on. The two formulas are 0.41 m apart
-    there. Recorded as a measurement: it only affects ages of exactly 20.0, and Step 5 uses
-    gplately's conversion, so it causes no step at the merge boundary.
-    """
-    import pybacktrack
-
-    ours = -age_to_basement_depth(np.array([20.0]), model="gdh1")[0]
-    theirs = pybacktrack.convert_age_to_depth(20.0, pybacktrack.AGE_TO_DEPTH_MODEL_GDH1)
-    assert ours == pytest.approx(2600.0 + 365.0 * math.sqrt(20.0))
-    assert theirs == pytest.approx(5651.0 - 2473.0 * math.exp(-0.0278 * 20.0))
-    assert theirs - ours == pytest.approx(0.4086, abs=1e-4)
 
 
 _SPHINX_FUNCTIONS_RST = (

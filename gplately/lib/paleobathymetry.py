@@ -143,9 +143,12 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
         )
 
     if key == "gdh1":
+        # Stein & Stein use the square-root formula for t < 20 Ma, and the exponential one from
+        # 20 Ma on (pyBacktrack does the same). simple_paleobathymetry, which this was ported
+        # from, put 20 Ma itself on the square-root side, where the two are 0.41 m apart.
         neg = valid & (age < 0)
-        young = valid & (age >= 0) & (age <= 20)
-        old = valid & (age > 20)
+        young = valid & (age >= 0) & (age < 20)
+        old = valid & (age >= 20)
         depth[neg] = -2600.0
         depth[young] = -(2600.0 + 365.0 * np.sqrt(age[young]))
         depth[old] = -(5651.0 - 2473.0 * np.exp(-0.0278 * age[old]))
