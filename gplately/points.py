@@ -14,6 +14,7 @@
 #    with this program; if not, write to Free Software Foundation, Inc.,
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
+import copy as _copy
 import logging
 from typing import Union
 
@@ -441,7 +442,10 @@ class Points(object):
         # Set data members containing pyGPlates objects to None to avoid pickling them.
         #
         # Instead we can rebuild them from the pickled data members (during unpickling).
-        # It's faster to rebuild them (when unpickling) than it is to pickle/unpickle pyGPlates objects.
+        # It's faster to rebuild them (when unpickling) than it is to pickle/unpickle pyGPlates objects: a list of
+        # pygplates.PointOnSphere has no fast path in pyGPlates' pickling (unlike a multi-point, polyline or polygon).
+        # With pyGPlates 1.1, 100,000 points pickled as pyGPlates objects took about 11 s and 100 MB, against about 2 s
+        # and 10 MB rebuilt from the coordinate arrays.
         state["points"] = None
         state["features"] = None
         state["feature_collection"] = None
@@ -476,6 +480,9 @@ class Points(object):
         )
         # Create a collection of the point features.
         self.feature_collection = _FeatureCollection(self.features)
+
+        # Restore the point attributes on the (rebuilt) point features.
+        self._set_feature_attributes(self.attributes.keys())
 
         # Restore the unpicklable entries.
         #
@@ -596,7 +603,8 @@ class Points(object):
             self.age.copy(),
             anchor_plate_id=self.anchor_plate_id,
         )
-        gpts.add_attributes(**self.attributes.copy())
+        # Deep copy the attributes so the copy does not share attribute arrays/lists with this object.
+        gpts.add_attributes(**_copy.deepcopy(self.attributes))
 
         return gpts
 
@@ -665,13 +673,18 @@ class Points(object):
 
         if any(kwargs):
             # add these to the FeatureCollection
-            for f, feature in enumerate(self.feature_collection):
-                for key in keys:
-                    # extract value for each row in attribute
-                    val = self.attributes[key][f]
+            self._set_feature_attributes(keys)
 
-                    # set this attribute on the feature
-                    feature.set_shapefile_attribute(key, val)
+    def _set_feature_attributes(self, keys):
+        """Set the attributes with the specified keys (in :py:attr:`attributes`) on the point features.
+
+        The attribute values are matched to the point features by *position*
+        (eg, a pandas Series is not indexed by its labels).
+        """
+        for key in keys:
+            # Iterating over an attribute (list, tuple, numpy array, pandas Series, etc) is by position.
+            for feature, value in zip(self.feature_collection, self.attributes[key]):
+                feature.set_shapefile_attribute(key, value)
 
     def get_geopandas_dataframe(self):
         """Return a ``geopandas.GeoDataFrame`` object for the points.
@@ -740,6 +753,67 @@ class Points(object):
             return np.full(len(point_indices), self._time)
         return self._time[point_indices]  # type: ignore
 
+    def _attributes_subset(self, point_indices):
+        """Return a copy of :py:attr:`attributes` restricted to a subset of the points.
+
+        ``point_indices`` is an integer array of point indices (into ``self.lons``, ``self.lats``, etc),
+        so that each attribute stays aligned with the points kept (eg, the points that are reconstructed).
+
+        Each attribute is indexed by *position* and keeps its type: a numpy array, list, tuple or
+        pandas Series is returned as the same type. Any other sequence is returned as a numpy array.
+        """
+        attributes_subset = {}
+        for key, attribute in self.attributes.items():
+            if isinstance(attribute, np.ndarray):
+                attribute_subset = attribute[point_indices]
+            elif isinstance(attribute, list):
+                attribute_subset = [attribute[index] for index in point_indices]
+            elif isinstance(attribute, tuple):
+                attribute_subset = tuple(attribute[index] for index in point_indices)
+            elif hasattr(attribute, "iloc"):
+                # A pandas Series (index by position, not by label).
+                attribute_subset = attribute.iloc[point_indices]
+            else:
+                attribute_subset = np.asarray(attribute)[point_indices]
+            attributes_subset[key] = attribute_subset
+        return attributes_subset
+
+    def _subset(
+        self,
+        point_indices,
+        lons,
+        lats,
+        time,
+        anchor_plate_id,
+        plate_reconstruction=None,
+    ):
+        """Return a new :class:`Points` containing a subset of the points at new locations.
+
+        ``point_indices`` is an integer array of point indices (into ``self.lons``, ``self.lats``, etc).
+        ``lons`` and ``lats`` are the new locations of those points (eg, reconstructed to ``time``,
+        relative to ``anchor_plate_id``), and so must be the same size as ``point_indices``.
+
+        The new :class:`Points` uses ``plate_reconstruction`` (``self.plate_reconstruction`` if None),
+        which must be the plate reconstruction that ``lons`` and ``lats`` are in.
+
+        All per-point data (plate IDs, ages and attributes) is restricted to the same subset of points,
+        so it stays aligned with ``lons`` and ``lats``.
+        """
+        if plate_reconstruction is None:
+            plate_reconstruction = self.plate_reconstruction
+
+        points_subset = Points(
+            plate_reconstruction,
+            lons,
+            lats,
+            time=time,
+            plate_id=self.plate_id[point_indices],
+            age=self.age[point_indices],
+            anchor_plate_id=anchor_plate_id,
+        )
+        points_subset.add_attributes(**self._attributes_subset(point_indices))
+        return points_subset
+
     def reconstruct(
         self, time, anchor_plate_id=None, return_array=False, return_point_indices=False
     ):
@@ -747,6 +821,18 @@ class Points(object):
 
         Only those points that are reconstructable (See :ref:`Notes <points-note>`) and that have ages greater than or equal
         to ``time`` (ie, at points that exist at ``time``) are reconstructed.
+
+        What is returned depends on ``return_array`` and ``return_point_indices``:
+
+        * Both False: ``reconstructed_points`` (a single :class:`Points` object, not a tuple).
+        * Only ``return_point_indices`` True: ``(reconstructed_points, point_indices)``.
+        * Only ``return_array`` True: ``(rlons, rlats)``.
+        * Both True: ``(rlons, rlats, point_indices)``.
+
+        .. note::
+
+            Longitudes come before latitudes, following the GMT convention used throughout GPlately.
+            This is the opposite of pyGPlates, where ``pygplates.PointOnSphere.to_lat_lon()`` returns ``(lat, lon)``.
 
         Parameters
         ----------
@@ -759,7 +845,9 @@ class Points(object):
             (which is the anchor plate that the initial points at the initial time are relative to).
 
         return_array : bool, default=False
-            Return a 2-tuple of ``numpy.ndarray``, rather than a :class:`Points` object.
+            Return longitude and latitude arrays, in that order, rather than a
+            :class:`Points` object. If ``return_point_indices`` is also True,
+            append the point indices to the returned tuple.
 
         return_point_indices : bool, default=False
             Return the indices of the points that are reconstructed.
@@ -780,6 +868,50 @@ class Points(object):
         if anchor_plate_id is None:
             anchor_plate_id = self.anchor_plate_id
 
+        point_indices, rlons, rlats = self._reconstruct_valid_points(
+            time, self.plate_reconstruction.rotation_model, anchor_plate_id
+        )
+
+        return_tuple = ()
+
+        if return_array:
+            return_tuple += rlons, rlats
+        else:
+            reconstructed_points = self._subset(
+                point_indices, rlons, rlats, time, anchor_plate_id
+            )
+            return_tuple += (reconstructed_points,)
+
+        if return_point_indices:
+            return_tuple += (point_indices,)
+
+        # Return tuple of objects (unless only a single object, eg, just a 'Points' object).
+        if len(return_tuple) == 1:
+            return return_tuple[0]
+        else:
+            return return_tuple
+
+    def _reconstruct_valid_points(
+        self, time, present_to_time_rotation_model, present_to_time_anchor_plate_id
+    ):
+        """Reconstruct the valid points from their initial time(s) to ``time``.
+
+        Each point is reconstructed in two steps:
+
+        * from its initial time to present day, using ``self.plate_reconstruction.rotation_model``
+          and ``self.anchor_plate_id`` (the model and anchor plate that the initial points are defined in), then
+        * from present day to ``time``, using ``present_to_time_rotation_model``
+          and ``present_to_time_anchor_plate_id``.
+
+        Only those points that are reconstructable and that have ages greater than or equal to ``time`` are valid.
+
+        Returns
+        -------
+        point_indices : ndarray
+            Indices of the valid points (into ``self.lons``, ``self.lats``, ``self.plate_id`` and ``self.age``).
+        rlons, rlats : ndarray
+            The reconstructed longitudes and latitudes of the valid points.
+        """
         # Start with an empty array.
         lat_lon_points = np.empty((self.size, 2))
 
@@ -810,15 +942,13 @@ class Points(object):
             )
             unique_initial_times = np.unique(initial_times_for_group)
 
-            # Rotation from present day to 'time' (using the *requested* anchor plate ID).
+            # Rotation from present day to 'time' (using the *requested* rotation model and anchor plate ID).
             # This is independent of the initial time, so compute it once for this plate ID.
-            present_to_time_rotation = (
-                self.plate_reconstruction.rotation_model.get_rotation(
-                    to_time=time,
-                    moving_plate_id=plate_id,
-                    from_time=0,
-                    anchor_plate_id=anchor_plate_id,
-                )
+            present_to_time_rotation = present_to_time_rotation_model.get_rotation(
+                to_time=time,
+                moving_plate_id=plate_id,
+                from_time=0,
+                anchor_plate_id=present_to_time_anchor_plate_id,
             )
 
             for init_t in unique_initial_times:
@@ -831,8 +961,8 @@ class Points(object):
                 )
 
                 # First reconstruct the internal points from the initial time ('init_t') to present day using
-                # our internal anchor plate ID (the same anchor plate used in '__init__').
-                # Then reconstruct from present day to 'time' using the *requested* anchor plate ID.
+                # our internal rotation model and anchor plate ID (the same anchor plate used in '__init__').
+                # Then reconstruct from present day to 'time' using the *requested* rotation model and anchor plate ID.
                 #
                 # Note 'self.points' (and hence 'reconstructed_points_sub') are the locations at 'init_t'
                 #      (just like 'self.lons' and 'self.lats').
@@ -854,37 +984,14 @@ class Points(object):
                     rpoint.to_lat_lon() for rpoint in reconstructed_points_sub
                 ]
 
-        rlonslats = lat_lon_points[valid_mask]  # remove invalid points
+        # Indices of the valid points (used to remove invalid points).
+        point_indices = np.flatnonzero(valid_mask)
+
+        rlonslats = lat_lon_points[point_indices]
         rlons = rlonslats[:, 1]
         rlats = rlonslats[:, 0]
 
-        return_tuple = ()
-
-        if return_array:
-            return_tuple += rlons, rlats
-        else:
-            reconstructed_points = Points(
-                self.plate_reconstruction,
-                rlons,
-                rlats,
-                time=time,
-                plate_id=self.plate_id[valid_mask],  # remove invalid points
-                age=self.age[valid_mask],  # remove invalid points
-                anchor_plate_id=anchor_plate_id,
-            )
-            reconstructed_points.add_attributes(**self.attributes.copy())
-            return_tuple += (reconstructed_points,)
-
-        if return_point_indices:
-            all_point_indices = np.arange(self.size, dtype=int)
-            point_indices = all_point_indices[valid_mask]  # remove invalid points
-            return_tuple += (point_indices,)
-
-        # Return tuple of objects (unless only a single object, eg, just a 'Points' object).
-        if len(return_tuple) == 1:
-            return return_tuple[0]
-        else:
-            return return_tuple
+        return point_indices, rlons, rlats
 
     def reconstruct_to_birth_age(
         self, ages, anchor_plate_id=None, return_point_indices=False
@@ -1041,15 +1148,16 @@ class Points(object):
                         rpoint.to_lat_lon() for rpoint in reconstructed_points_sub
                     ]
 
-        rlonslats = lat_lon_points[valid_mask]  # remove invalid points
+        # Indices of the valid points (used to remove invalid points).
+        point_indices = np.flatnonzero(valid_mask)
+
+        rlonslats = lat_lon_points[point_indices]
         rlons = rlonslats[:, 1]
         rlats = rlonslats[:, 0]
 
         return_tuple = (rlons, rlats)
 
         if return_point_indices:
-            all_point_indices = np.arange(self.size, dtype=int)
-            point_indices = all_point_indices[valid_mask]  # remove invalid points
             return_tuple += (point_indices,)
 
         return return_tuple
@@ -1263,21 +1371,22 @@ class Points(object):
                         rpoint.to_lat_lon() for rpoint in reconstructed_points_sub
                     ]
 
-        velocities = north_east_velocities[valid_mask]  # remove invalid points
+        # Indices of the valid points (used to remove invalid points).
+        point_indices = np.flatnonzero(valid_mask)
+
+        velocities = north_east_velocities[point_indices]
         velocity_lons = velocities[:, 1]  # east
         velocity_lats = velocities[:, 0]  # north
 
         return_tuple = velocity_lons, velocity_lats
 
         if return_reconstructed_points:
-            rlonslats = lat_lon_points[valid_mask]  # remove invalid points
+            rlonslats = lat_lon_points[point_indices]
             rlons = rlonslats[:, 1]
             rlats = rlonslats[:, 0]
             return_tuple += (rlons, rlats)
 
         if return_point_indices:
-            all_point_indices = np.arange(self.size, dtype=int)
-            point_indices = all_point_indices[valid_mask]  # remove invalid points
             return_tuple += (point_indices,)
 
         return return_tuple
@@ -1772,9 +1881,32 @@ class Points(object):
         non_reference_plate=701,
         output_name=None,
         return_array=False,
+        return_point_indices=False,
     ):
-        """Rotate a grid defined in one plate model reference frame within a :class:`Raster` object to another plate
-        reconstruction model reference frame.
+        """Reconstruct the points to ``reconstruction_time``, then rotate them from one plate model reference frame
+        to another plate reconstruction model reference frame.
+
+        The points are first reconstructed from their initial time(s) to present day using ``self.plate_reconstruction``
+        (the plate reconstruction the initial points are defined in). They are then reconstructed from present day to
+        ``reconstruction_time`` using the "from" rotation model (relative to ``from_rotation_reference_plate``), and finally
+        rotated into the "to" reference frame (relative to ``to_rotation_reference_plate``) using the rotation that takes
+        ``non_reference_plate`` from the "from" frame to the "to" frame.
+
+        The "from" and "to" rotation models are assumed to use the same plate IDs as ``self.plate_reconstruction``.
+        If a non-default rotation model or reference plate is specified then a warning is logged for any plate IDs
+        that have no rotation at ``reconstruction_time`` (pyGPlates uses identity rotations for those, which gives wrong positions).
+
+        As with :meth:`reconstruct`, only those points that are reconstructable (See :ref:`Notes <points-note>`) and that
+        have ages greater than or equal to ``reconstruction_time`` are returned.
+        So the number of returned points can be less than ``self.size``. Use ``return_point_indices`` to find out
+        which points were returned.
+
+        What is returned depends on ``return_array`` and ``return_point_indices``:
+
+        * Both False: ``rotated_points`` (a single :class:`Points` object, not a tuple).
+        * Only ``return_point_indices`` True: ``(rotated_points, point_indices)``.
+        * Only ``return_array`` True: ``(rlons, rlats)``.
+        * Both True: ``(rlons, rlats, point_indices)``.
 
         Parameters
         ----------
@@ -1783,42 +1915,93 @@ class Points(object):
         from_rotation_features_or_model : str/os.PathLike, list of str/os.PathLike, or instance of pygplates.RotationModel
             A filename, or a list of filenames, or a pyGPlates
             RotationModel object that defines the rotation model
-            that the input grid is currently associated with.
+            of the "from" reference frame. It is used to reconstruct the points from present day to ``reconstruction_time``.
             ``self.plate_reconstruction.rotation_model`` is default.
+            Only None, or the ``self.plate_reconstruction.rotation_model`` object itself, counts as the default model.
+            An equivalent model (eg, the same rotation files) is treated as a different model.
         to_rotation_features_or_model : str/os.PathLike, list of str/os.PathLike, or instance of pygplates.RotationModel
             A filename, or a list of filenames, or a pyGPlates
             RotationModel object that defines the rotation model
-            that the input grid shall be rotated with.
-            ``self.plate_reconstruction.rotation_model`` is default.
-        from_rotation_reference_plate : int, default = 0
-            The current reference plate for the plate model the points
-            are defined in. Defaults to the anchor plate 0.
-        to_rotation_reference_plate : int, default = 0
-            The desired reference plate for the plate model the points
-            to be rotated to. Defaults to the anchor plate 0.
+            of the "to" reference frame that the points are rotated into.
+            ``self.plate_reconstruction.rotation_model`` is default (and, as with the "from" model, only None or that
+            object itself counts as the default model).
+            If it is not the default model then the returned :class:`Points` uses a new
+            :class:`PlateReconstruction` with this rotation model (and the topologies and static polygons of
+            ``self.plate_reconstruction``), with its anchor plate set to ``to_rotation_reference_plate``.
+            The plate model (:py:attr:`PlateReconstruction.plate_model`) of ``self.plate_reconstruction`` is not carried over,
+            since it describes the "from" model.
+        from_rotation_reference_plate : int or None, default = 0
+            The reference plate of the "from" reference frame (the anchor plate that the points are reconstructed relative to).
+            Note that the default is plate 0, not ``self.anchor_plate_id``. If None then ``self.anchor_plate_id`` is used.
+        to_rotation_reference_plate : int or None, default = 0
+            The reference plate of the "to" reference frame (the anchor plate that the rotated points are relative to,
+            and the anchor plate of the returned :class:`Points`).
+            Note that the default is plate 0, not ``self.anchor_plate_id``. So, by default, the rotated points are relative to
+            plate 0 (even if ``self.anchor_plate_id`` is non-zero). If None then ``self.anchor_plate_id`` is used.
         non_reference_plate : int, default = 701
             An arbitrary placeholder reference frame with which
             to define the "from" and "to" reference frames.
         output_name : str, default None
-            If passed, the rotated points are saved as a gpml to this filename.
+            Not yet implemented. Passing anything other than None raises ``NotImplementedError``.
+        return_array : bool, default=False
+            Return longitude and latitude arrays, in that order, rather than a
+            :class:`Points` object. If ``return_point_indices`` is also True,
+            append the point indices to the returned tuple.
+        return_point_indices : bool, default=False
+            Return the indices of the points that are rotated.
+            Those points with an age less than ``reconstruction_time`` have not yet appeared at ``reconstruction_time``,
+            and therefore are not rotated.
+            These are indices into ``self.lons``, ``self.lats``, ``self.plate_id`` and ``self.age``.
 
         Returns
         -------
-        Points
-            An instance of the :class:`Points` object containing the rotated points.
+        rotated_points : :class:`Points`
+            If ``return_array`` is False, return the rotated points in a :class:`Points` object.
+        rlons, rlats : ndarray
+            If ``return_array`` is True, return the longitude and latitude coordinate arrays of the rotated points.
+        point_indices : ndarray
+            If ``return_point_indices`` is True, return the indices of the returned points (that are rotated).
+            This array is the same size as ``rlons`` and ``rlats`` (or size of ``rotated_points``).
+            These are indices into ``self.lons``, ``self.lats``, ``self.plate_id`` and ``self.age``.
         """
         if output_name is not None:
             raise NotImplementedError("'output_name' parameter is not implemented")
 
-        if from_rotation_features_or_model is None:
-            from_rotation_features_or_model = self.plate_reconstruction.rotation_model
-        if to_rotation_features_or_model is None:
-            to_rotation_features_or_model = self.plate_reconstruction.rotation_model
+        # A reference plate of None means our anchor plate
+        # (as it did when the points were reconstructed using 'reconstruct()').
+        if from_rotation_reference_plate is None:
+            from_rotation_reference_plate = self.anchor_plate_id
+        if to_rotation_reference_plate is None:
+            to_rotation_reference_plate = self.anchor_plate_id
+
+        # The "from" and "to" rotation models default to our rotation model.
+        #
+        # Note: A model is considered specified (non-default) only if it's not our rotation model.
+        from_rotation_model_specified = (
+            from_rotation_features_or_model is not None
+            and from_rotation_features_or_model
+            is not self.plate_reconstruction.rotation_model
+        )
+        to_rotation_model_specified = (
+            to_rotation_features_or_model is not None
+            and to_rotation_features_or_model
+            is not self.plate_reconstruction.rotation_model
+        )
+        from_rotation_model = (
+            _RotationModel(from_rotation_features_or_model)
+            if from_rotation_model_specified
+            else self.plate_reconstruction.rotation_model
+        )
+        if not to_rotation_model_specified:
+            to_rotation_model = self.plate_reconstruction.rotation_model
+        elif to_rotation_features_or_model is from_rotation_features_or_model:
+            # Avoid loading the same rotation files again.
+            to_rotation_model = from_rotation_model
+        else:
+            to_rotation_model = _RotationModel(to_rotation_features_or_model)
 
         # Create the pygplates.FiniteRotation that rotates
         # between the two reference frames.
-        from_rotation_model = _RotationModel(from_rotation_features_or_model)
-        to_rotation_model = _RotationModel(to_rotation_features_or_model)
         from_rotation = from_rotation_model.get_rotation(
             reconstruction_time,
             non_reference_plate,
@@ -1831,36 +2014,163 @@ class Points(object):
         )
         reference_frame_conversion_rotation = to_rotation * from_rotation.get_inverse()
 
-        # reconstruct points to reconstruction_time
-        lons, lats = self.reconstruct(
+        # Reconstruct the points to 'reconstruction_time' in the "from" reference frame.
+        #
+        # The points are first reconstructed from their initial time(s) to present day using our rotation model
+        # (the model the initial points are defined in), and then from present day to 'reconstruction_time'
+        # using the "from" rotation model (relative to the "from" reference plate).
+        #
+        # Note: Only the valid points are reconstructed (see 'reconstruct()'), so we also need their indices
+        #       to keep the plate IDs and ages aligned with the rotated points.
+        point_indices, lons, lats = self._reconstruct_valid_points(
             reconstruction_time,
-            anchor_plate_id=from_rotation_reference_plate,
-            return_array=True,
-        )  # type: ignore
-
-        # convert FeatureCollection to MultiPointOnSphere
-        input_points = _MultiPointOnSphere(
-            (lat, lon) for lon, lat in zip(lons, lats)  # type: ignore
+            from_rotation_model,
+            from_rotation_reference_plate,
         )
 
-        # Rotate grid nodes to the other reference frame
-        output_points = reference_frame_conversion_rotation * input_points
+        # Warn about any plate IDs missing from the "from" or "to" rotation models
+        # (pyGPlates uses identity rotations for them, so the rotated positions would be wrong).
+        #
+        # This is only done for a non-default rotation model or reference/non-reference plate. Our own rotation model
+        # is used elsewhere (eg, 'reconstruct()') for the points' plate IDs without any warning.
+        frame_plates_specified = (
+            from_rotation_reference_plate != 0
+            or to_rotation_reference_plate != 0
+            or non_reference_plate != 701
+        )
+        point_plate_ids = np.unique(self.plate_id[point_indices])
+        # The "from" model reconstructs the points (to 'reconstruction_time').
+        self._warn_missing_rotations(
+            "from",
+            from_rotation_model,
+            reconstruction_time,
+            from_rotation_reference_plate,
+            non_reference_plate,
+            point_plate_ids if from_rotation_model_specified else None,
+            from_rotation_model_specified or frame_plates_specified,
+        )
+        # The "to" model is only used for the points' plate IDs when the returned 'Points' is created
+        # (since it reverse reconstructs the rotated points to present day using the "to" model).
+        self._warn_missing_rotations(
+            "to",
+            to_rotation_model,
+            reconstruction_time,
+            to_rotation_reference_plate,
+            non_reference_plate,
+            (
+                point_plate_ids
+                if to_rotation_model_specified and not return_array
+                else None
+            ),
+            to_rotation_model_specified or frame_plates_specified,
+        )
 
-        # Assemble rotated points with grid values.
-        out_lon = np.empty_like(self.lons)
-        out_lat = np.empty_like(self.lats)
-        for i, point in enumerate(output_points):
-            out_lat[i], out_lon[i] = point.to_lat_lon()
+        if point_indices.size > 0:
+            # Rotate the reconstructed points to the other reference frame.
+            input_points = _MultiPointOnSphere(
+                (lat, lon) for lon, lat in zip(lons, lats)  # type: ignore
+            )
+            output_points = reference_frame_conversion_rotation * input_points
+
+            out_lat_lon = output_points.to_lat_lon_array()
+            out_lon = out_lat_lon[:, 1]
+            out_lat = out_lat_lon[:, 0]
+        else:
+            # No points were reconstructed (and pyGPlates cannot create an empty multipoint).
+            out_lon = np.empty(0)
+            out_lat = np.empty(0)
+
+        return_tuple = ()
 
         if return_array:
-            return out_lon, out_lat
+            return_tuple += out_lon, out_lat
         else:
-            return Points(
-                self.plate_reconstruction,
+            # The rotated points are in the "to" reference frame, so the returned 'Points' must use the "to" rotation model
+            # (eg, its constructor reverse reconstructs the rotated points to present day using it).
+            if to_rotation_model_specified:
+                # Keep our topologies and static polygons (assumes the "to" model uses the same plate IDs).
+                #
+                # Note: Using 'type()' avoids importing the 'reconstruction' module (and keeps any subclass).
+                rotated_plate_reconstruction = type(self.plate_reconstruction)(
+                    to_rotation_model,
+                    topology_features=self.plate_reconstruction.topology_features,
+                    static_polygons=self.plate_reconstruction.static_polygons,
+                    anchor_plate_id=to_rotation_reference_plate,
+                )
+            else:
+                rotated_plate_reconstruction = self.plate_reconstruction
+
+            rotated_points = self._subset(
+                point_indices,
                 out_lon,
                 out_lat,
-                time=reconstruction_time,
-                plate_id=self.plate_id.copy(),
-                age=self.age.copy(),
-                anchor_plate_id=to_rotation_reference_plate,
+                reconstruction_time,
+                to_rotation_reference_plate,
+                rotated_plate_reconstruction,
             )
+            return_tuple += (rotated_points,)
+
+        if return_point_indices:
+            return_tuple += (point_indices,)
+
+        # Return tuple of objects (unless only a single object, eg, just a 'Points' object).
+        if len(return_tuple) == 1:
+            return return_tuple[0]
+        else:
+            return return_tuple
+
+    @staticmethod
+    def _warn_missing_rotations(
+        model_name,
+        rotation_model,
+        time,
+        reference_plate,
+        non_reference_plate,
+        plate_ids,
+        check_frame,
+    ):
+        """Log a warning for plate IDs that have no rotation (relative to ``reference_plate``) at ``time``.
+
+        pyGPlates uses an identity rotation for a missing plate ID, which would silently give wrong positions.
+
+        If ``check_frame`` is True then ``non_reference_plate`` is checked (which also checks ``reference_plate``).
+        If ``plate_ids`` is not None then those plate IDs are checked (unless the frame check already failed,
+        in which case every plate ID would be missing and the frame warning is enough).
+        """
+
+        def has_rotation(plate_id):
+            return (
+                rotation_model.get_rotation(
+                    time,
+                    int(plate_id),
+                    anchor_plate_id=reference_plate,
+                    use_identity_for_missing_plate_ids=False,
+                )
+                is not None
+            )
+
+        if check_frame and not has_rotation(non_reference_plate):
+            logger.warning(
+                "rotate_reference_frames: the '%s' rotation model has no rotation for non-reference plate %s "
+                "relative to reference plate %s at %s Ma, so the rotated positions will be wrong.",
+                model_name,
+                non_reference_plate,
+                reference_plate,
+                time,
+            )
+            return
+
+        if plate_ids is not None:
+            missing_plate_ids = [
+                int(plate_id) for plate_id in plate_ids if not has_rotation(plate_id)
+            ]
+            if missing_plate_ids:
+                logger.warning(
+                    "rotate_reference_frames: the '%s' rotation model has no rotations for plate ID(s) %s "
+                    "relative to reference plate %s at %s Ma, so pyGPlates uses identity rotations "
+                    "and the positions of points with those plate IDs will be wrong.",
+                    model_name,
+                    missing_plate_ids,
+                    reference_plate,
+                    time,
+                )

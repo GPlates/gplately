@@ -18,6 +18,7 @@ GPlately comes with a suite of useful command line tools. These tools are design
 - [__rotation-tools (rots)__](#-rotation-tools-rots) -- calculate stage rotations  
 - [__separate-ridge-transform-segments (srts)__](#-separate-ridge-transform-segments-srts) -- pick out ridge and transform features
 - [__subduction-convergence (sc)__](#-subduction-convergence-sc) -- calculate the convergence rates along subduction zones
+- [__ridge-spreading-rate (rsr)__](#-ridge-spreading-rate-rsr) -- calculate the spreading rates along mid-ocean ridges
 - [__gpmdb__](#-gpmdb) -- download the paleomagnetic data and create GPlates-compatible VGP features
 - [__rotate-grid (rtg)__](#-rotate-grid-rtg) -- rotate a grid between plate-model reference frames
 
@@ -163,6 +164,11 @@ GPlately comes with a suite of useful command line tools. These tools are design
   - `gplately resolve-topologies -r rotations1.rot rotations2.rot -m topologies1.gpml topologies2.gpml -t 10`
     (resolve topologies at 10Ma)
 
+  - `gplately rt --model Muller2019 -t 10 -- topologies`
+    (resolve the topologies of the Muller2019 plate model at 10Ma)
+
+  Instead of `-r` and `-m`, `--model MODEL_NAME` uses the rotation and topology files of a plate model (see `gplately list`), downloading it if needed (to `--model-repo DIR`, which defaults to `plate-model-repo`).
+
 
 ### 🟢 **rotation-tools (rots)**
 
@@ -186,10 +192,45 @@ GPlately comes with a suite of useful command line tools. These tools are design
 
   Find the convergence rates along trenches (subduction zones) over time. Also available as `subduction_convergence`. Run `gplately subduction-convergence -h` to see the details of this subcommand.
 
-  Example:
+  By default this uses the same calculation as `PlateReconstruction.tessellate_subduction_zones()`. Add `--use-ptt` to use the older PlateTectonicTools calculation instead.
+
+  Examples:
 
   - `gplately subduction-convergence -r rotations.rot -m topologies.gpml -t 0 200 -i 1 -v 1 -d 0.5 -e xy -- convergence`
-    (calculate the convergence rates along subduction zones from 200Ma to 0Ma)
+    (calculate the convergence rates along subduction zones from 0 to 200 Ma)
+
+  - `gplately sc -r rotations.rot -m topologies.gpml -t 0 200 --convergence-threshold 0 -- convergence`
+    (same, but only output points where the plates are converging)
+
+  - `gplately sc -r rotations.rot -m topologies.gpml -t 0 200 --use-ptt -- convergence`
+    (use the older PlateTectonicTools calculation)
+
+  - `gplately sc --model Muller2019 -t 0 200 -- convergence`
+    (use the rotation and topology files of the Muller2019 plate model)
+
+  Instead of `-r` and `-m`, `--model MODEL_NAME` uses the rotation and topology files of a plate model (see `gplately list`), downloading it if needed (to `--model-repo DIR`, which defaults to `plate-model-repo`).
+
+### 🟢 **ridge-spreading-rate (rsr)**
+
+  Find the spreading rates along mid-ocean ridges over time. Run `gplately ridge-spreading-rate -h` to see the details of this subcommand.
+
+  By default this uses the same calculation as `PlateReconstruction.tessellate_mid_ocean_ridges()`. Add `--use-ptt` to use the older PlateTectonicTools calculation instead.
+
+  Examples:
+
+  - `gplately ridge-spreading-rate -r rotations.rot -m topologies.gpml -t 0 200 -i 1 -v 1 -d 0.5 -e xy -- spreading_rate`
+    (calculate the spreading rates along mid-ocean ridges from 0 to 200 Ma, ignoring transform segments)
+
+  - `gplately rsr -r rotations.rot -m topologies.gpml -t 0 200 --all-plate-boundaries --include-transform-segments --divergence-threshold 0 -- diverging`
+    (sample all plate boundaries where the plates are diverging, regardless of feature type)
+
+  - `gplately rsr -r rotations.rot -m topologies.gpml -t 0 200 --use-ptt -- spreading_rate`
+    (use the older PlateTectonicTools calculation)
+
+  - `gplately rsr --model Muller2019 -t 0 200 -- spreading_rate`
+    (use the rotation and topology files of the Muller2019 plate model)
+
+  Instead of `-r` and `-m`, `--model MODEL_NAME` uses the rotation and topology files of a plate model (see `gplately list`), downloading it if needed (to `--model-repo DIR`, which defaults to `plate-model-repo`).
 
 ### 🟢 **gpmdb**
 

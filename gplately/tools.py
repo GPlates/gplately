@@ -17,6 +17,8 @@
 
 """A module that offers tools for executing common geological calculations, mathematical conversions and numpy conversions."""
 
+import io
+
 import numpy as np
 import pandas as pd
 import pygplates
@@ -353,9 +355,48 @@ def extract_feature_lonlat(features):
 def read_rotation_file_pandas(rotation_file_paths):
     """Written by Nicky M Wright. Extract data from one rotation file, and write
     it to a pandas dataframe.
+
+    Parameters
+    ----------
+    rotation_file_paths : str or path-like
+        The path of a single rotation file (despite the parameter name, only one file
+        is read). Only the PLATES4 rotation format (``.rot``) is supported, not GROT (``.grot``).
+        The file should be UTF-8 (with or without a byte-order mark). Any bytes that are not
+        valid UTF-8 are replaced with the Unicode replacement character (U+FFFD).
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per rotation line, with columns ``reconstruction_plate_id``, ``age``, ``lat``,
+        ``lon``, ``angle``, ``anchor_plate_id`` and ``comment``. Blank lines and comment-only
+        lines are skipped. The ``comment`` column holds the text after the first ``!`` on each
+        line, as is (including any leading or trailing spaces), or an empty string if there
+        is no ``!``.
     """
+    # Split each line into its rotation data and its comment (after "!"), and skip lines
+    # without rotation data (blank lines and comment-only lines), so that each row gets the
+    # comment on its own line.
+    #
+    # Note: Splitting here, rather than using the 'comment' argument of pandas.read_csv(),
+    # is because read_csv() discards comments and it does not skip comment-only lines that
+    # start with whitespace (its default C engine adds a row of NaNs instead).
+    #
+    # Use UTF-8 like pandas does (the platform default encoding may not be UTF-8, eg, on Windows).
+    # And use "utf-8-sig" to remove any byte-order mark (otherwise it's not stripped by
+    # 'data.strip()', so a comment-only first line would be counted as rotation data).
+    # Replace invalid bytes (eg, a non-UTF-8 comment) rather than rejecting the whole file.
+    data_lines = []
+    comments = []
+    with open(rotation_file_paths, "r", encoding="utf-8-sig", errors="replace") as f:
+        for line in f:
+            data, _, comment = line.partition("!")
+            if data.strip():
+                # Remove the newline (if no comment) so there's exactly one line per row.
+                data_lines.append(data.rstrip("\n"))
+                comments.append(comment.rstrip("\n"))
+
     rotation_file = pd.read_csv(
-        rotation_file_paths,
+        io.StringIO("\n".join(data_lines)),
         names=[
             "reconstruction_plate_id",
             "age",
@@ -365,20 +406,9 @@ def read_rotation_file_pandas(rotation_file_paths):
             "anchor_plate_id",
             "comment",
         ],
-        delim_whitespace=True,
-        comment="!",
+        sep=r"\s+",
     )
-    with open(rotation_file_paths, "r") as f:
-        lines = f.readlines()
-        output = []
-
-        comment = "!"
-        for line in lines:
-            head, sep, tail = line.partition(comment)
-            tail = tail.strip("\n")
-            output.append(tail)
-
-    rotation_file["comment"] = output
+    rotation_file["comment"] = comments
 
     return rotation_file
 

@@ -199,9 +199,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up micromamba
-        uses: mamba-org/setup-micromamba@v1
+        uses: mamba-org/setup-micromamba@v3
         with:
-          micromamba-version: "1.5.8-0"
+          micromamba-version: "2.10.0-0"
           environment-file: conda/notebook-env.yml
           init-shell: bash
           cache-environment: true
@@ -250,6 +250,11 @@ jobs:
           echo "Data downloaded and extracted to ${target_dir}."
 
       - name: Execute notebook
+        env:
+          # Notebooks 12 and 13 use their time steps only for video frames and the videos, which the
+          # published HTML doesn't show, so a quick run (a few time steps) publishes the same pages in
+          # minutes rather than hours (13 took 5 hours). Not notebook 08: its plots use its time steps.
+          GPLATELY_NOTEBOOK_QUICK_RUN: ${{ contains(fromJSON('["12-MutschlerWorldPorphyryCopperDepositsRegionalPlots", "13-ReconstructingZirconData"]'), matrix.notebook) }}
         run: |
           chmod +x scripts/run_notebooks.sh
           ./scripts/run_notebooks.sh "${{ matrix.notebook }}"

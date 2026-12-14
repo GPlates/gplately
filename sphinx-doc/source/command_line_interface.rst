@@ -325,6 +325,15 @@ Also available as ``resolve_topologies``.
 
    $ gplately resolve-topologies -r rotations1.rot rotations2.rot -m topologies1.gpml topologies2.gpml -t 10
 
+👉 resolve the topologies of the Muller2019 plate model at 10 Ma
+
+.. code:: console
+
+   $ gplately rt --model Muller2019 -t 10 -- topologies
+
+Instead of ``-r`` and ``-m``, ``--model MODEL_NAME`` uses the rotation and topology files of a plate model
+(see ``gplately list``), downloading it if needed (to ``--model-repo DIR``, which defaults to ``plate-model-repo``).
+
 rotation-tools (rots)
 ------------------------
 
@@ -364,11 +373,70 @@ subduction-convergence (sc)
 Find the convergence rates along trenches (subduction zones) over time. Also available as
 ``subduction_convergence``.
 
-👉 calculate the convergence rates along subduction zones from 200 Ma to 0 Ma
+By default this uses the same calculation as :py:meth:`gplately.PlateReconstruction.tessellate_subduction_zones`.
+Add ``--use-ptt`` to use the older PlateTectonicTools calculation instead.
+
+👉 calculate the convergence rates along subduction zones from 0 to 200 Ma
 
 .. code:: console
 
    $ gplately subduction-convergence -r rotations.rot -m topologies.gpml -t 0 200 -i 1 -v 1 -d 0.5 -e xy -- convergence
+
+👉 same, but only output points where the plates are converging
+
+.. code:: console
+
+   $ gplately sc -r rotations.rot -m topologies.gpml -t 0 200 --convergence-threshold 0 -- convergence
+
+👉 use the older PlateTectonicTools calculation
+
+.. code:: console
+
+   $ gplately sc -r rotations.rot -m topologies.gpml -t 0 200 --use-ptt -- convergence
+
+👉 use the rotation and topology files of the Muller2019 plate model
+
+.. code:: console
+
+   $ gplately sc --model Muller2019 -t 0 200 -- convergence
+
+Instead of ``-r`` and ``-m``, ``--model MODEL_NAME`` uses the rotation and topology files of a plate model
+(see ``gplately list``), downloading it if needed (to ``--model-repo DIR``, which defaults to ``plate-model-repo``).
+
+ridge-spreading-rate (rsr)
+--------------------------
+
+Find the spreading rates along mid-ocean ridges over time.
+
+By default this uses the same calculation as :py:meth:`gplately.PlateReconstruction.tessellate_mid_ocean_ridges`.
+Add ``--use-ptt`` to use the older PlateTectonicTools calculation instead.
+
+👉 calculate the spreading rates along mid-ocean ridges from 0 to 200 Ma, ignoring transform segments
+
+.. code:: console
+
+   $ gplately ridge-spreading-rate -r rotations.rot -m topologies.gpml -t 0 200 -i 1 -v 1 -d 0.5 -e xy -- spreading_rate
+
+👉 sample all plate boundaries where the plates are diverging, regardless of feature type
+
+.. code:: console
+
+   $ gplately rsr -r rotations.rot -m topologies.gpml -t 0 200 --all-plate-boundaries --include-transform-segments --divergence-threshold 0 -- diverging
+
+👉 use the older PlateTectonicTools calculation
+
+.. code:: console
+
+   $ gplately rsr -r rotations.rot -m topologies.gpml -t 0 200 --use-ptt -- spreading_rate
+
+👉 use the rotation and topology files of the Muller2019 plate model
+
+.. code:: console
+
+   $ gplately rsr --model Muller2019 -t 0 200 -- spreading_rate
+
+Instead of ``-r`` and ``-m``, ``--model MODEL_NAME`` uses the rotation and topology files of a plate model
+(see ``gplately list``), downloading it if needed (to ``--model-repo DIR``, which defaults to ``plate-model-repo``).
 
 
 gpmdb

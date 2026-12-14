@@ -24,6 +24,7 @@ import pygplates
 
 from gplately import __version__
 
+from .commands._plate_model_args import add_model_arguments
 from .commands import (
     seafloor_grids,
     continent_contouring,
@@ -32,8 +33,10 @@ from .commands import (
     paleobathymetry,
     regrid,
     reset_feature_type,
+    ridge_spreading_rate,
     rotate_grid,
     sediment_thickness,
+    subduction_convergence,
 )
 from .ptt import (
     cleanup_topologies,
@@ -45,7 +48,6 @@ from .ptt import (
     resolve_topologies,
     rotation_tools,
     separate_ridge_transform_segments,
-    subduction_convergence,
 )
 
 
@@ -203,7 +205,9 @@ def main():
         add_help=True,
     )
     _hide_alias(subparser, "resolve_topologies", resolve_topologies_cmd)
-    resolve_topologies.add_arguments(resolve_topologies_cmd)
+    # The rotation and topology files can instead come from a plate model ('--model').
+    resolve_topologies.add_arguments(resolve_topologies_cmd, require_input_files=False)
+    add_model_arguments(resolve_topologies_cmd, resolve_topologies.main)
 
     # add "rotation_tools" sub-command
     rotation_tools_cmd = subparser.add_parser(
@@ -231,15 +235,11 @@ def main():
         separate_ridge_transform_segments_cmd
     )
 
-    # add "subduction_convergence" sub-command
-    subduction_convergence_cmd = subparser.add_parser(
-        "subduction-convergence",
-        aliases=("sc",),
-        help="Find the convergence rates along trenches (subduction zones) over time.",
-        add_help=True,
-    )
-    _hide_alias(subparser, "subduction_convergence", subduction_convergence_cmd)
-    subduction_convergence.add_arguments(subduction_convergence_cmd)
+    # add "subduction convergence" sub-command
+    subduction_convergence.add_parser(subparser)
+
+    # add "ridge spreading rate" sub-command
+    ridge_spreading_rate.add_parser(subparser)
 
     # add "gpmdb" sub-command
     gpmdb_cmd = subparser.add_parser(
