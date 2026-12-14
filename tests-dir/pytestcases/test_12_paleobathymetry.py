@@ -1,8 +1,8 @@
 import argparse
 import inspect
 import math
-import os
 import pathlib
+import sys
 
 import netCDF4
 import numpy as np
@@ -11,8 +11,9 @@ import pytest
 from conftest import logger
 
 import gplately
+from gplately.__main__ import main as gplately_main
 
-# Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported above --
+# Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported below --
 # these are the gplately.commands modules backing the CLI subcommands of the same name.
 from gplately.commands import continent_contouring as continent_contouring_cmd
 from gplately.commands import paleobathymetry as paleobathymetry_cmd
@@ -302,10 +303,6 @@ def test_generate_input_points_grid_invalid_spacing():
         generate_input_points_grid(0.0)
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_distance_grids(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -337,10 +334,6 @@ def test_generate_distance_grids(
     assert np.all(grid[finite] <= 3000.0)
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_distance_grids_with_continent_obstacles(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -385,10 +378,6 @@ def test_generate_distance_grids_with_continent_obstacles(
     assert diff.max() > 20.0  # at least one point should show real routing effect
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_distance_grids_output_directory(
     tmp_path,
     gplately_muller_reconstruction_files,
@@ -414,10 +403,6 @@ def test_generate_distance_grids_output_directory(
     assert (output_dir / "mean_distance_10.0d_0.0.nc").is_file()
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_sediment_thickness_grids(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -650,10 +635,6 @@ def test_cli_does_not_take_proximity_features_from_the_plate_model():
         )
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_an_all_nan_age_grid_produces_no_output(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -684,10 +665,6 @@ def test_an_all_nan_age_grid_produces_no_output(
     assert list(tmp_path.glob("mean_distance_*.nc")) == []
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_adjacent_time_slices_do_not_overlap(
     gplately_muller_reconstruction_files, gplately_muller_static_geometries
 ):
@@ -1235,10 +1212,6 @@ def test_sediment_thickness_grids_invariant_to_age_grid_latitude_order(
     np.testing.assert_allclose(thickness_down, thickness_up, rtol=1e-9)
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_simple_paleobathymetry_invariant_to_age_grid_latitude_order(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -1272,10 +1245,6 @@ def test_simple_paleobathymetry_invariant_to_age_grid_latitude_order(
     np.testing.assert_allclose(depth_down, depth_up, rtol=1e-9)
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_simple_paleobathymetry_sediment_thickness_kwargs_can_override_max_distance_km(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
@@ -1631,10 +1600,6 @@ def test_passive_margin_polylines_merges_across_closed_ring_seam():
     assert len(list(margins[0].get_points())) == len(lons) - 1
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_passive_margins(
     gplately_muller_reconstruction_files, gplately_muller_static_geometries
 ):
@@ -1667,10 +1632,6 @@ def test_generate_passive_margins(
     assert 0.0 < mask.mean() < 1.0
 
 
-@pytest.mark.skipif(
-    int(os.getenv("GPLATELY_TEST_LEVEL", 0)) < 1,
-    reason="This testcase downloads a full Muller2019 plate model from the Internet. Set GPLATELY_TEST_LEVEL higher than 1 to activate it.",
-)
 def test_generate_passive_margins_output_directory(
     tmp_path, gplately_muller_reconstruction_files, gplately_muller_static_geometries
 ):
@@ -1766,14 +1727,8 @@ def test_target_unreachable_when_completely_enclosed():
 # =============================================================================
 # gplately.commands.{paleobathymetry,sediment_thickness,continent_contouring} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',
-# 'generate-sediment-grids'/'gsg' and 'generate-passive-margins'/'gpm' (#463)
-#
-# NOTE: these were originally a separate file (test_10_paleobathymetry_cli.py), kept apart
-# on the grounds that they're a different kind of test from the rest of this file -- fast,
-# offline, fixture-free argparse wiring checks, versus the numeric/behavioural library tests
-# above (which often need the Muller2019 fixtures and are sometimes network-gated). Merged
-# in on request to keep one file per feature area; flagging the concern here rather than
-# silently dropping it, in case it's worth splitting them out again later.
+# 'generate-sediment-grids'/'gsg' and 'generate-passive-margins'/'gpm' (#463). These are
+# fast and offline: they parse arguments without running the commands.
 # =============================================================================
 
 
@@ -1783,6 +1738,32 @@ def _build_subparser(add_parser_func):
     subparsers = parser.add_subparsers(dest="command")
     add_parser_func(subparsers)
     return parser
+
+
+@pytest.mark.parametrize(
+    "subcommand, name",
+    [
+        ("paleobathymetry", "paleobathymetry"),
+        ("pb", "paleobathymetry"),
+        ("generate-distance-grids", "generate-distance-grids"),
+        ("gdg", "generate-distance-grids"),
+        ("generate-sediment-grids", "generate-sediment-grids"),
+        ("gsg", "generate-sediment-grids"),
+        ("generate-passive-margins", "generate-passive-margins"),
+        ("gpm", "generate-passive-margins"),
+    ],
+)
+def test_gplately_command_registers_the_subcommand(
+    monkeypatch, capsys, subcommand, name
+):
+    # The other tests here build each module's parser on its own. This one goes through the
+    # real `gplately` entry point, so it fails if `__main__.py` stops registering a subcommand
+    # (argparse then exits with 2, 'invalid choice') or an alias names the wrong one.
+    monkeypatch.setattr(sys, "argv", ["gplately", subcommand, "-h"])
+    with pytest.raises(SystemExit) as exit_info:
+        gplately_main()
+    assert exit_info.value.code == 0
+    assert f"gplately {name}" in capsys.readouterr().out
 
 
 def test_paleobathymetry_parser_defaults():
@@ -1814,7 +1795,7 @@ def test_paleobathymetry_parser_defaults():
     assert args.pybacktrack is False
     assert args.static_polygons is None
     assert args.present_day_age_grid is None
-    assert callable(args.func)
+    assert args.func is paleobathymetry_cmd._run_paleobathymetry
 
 
 def test_paleobathymetry_parser_all_flags():
@@ -1896,7 +1877,7 @@ def test_paleobathymetry_alias_pb_resolves_same_subcommand():
     parser = _build_subparser(paleobathymetry_cmd.add_parser)
     args = parser.parse_args(["pb", "outdir"])
     assert args.output_dir == "outdir"
-    assert callable(args.func)
+    assert args.func is paleobathymetry_cmd._run_paleobathymetry
 
 
 def test_paleobathymetry_rejects_unknown_age_depth_model():
@@ -2014,7 +1995,7 @@ def test_generate_distance_grids_parser_defaults():
     assert args.route_around_continents is None
     assert args.continent_obstacle_filenames == []
     assert args.shortest_path_grid_depth == 6
-    assert callable(args.func)
+    assert args.func is sediment_thickness_cmd._run_generate_distance_grids
 
 
 def test_generate_distance_grids_parser_all_flags():
@@ -2080,7 +2061,7 @@ def test_generate_distance_grids_alias_gdg_resolves_same_subcommand():
     parser = _build_subparser(sediment_thickness_cmd.add_parser)
     args = parser.parse_args(["gdg", "outdir"])
     assert args.output_dir == "outdir"
-    assert callable(args.func)
+    assert args.func is sediment_thickness_cmd._run_generate_distance_grids
 
 
 def test_generate_sediment_grids_parser_defaults():
@@ -2098,7 +2079,7 @@ def test_generate_sediment_grids_parser_defaults():
     assert args.time_step == 1
     assert args.grid_spacing == 0.5
     assert args.anchor_plate_id is None
-    assert callable(args.func)
+    assert args.func is sediment_thickness_cmd._run_generate_sediment_grids
 
 
 @pytest.mark.parametrize(
@@ -2139,7 +2120,7 @@ def test_generate_sediment_grids_alias_gsg_resolves_same_subcommand():
     args = parser.parse_args(["gsg", "outdir", "--distance-grids-dir", "distances"])
     assert args.output_dir == "outdir"
     assert args.distance_grids_dir == "distances"
-    assert callable(args.func)
+    assert args.func is sediment_thickness_cmd._run_generate_sediment_grids
 
 
 def test_generate_passive_margins_parser_defaults():
@@ -2162,7 +2143,7 @@ def test_generate_passive_margins_parser_defaults():
     assert args.exclusion_area_threshold_km2 == 800000.0
     assert args.max_distance_active_margin_km == 500.0
     assert args.anchor_plate_id is None
-    assert callable(args.func)
+    assert args.func is continent_contouring_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_parser_all_flags():
@@ -2223,7 +2204,7 @@ def test_generate_passive_margins_alias_gpm_resolves_same_subcommand():
     parser = _build_subparser(continent_contouring_cmd.add_parser)
     args = parser.parse_args(["gpm", "outdir"])
     assert args.output_dir == "outdir"
-    assert callable(args.func)
+    assert args.func is continent_contouring_cmd._run_generate_passive_margins
 
 
 def test_generate_passive_margins_requires_output_dir():
