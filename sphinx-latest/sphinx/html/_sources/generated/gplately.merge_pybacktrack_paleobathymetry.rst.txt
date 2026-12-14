@@ -1,0 +1,6 @@
+﻿gplately.merge\_pybacktrack\_paleobathymetry
+============================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: merge_pybacktrack_paleobathymetry

@@ -1,0 +1,6 @@
+﻿gplately.generate\_sediment\_thickness\_grids
+=============================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: generate_sediment_thickness_grids

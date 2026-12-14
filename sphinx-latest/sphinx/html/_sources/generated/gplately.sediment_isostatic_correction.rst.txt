@@ -1,0 +1,6 @@
+﻿gplately.sediment\_isostatic\_correction
+========================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: sediment_isostatic_correction

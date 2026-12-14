@@ -1,0 +1,6 @@
+﻿gplately.age\_to\_basement\_depth
+=================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: age_to_basement_depth

@@ -1,0 +1,6 @@
+﻿gplately.generate\_passive\_margins
+===================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: generate_passive_margins

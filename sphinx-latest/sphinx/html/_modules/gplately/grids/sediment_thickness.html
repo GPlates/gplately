@@ -1,0 +1,811 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../../../">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.grids.sediment_thickness &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../../../_static/favicon.ico"/>
+      <script src="../../../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../../../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../../../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../../../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Main Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../functions.html">Functions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../secondaries.html">Other Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../../../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../../index.html">Module code</a></li>
+      <li class="breadcrumb-item active">gplately.grids.sediment_thickness</li>
+      <li class="wy-breadcrumbs-aside">
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <h1>Source code for gplately.grids.sediment_thickness</h1><div class="highlight"><pre>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+
+<span class="sd">"""Distance-to-passive-margin and predicted sediment-thickness grids for ocean crust.</span>
+
+<span class="sd">This is a port of the core engine in EarthByte's `predicting-sediment-thickness</span>
+<span class="sd">&lt;https://github.com/EarthByte/predicting-sediment-thickness&gt;`__ (``ocean_basin_proximity.py``</span>
+<span class="sd">and ``predict_sediment_thickness.py``), used by both that repository's own workflow and by</span>
+<span class="sd">`simple_paleobathymetry &lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__'s Steps 2-3</span>
+<span class="sd">(see `gplately#445 &lt;https://github.com/GPlates/gplately/issues/445&gt;`__ /</span>
+<span class="sd">`gplately#444 &lt;https://github.com/GPlates/gplately/issues/444&gt;`__).</span>
+
+<span class="sd">* :func:`generate_distance_grids` -- for each ocean point in a seafloor-age grid, reconstruct</span>
+<span class="sd">  it backward through time (from the reconstruction time to its formation age at a mid-ocean</span>
+<span class="sd">  ridge) and compute its *lifetime-mean* distance to the nearest "proximity" feature (typically</span>
+<span class="sd">  passive-margin continent-ocean-boundary line segments).</span>
+<span class="sd">* :func:`generate_sediment_thickness_grids` -- combine a seafloor-age grid with the distance</span>
+<span class="sd">  grid above into a predicted sediment-thickness grid, via</span>
+<span class="sd">  :func:`gplately.dutkiewicz_2017_sediment_thickness`.</span>
+
+<span class="sd">`generate_distance_grids`'s `proximity_features` need not be a static COB line-segment file --</span>
+<span class="sd">:func:`gplately.generate_passive_margins`'s dynamically-contoured</span>
+<span class="sd">``passive_margin_features`` (`gplately#446</span>
+<span class="sd">&lt;https://github.com/GPlates/gplately/issues/446&gt;`__) can be passed straight in instead, which</span>
+<span class="sd">also captures passive margins that existed in the past but not at present day (see that</span>
+<span class="sd">function's docstring).</span>
+
+<span class="sd">`generate_distance_grids`'s `continent_obstacle_features` routes distances *around* continents</span>
+<span class="sd">(rather than a great-circle straight line that may cut through land) -- see its docstring and</span>
+<span class="sd">:mod:`gplately.lib.shortest_path`, a port of the original ``ocean_basin_proximity.py``'s</span>
+<span class="sd">``shortest_path.py``.</span>
+
+<span class="sd">**Not yet included here:** the "topological proximity features" mode of the original</span>
+<span class="sd">``ocean_basin_proximity.py`` (measuring distance to resolved plate-boundary sections rather</span>
+<span class="sd">than static/reconstructed features) -- only non-topological proximity features (e.g. COB line</span>
+<span class="sd">segments, or the ``passive_margin_features`` from</span>
+<span class="sd">:func:`gplately.generate_passive_margins`) are supported.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">read_netcdf_grid</span><span class="p">,</span> <span class="n">sample_grid</span><span class="p">,</span> <span class="n">write_netcdf_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
+    <span class="n">DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
+    <span class="n">check_time_increment_covers_times</span><span class="p">,</span>
+    <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">time_index_at_or_after</span><span class="p">,</span>
+    <span class="n">distance_grid_filename</span><span class="p">,</span>
+    <span class="n">format_time_in_filename</span><span class="p">,</span>
+    <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..lib</span><span class="w"> </span><span class="kn">import</span> <span class="n">shortest_path</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.utils.proximity_query</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_closest_geometries_to_points</span>
+
+<span class="n">_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_mid_ocean_ridge</span><span class="p">,</span>
+    <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_subduction_zone</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
+
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="s2">"generate_input_points_grid"</span><span class="p">,</span>
+    <span class="s2">"generate_distance_grids"</span><span class="p">,</span>
+    <span class="s2">"generate_sediment_thickness_grids"</span><span class="p">,</span>
+<span class="p">]</span>
+
+
+<div class="viewcode-block" id="generate_input_points_grid">
+<a class="viewcode-back" href="../../../generated/gplately.generate_input_points_grid.html#gplately.generate_input_points_grid">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing_degrees</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Generate a global, gridline-registered lon/lat point grid at the given spacing.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    grid_spacing_degrees : float</span>
+<span class="sd">        Spacing between points, in degrees. Must be positive.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    lon_1d, lat_1d : numpy.ndarray</span>
+<span class="sd">        1-D coordinate arrays, from -180 to 180 (inclusive of both endpoints when they are an</span>
+<span class="sd">        integer multiple of the spacing away from the start) and -90 to 90 respectively.</span>
+<span class="sd">    lon_flat, lat_flat : numpy.ndarray</span>
+<span class="sd">        The corresponding flattened (lon, lat) coordinates of every point in the grid, in</span>
+<span class="sd">        row-major (lat-major) order matching a ``(lat, lon)``-shaped 2-D grid.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">grid_spacing_degrees</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"grid_spacing_degrees must be positive."</span><span class="p">)</span>
+
+    <span class="n">num_lon</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">grid_spacing_degrees</span><span class="p">))</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">num_lat</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">grid_spacing_degrees</span><span class="p">))</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">lon_1d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="o">-</span><span class="mf">180.0</span><span class="p">,</span> <span class="mf">180.0</span><span class="p">,</span> <span class="n">num_lon</span><span class="p">)</span>
+    <span class="n">lat_1d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="o">-</span><span class="mf">90.0</span><span class="p">,</span> <span class="mf">90.0</span><span class="p">,</span> <span class="n">num_lat</span><span class="p">)</span>
+
+    <span class="n">lon_grid</span><span class="p">,</span> <span class="n">lat_grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">)</span>  <span class="c1"># each shaped (num_lat, num_lon)</span>
+    <span class="k">return</span> <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_grid</span><span class="o">.</span><span class="n">ravel</span><span class="p">(),</span> <span class="n">lat_grid</span><span class="o">.</span><span class="n">ravel</span><span class="p">()</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
+    <span class="n">flat_indices</span><span class="p">,</span>
+    <span class="n">point_lons</span><span class="p">,</span>
+    <span class="n">point_lats</span><span class="p">,</span>
+    <span class="n">point_ages</span><span class="p">,</span>
+    <span class="n">age_grid_time</span><span class="p">,</span>
+    <span class="n">num_output_points</span><span class="p">,</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">time_increment</span><span class="p">,</span>
+    <span class="n">max_reconstruction_time</span><span class="p">,</span>
+    <span class="n">distance_threshold_radians</span><span class="p">,</span>
+    <span class="n">shortest_path_grid</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Reconstruct one age grid's ocean points backward through time, accumulating each</span>
+<span class="sd">    point's mean distance (km) to the nearest proximity feature over its lifetime.</span>
+
+<span class="sd">    Returns a 1-D array of length `num_output_points` (mean distance, NaN where a point never</span>
+<span class="sd">    contributed a sample -- e.g. it had no defined age).</span>
+<span class="sd">    """</span>
+    <span class="c1"># Absolute time (Ma) at which each output grid point's crust formed at the ridge,</span>
+    <span class="c1"># indexed by its position in the full output grid (so it stays valid however the set of</span>
+    <span class="c1"># "currently active" points shrinks below).</span>
+    <span class="n">formation_time</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+    <span class="n">formation_time</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">]</span> <span class="o">=</span> <span class="n">age_grid_time</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span>
+        <span class="n">point_ages</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span>
+    <span class="p">)</span>
+
+    <span class="n">sum_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+    <span class="n">num_distance</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+
+    <span class="n">current_points</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">pygplates</span><span class="o">.</span><span class="n">PointOnSphere</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">lat</span><span class="p">),</span> <span class="nb">float</span><span class="p">(</span><span class="n">lon</span><span class="p">))</span>
+        <span class="k">for</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">point_lons</span><span class="p">,</span> <span class="n">point_lats</span><span class="p">)</span>
+    <span class="p">]</span>
+    <span class="n">current_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">flat_indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+
+    <span class="n">time_index</span> <span class="o">=</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">age_grid_time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
+    <span class="k">while</span> <span class="n">current_points</span><span class="p">:</span>
+        <span class="n">time</span> <span class="o">=</span> <span class="n">time_index</span> <span class="o">*</span> <span class="n">time_increment</span>
+        <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">time</span> <span class="o">&gt;</span> <span class="n">max_reconstruction_time</span><span class="p">:</span>
+            <span class="k">break</span>
+
+        <span class="c1"># Built once per time step; used below for point-stepping, and (if routing around</span>
+        <span class="c1"># continents) to also resolve plate-boundary obstacles at this time.</span>
+        <span class="n">topological_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">TopologicalModel</span><span class="p">(</span>
+            <span class="n">topological_features</span><span class="p">,</span> <span class="n">rotation_model</span>
+        <span class="p">)</span>
+
+        <span class="c1"># Reconstruct the (non-topological) proximity features to the current time.</span>
+        <span class="n">reconstructed_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
+            <span class="n">proximity_features</span><span class="p">,</span> <span class="n">rotation_model</span><span class="p">,</span> <span class="n">reconstructed_feature_geometries</span><span class="p">,</span> <span class="n">time</span>
+        <span class="p">)</span>
+        <span class="n">proximity_geometries</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">reconstructed_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
+            <span class="k">for</span> <span class="n">reconstructed_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_feature_geometries</span>
+        <span class="p">]</span>
+
+        <span class="k">if</span> <span class="n">shortest_path_grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="c1"># Distance routed *around* continent obstacles, at this reconstruction time.</span>
+            <span class="n">obstacle_geometries</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="n">reconstructed_obstacle_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
+            <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
+                <span class="n">continent_obstacle_features</span><span class="p">,</span>
+                <span class="n">rotation_model</span><span class="p">,</span>
+                <span class="n">reconstructed_obstacle_feature_geometries</span><span class="p">,</span>
+                <span class="n">time</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">obstacle_geometries</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span>
+                <span class="n">reconstructed_obstacle_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
+                <span class="k">for</span> <span class="n">reconstructed_obstacle_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_obstacle_feature_geometries</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">:</span>
+                <span class="k">for</span> <span class="p">(</span>
+                    <span class="n">resolved_topological_section</span>
+                <span class="p">)</span> <span class="ow">in</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span>
+                    <span class="n">time</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">get_resolved_topological_sections</span><span class="p">():</span>
+                    <span class="k">if</span> <span class="p">(</span>
+                        <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
+                        <span class="ow">not</span> <span class="ow">in</span> <span class="n">plate_boundary_obstacle_feature_types</span>
+                    <span class="p">):</span>
+                        <span class="k">continue</span>
+                    <span class="k">for</span> <span class="p">(</span>
+                        <span class="n">shared_sub_segment</span>
+                    <span class="p">)</span> <span class="ow">in</span> <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">():</span>
+                        <span class="n">obstacle_geometries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                            <span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">()</span>
+                        <span class="p">)</span>
+
+            <span class="n">obstacle_grid</span> <span class="o">=</span> <span class="n">shortest_path_grid</span><span class="o">.</span><span class="n">create_obstacle_grid</span><span class="p">(</span><span class="n">obstacle_geometries</span><span class="p">)</span>
+            <span class="n">shortest_path_distance_grid</span> <span class="o">=</span> <span class="n">obstacle_grid</span><span class="o">.</span><span class="n">create_distance_grid</span><span class="p">(</span>
+                <span class="n">proximity_geometries</span><span class="p">,</span> <span class="n">distance_threshold_radians</span>
+            <span class="p">)</span>
+
+            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">current_points</span><span class="p">):</span>
+                <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">shortest_path_distance_grid</span><span class="o">.</span><span class="n">shortest_distance</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">distance_radians</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span>
+                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
+                <span class="n">sum_distance_km</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="p">(</span>
+                    <span class="n">distance_radians</span> <span class="o">*</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+                <span class="p">)</span>
+                <span class="n">num_distance</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="c1"># Distance (great circle) from each currently-active point to the nearest proximity</span>
+            <span class="c1"># geometry, at this reconstruction time.</span>
+            <span class="n">closest_geometries</span> <span class="o">=</span> <span class="n">find_closest_geometries_to_points</span><span class="p">(</span>
+                <span class="n">current_points</span><span class="p">,</span>
+                <span class="n">proximity_geometries</span><span class="p">,</span>
+                <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">distance_threshold_radians</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">closest_geometry</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">closest_geometries</span><span class="p">):</span>
+                <span class="n">distance_radians</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">closest_geometry</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">closest_geometry</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span>
+                <span class="p">)</span>
+                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
+                <span class="n">sum_distance_km</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="p">(</span>
+                    <span class="n">distance_radians</span> <span class="o">*</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+                <span class="p">)</span>
+                <span class="n">num_distance</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
+
+        <span class="c1"># Step the still-active points back one time increment (younger to older); drop any</span>
+        <span class="c1"># that the topological model deactivates, or that reach their formation time.</span>
+        <span class="n">reconstructed_time_span</span> <span class="o">=</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">reconstruct_geometry</span><span class="p">(</span>
+            <span class="n">current_points</span><span class="p">,</span>
+            <span class="n">initial_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
+            <span class="n">oldest_time</span><span class="o">=</span><span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span><span class="p">,</span>
+            <span class="n">youngest_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
+            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+            <span class="n">deactivate_points</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">reconstructed_points</span> <span class="o">=</span> <span class="n">reconstructed_time_span</span><span class="o">.</span><span class="n">get_geometry_points</span><span class="p">(</span>
+            <span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span><span class="p">,</span> <span class="n">return_inactive_points</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">)</span>
+
+        <span class="n">next_points</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">next_indices</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">if</span> <span class="n">reconstructed_points</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">reconstructed_points</span><span class="p">):</span>
+                <span class="k">if</span> <span class="n">point</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
+                <span class="k">if</span> <span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span> <span class="o">&gt;</span> <span class="n">formation_time</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]:</span>
+                    <span class="k">continue</span>
+                <span class="n">next_points</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
+                <span class="n">next_indices</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">flat_index</span><span class="p">)</span>
+
+        <span class="n">current_points</span> <span class="o">=</span> <span class="n">next_points</span>
+        <span class="n">current_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">next_indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+        <span class="n">time_index</span> <span class="o">+=</span> <span class="mi">1</span>
+
+    <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">errstate</span><span class="p">(</span><span class="n">invalid</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">):</span>
+        <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">num_distance</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">sum_distance_km</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">num_distance</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">mean_distance_km</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_proximity_features</span><span class="p">(</span><span class="n">proximity_features</span><span class="p">,</span> <span class="n">proximity_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Refuse proximity features that cannot give a meaningful distance to a margin.</span>
+
+<span class="sd">    Both cases here produce a complete, plausible-looking grid of wrong numbers rather than</span>
+<span class="sd">    an error: nothing to measure to puts every point at the maximum possible distance, and a</span>
+<span class="sd">    polygon measures to the wrong thing.</span>
+
+<span class="sd">    Passing whole continent-ocean boundary polygons here is the easy mistake to make, since</span>
+<span class="sd">    plate models ship them and they are named for the same thing. A polygon outline wraps</span>
+<span class="sd">    the *whole* continent, active margins included, so ocean points beside a subduction zone</span>
+<span class="sd">    come out close to a "margin" when the workflow means passive margins only. The result is</span>
+<span class="sd">    a plausible grid of wrong numbers, so it is refused rather than warned about.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">proximity_features</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"proximity_features is empty"</span>
+            <span class="o">+</span> <span class="p">(</span>
+                <span class="sa">f</span><span class="s2">" after filtering by proximity_feature_types </span><span class="si">{</span><span class="nb">list</span><span class="p">(</span><span class="n">proximity_feature_types</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+                <span class="k">if</span> <span class="n">proximity_feature_types</span>
+                <span class="k">else</span> <span class="s2">""</span>
+            <span class="p">)</span>
+            <span class="o">+</span> <span class="s2">": every point would be reported at the maximum possible distance (half the "</span>
+            <span class="s2">"Earth's circumference) rather than at a distance to anything."</span>
+        <span class="p">)</span>
+
+    <span class="k">for</span> <span class="n">feature</span> <span class="ow">in</span> <span class="n">proximity_features</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">geometry</span> <span class="ow">in</span> <span class="n">feature</span><span class="o">.</span><span class="n">get_all_geometries</span><span class="p">():</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">geometry</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">PolygonOnSphere</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="s2">"proximity_features contains a polygon "</span>
+                    <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="n">feature</span><span class="o">.</span><span class="n">get_name</span><span class="p">()</span><span class="w"> </span><span class="ow">or</span><span class="w"> </span><span class="n">feature</span><span class="o">.</span><span class="n">get_feature_id</span><span class="p">()</span><span class="o">.</span><span class="n">get_string</span><span class="p">()</span><span class="si">!r}</span><span class="s2">), "</span>
+                    <span class="s2">"but this expects passive-margin line segments. A continent-ocean "</span>
+                    <span class="s2">"boundary polygon outlines the whole continent, active margins "</span>
+                    <span class="s2">"included, so ocean points near a subduction zone would be reported "</span>
+                    <span class="s2">"as close to a passive margin. Use line geometries -- e.g. the output "</span>
+                    <span class="s2">"of gplately.generate_passive_margins()."</span>
+                <span class="p">)</span>
+
+
+<div class="viewcode-block" id="generate_distance_grids">
+<a class="viewcode-back" href="../../../generated/gplately.generate_distance_grids.html#gplately.generate_distance_grids">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate_distance_grids</span><span class="p">(</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="c1"># Everything after this point must be passed by name. These signatures are long, and</span>
+    <span class="c1"># several of their parameters are interchangeable by type but not by meaning -- passing</span>
+    <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
+    <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
+    <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+    <span class="n">time_increment</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">clamp_distance_km</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">proximity_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES</span><span class="p">,</span>
+    <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""For each ocean point in each age grid, compute its lifetime-mean distance (km) to the</span>
+<span class="sd">    nearest proximity feature (typically passive continental margins).</span>
+
+<span class="sd">    Each ocean point is reconstructed backward through time -- from the reconstruction time to</span>
+<span class="sd">    the moment its crust formed at a mid-ocean ridge (its age) -- and its distance to the</span>
+<span class="sd">    nearest (reconstructed) proximity feature is sampled at every ``time_increment``. The</span>
+<span class="sd">    returned/written grid is the mean of those samples.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    rotation_model : pygplates.RotationModel, or any argument accepted by its constructor</span>
+<span class="sd">        The rotation model.</span>
+<span class="sd">    proximity_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">        Non-topological features to measure distance to -- e.g. passive-margin</span>
+<span class="sd">        continent-ocean-boundary line segments, or the ``passive_margin_features`` from</span>
+<span class="sd">        :func:`gplately.generate_passive_margins`. Must be line (or point) geometries, and</span>
+<span class="sd">        not topological plate boundaries. Polygons are refused: a continent outline runs</span>
+<span class="sd">        along active margins as well as passive ones, so measuring to it gives plausible</span>
+<span class="sd">        numbers that mean the wrong thing.</span>
+<span class="sd">    topological_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">        The topological plate boundary / network features used to reconstruct ocean points</span>
+<span class="sd">        backward through time.</span>
+<span class="sd">    age_grid_filenames_and_times : sequence of (str, float)</span>
+<span class="sd">        ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of</span>
+<span class="sd">        the ocean crust at its reconstruction time; NaN (or masked) cells are treated as</span>
+<span class="sd">        non-ocean and excluded.</span>
+<span class="sd">    grid_spacing : float, default: 0.5</span>
+<span class="sd">        Spacing (degrees) of the point grid that distances are computed/output on.</span>
+<span class="sd">    time_increment : float, default: 1</span>
+<span class="sd">        Time increment (Myr) used both for stepping the backward reconstruction and for</span>
+<span class="sd">        sampling distance along each point's lifetime. This is independent of the spacing of</span>
+<span class="sd">        the times in `age_grid_filenames_and_times`: a coarser set of output times does not</span>
+<span class="sd">        mean coarser sampling. Every one of those times must however be a multiple of this</span>
+<span class="sd">        increment, because each age grid's walk starts at its own time snapped up onto the</span>
+<span class="sd">        shared grid of multiples -- a time that does not land on that grid would be</span>
+<span class="sd">        reconstructed from the wrong starting time. Must be positive.</span>
+<span class="sd">    max_reconstruction_time : float, optional</span>
+<span class="sd">        Do not reconstruct any point older than this (Ma). ``None`` means points are</span>
+<span class="sd">        reconstructed back to their formation age regardless of how old that is (limited only</span>
+<span class="sd">        by the temporal extent of `topological_features`).</span>
+<span class="sd">    anchor_plate_id : int, default: 0</span>
+<span class="sd">        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a</span>
+<span class="sd">        :class:`pygplates.RotationModel`).</span>
+<span class="sd">    clamp_distance_km : float, optional</span>
+<span class="sd">        If given, mean distances above this are clamped to it (the sediment-thickness</span>
+<span class="sd">        relationship in :func:`generate_sediment_thickness_grids` is only calibrated over a</span>
+<span class="sd">        finite distance range; see its docstring).</span>
+<span class="sd">    proximity_feature_types : sequence of str, optional</span>
+<span class="sd">        If given, restrict `proximity_features` to these qualified feature type names (e.g.</span>
+<span class="sd">        ``["gpml:PassiveContinentalBoundary"]``) before measuring distance.</span>
+<span class="sd">    distance_threshold_radians : float, optional</span>
+<span class="sd">        Stop looking for a proximity feature beyond this distance (radians). ``None`` (the</span>
+<span class="sd">        default) means no limit.</span>
+
+<span class="sd">        Note what this does *not* do: a point with no proximity feature within the threshold</span>
+<span class="sd">        is not dropped from its own lifetime mean. It is recorded at ``math.pi`` radians --</span>
+<span class="sd">        half the Earth's circumference, about 20,015 km -- and averaged in like any other</span>
+<span class="sd">        sample, so setting a threshold pulls the affected points' means towards that maximum</span>
+<span class="sd">        rather than leaving them out. The same substitution is made for a point that cannot</span>
+<span class="sd">        be reached at all when routing around continent obstacles, because the underlying</span>
+<span class="sd">        lookup reports both cases the same way. Whether that is the intended behaviour is</span>
+<span class="sd">        `gplately#465 &lt;https://github.com/GPlates/gplately/issues/465&gt;`__; this docstring</span>
+<span class="sd">        describes what the code does today.</span>
+<span class="sd">    continent_obstacle_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional</span>
+<span class="sd">        If given, distances are routed *around* these (reconstructed) obstacle geometries</span>
+<span class="sd">        (typically continent/coastline polygons) instead of being a great-circle straight line</span>
+<span class="sd">        -- see :mod:`gplately.lib.shortest_path`. ``None`` (the default) uses plain great-circle</span>
+<span class="sd">        distance, which can be misleading where land lies between a point and the nearest</span>
+<span class="sd">        margin (e.g. across a narrow isthmus).</span>
+<span class="sd">    plate_boundary_obstacle_feature_types : sequence of pygplates.FeatureType, optional</span>
+<span class="sd">        Only used when `continent_obstacle_features` is given: resolved plate-boundary sections</span>
+<span class="sd">        of these feature types are *also* treated as obstacles at each time (default: mid-ocean</span>
+<span class="sd">        ridges and subduction zones, matching the original workflow). Pass an empty sequence to</span>
+<span class="sd">        only use `continent_obstacle_features`.</span>
+<span class="sd">    shortest_path_grid_subdivision_depth : int, default: 6</span>
+<span class="sd">        Only used when `continent_obstacle_features` is given: subdivision depth of the</span>
+<span class="sd">        :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is</span>
+<span class="sd">        ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).</span>
+<span class="sd">        Higher values are more accurate but slower.</span>
+<span class="sd">    output_directory : str, optional</span>
+<span class="sd">        If given, write each time's grid to</span>
+<span class="sd">        ``&lt;output_directory&gt;/mean_distance_&lt;grid_spacing&gt;d_&lt;time&gt;.nc``.</span>
+<span class="sd">    decimal_places_in_time : int, optional</span>
+<span class="sd">        Decimal places of the reconstruction time in the output filenames. Defaults to 1,</span>
+<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
+<span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
+<span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
+<span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
+<span class="sd">        ``output_file_decimal_places_in_time``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Maps reconstruction time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude</span>
+<span class="sd">        coordinate arrays and a 2-D ``(lat, lon)`` array of lifetime-mean distance in</span>
+<span class="sd">        kilometres (NaN where the age grid has no data). An age grid with no input points</span>
+<span class="sd">        inside it at all is warned about and skipped, so it has no entry here and no output</span>
+<span class="sd">        file -- callers should not assume every time in `age_grid_filenames_and_times` is</span>
+<span class="sd">        present.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If `time_increment` is not positive, if some time in `age_grid_filenames_and_times`</span>
+<span class="sd">        is not a multiple of it, if two of those times would be written to the same file, or</span>
+<span class="sd">        if `proximity_features` is empty or contains polygons.</span>
+<span class="sd">    """</span>
+    <span class="c1"># Everything cheap is validated up front, before a single file is opened or a single</span>
+    <span class="c1"># point reconstructed: these are the mistakes that would otherwise surface as a wrong</span>
+    <span class="c1"># number or a missing grid at the end of a long run.</span>
+    <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="n">age_grid_times</span> <span class="o">=</span> <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
+    <span class="n">check_time_increment_covers_times</span><span class="p">(</span><span class="n">age_grid_times</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
+    <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
+        <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
+            <span class="n">age_grid_times</span><span class="p">,</span>
+            <span class="n">decimal_places_in_time</span><span class="p">,</span>
+            <span class="s2">"mean_distance_</span><span class="si">{:.1f}</span><span class="s2">d_{{}}.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">),</span>
+        <span class="p">)</span>
+
+    <span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span> <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span>
+    <span class="p">)</span>
+
+    <span class="c1"># Checked before anything is reconstructed, but necessarily after the features are</span>
+    <span class="c1"># loaded, since it is their geometry type that matters.</span>
+    <span class="n">proximity_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
+        <span class="n">proximity_features</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">proximity_feature_types</span><span class="p">:</span>
+        <span class="n">feature_types</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">create_from_qualified_string</span><span class="p">(</span><span class="n">feature_type</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">feature_type</span> <span class="ow">in</span> <span class="n">proximity_feature_types</span>
+        <span class="p">]</span>
+        <span class="n">proximity_feature_list</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">feature</span>
+            <span class="k">for</span> <span class="n">feature</span> <span class="ow">in</span> <span class="n">proximity_feature_list</span>
+            <span class="k">if</span> <span class="n">feature</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span> <span class="ow">in</span> <span class="n">feature_types</span>
+        <span class="p">]</span>
+    <span class="n">_check_proximity_features</span><span class="p">(</span><span class="n">proximity_feature_list</span><span class="p">,</span> <span class="n">proximity_feature_types</span><span class="p">)</span>
+
+    <span class="n">topological_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
+        <span class="n">topological_features</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
+
+    <span class="n">shortest_path_grid</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">continent_obstacle_feature_list</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">continent_obstacle_features</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">shortest_path_grid</span> <span class="o">=</span> <span class="n">shortest_path</span><span class="o">.</span><span class="n">Grid</span><span class="p">(</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">)</span>
+        <span class="n">continent_obstacle_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
+            <span class="n">continent_obstacle_features</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
+        <span class="n">plate_boundary_obstacle_feature_types</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="p">(</span>
+                <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">create_from_qualified_string</span><span class="p">(</span><span class="n">feature_type</span><span class="p">)</span>
+                <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">feature_type</span><span class="p">,</span> <span class="nb">str</span><span class="p">)</span>
+                <span class="k">else</span> <span class="n">feature_type</span>
+            <span class="p">)</span>
+            <span class="k">for</span> <span class="n">feature_type</span> <span class="ow">in</span> <span class="p">(</span><span class="n">plate_boundary_obstacle_feature_types</span> <span class="ow">or</span> <span class="p">[])</span>
+        <span class="p">]</span>
+
+    <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
+    <span class="n">num_output_points</span> <span class="o">=</span> <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span>
+
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+            <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">)</span>
+        <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
+            <span class="n">lon_flat</span><span class="p">,</span>
+            <span class="n">lat_flat</span><span class="p">,</span>
+            <span class="n">age_grid</span><span class="p">,</span>
+            <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
+            <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep</span>
+            <span class="c1"># its sign, since that is how sample_grid() knows the row order of the grid.</span>
+            <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+        <span class="n">valid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ages</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">valid</span><span class="p">):</span>
+            <span class="c1"># No output for this age grid at all, rather than a grid of NaN: a file full of</span>
+            <span class="c1"># NaN is indistinguishable from a real result until something reads it.</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                <span class="s2">"Skipping </span><span class="si">%s</span><span class="s2">: all input points are outside the age grid"</span><span class="p">,</span>
+                <span class="n">age_grid_filename</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">continue</span>
+
+        <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
+            <span class="n">flat_indices</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">valid</span><span class="p">),</span>
+            <span class="n">point_lons</span><span class="o">=</span><span class="n">lon_flat</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
+            <span class="n">point_lats</span><span class="o">=</span><span class="n">lat_flat</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
+            <span class="n">point_ages</span><span class="o">=</span><span class="n">ages</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
+            <span class="n">age_grid_time</span><span class="o">=</span><span class="n">age_grid_time</span><span class="p">,</span>
+            <span class="n">num_output_points</span><span class="o">=</span><span class="n">num_output_points</span><span class="p">,</span>
+            <span class="n">rotation_model</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
+            <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_feature_list</span><span class="p">,</span>
+            <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_feature_list</span><span class="p">,</span>
+            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+            <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
+            <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">distance_threshold_radians</span><span class="p">,</span>
+            <span class="n">shortest_path_grid</span><span class="o">=</span><span class="n">shortest_path_grid</span><span class="p">,</span>
+            <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="n">continent_obstacle_feature_list</span><span class="p">,</span>
+            <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">clamp_distance_km</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                <span class="n">mean_distance_km</span> <span class="o">&gt;</span> <span class="n">clamp_distance_km</span><span class="p">,</span>
+                <span class="n">clamp_distance_km</span><span class="p">,</span>
+                <span class="n">mean_distance_km</span><span class="p">,</span>
+            <span class="p">)</span>
+
+        <span class="n">grid</span> <span class="o">=</span> <span class="n">mean_distance_km</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">lat_1d</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">lon_1d</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+        <span class="n">results</span><span class="p">[</span><span class="n">age_grid_time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+            <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                <span class="n">output_directory</span><span class="p">,</span>
+                <span class="n">distance_grid_filename</span><span class="p">(</span>
+                    <span class="n">grid_spacing</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+            <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">results</span></div>
+
+
+
+<div class="viewcode-block" id="generate_sediment_thickness_grids">
+<a class="viewcode-back" href="../../../generated/gplately.generate_sediment_thickness_grids.html#gplately.generate_sediment_thickness_grids">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate_sediment_thickness_grids</span><span class="p">(</span>
+    <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
+    <span class="n">distance_grids</span><span class="p">,</span>
+    <span class="c1"># Everything after this point must be passed by name. These signatures are long, and</span>
+    <span class="c1"># several of their parameters are interchangeable by type but not by meaning -- passing</span>
+    <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
+    <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="o">**</span><span class="n">sediment_thickness_kwargs</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Predict compacted sediment thickness by combining seafloor-age and distance-to-margin grids.</span>
+
+<span class="sd">    For each time, samples the age grid onto the distance grid's points and evaluates</span>
+<span class="sd">    :func:`gplately.dutkiewicz_2017_sediment_thickness`.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    age_grid_filenames_and_times : sequence of (str, float)</span>
+<span class="sd">        ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.</span>
+<span class="sd">    distance_grids : dict</span>
+<span class="sd">        The return value of :func:`generate_distance_grids`: maps time to a</span>
+<span class="sd">        ``(lon, lat, distance_km)`` tuple, on the grid that the output sediment-thickness grid</span>
+<span class="sd">        will also be on.</span>
+<span class="sd">    output_directory : str, optional</span>
+<span class="sd">        If given, write each time's grid to</span>
+<span class="sd">        ``&lt;output_directory&gt;/sediment_thickness_&lt;time&gt;Ma.nc``.</span>
+<span class="sd">    decimal_places_in_time : int, optional</span>
+<span class="sd">        Decimal places of the reconstruction time in the output filenames. Defaults to 0,</span>
+<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
+<span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
+<span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
+<span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
+<span class="sd">        ``output_file_decimal_places_in_time``.</span>
+<span class="sd">    **sediment_thickness_kwargs</span>
+<span class="sd">        Passed through to</span>
+<span class="sd">        :func:`gplately.dutkiewicz_2017_sediment_thickness` (e.g. to override</span>
+<span class="sd">        the default Dutkiewicz et al. 2017 constants).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Maps each time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude coordinate</span>
+<span class="sd">        arrays and a 2-D ``(lat, lon)`` array of predicted sediment thickness in metres.</span>
+<span class="sd">    """</span>
+    <span class="c1"># Materialised because the filename check below walks it before the main loop does.</span>
+    <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+
+    <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
+        <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">],</span>
+            <span class="n">decimal_places_in_time</span><span class="p">,</span>
+            <span class="s2">"sediment_thickness_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"No distance grid for time </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> (age grid </span><span class="si">{</span><span class="n">age_grid_filename</span><span class="si">!r}</span><span class="s2">); "</span>
+                <span class="s2">"either a different age_grid_filenames_and_times was passed to "</span>
+                <span class="s2">"generate_distance_grids, or it skipped this age grid because none of the "</span>
+                <span class="s2">"input points fell inside it (check the log for a warning)."</span>
+            <span class="p">)</span>
+        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
+
+        <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+            <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+        <span class="p">)</span>
+        <span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
+        <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
+            <span class="n">lon_2d</span><span class="p">,</span>
+            <span class="n">lat_2d</span><span class="p">,</span>
+            <span class="n">age_grid</span><span class="p">,</span>
+            <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
+            <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep</span>
+            <span class="c1"># its sign, since that is how sample_grid() knows the row order of the grid.</span>
+            <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="p">),</span>
+        <span class="p">)</span>
+
+        <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
+            <span class="n">ages</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="o">**</span><span class="n">sediment_thickness_kwargs</span>
+        <span class="p">)</span>
+        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+            <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                <span class="n">output_directory</span><span class="p">,</span>
+                <span class="s2">"sediment_thickness_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+                    <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+            <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">results</span></div>
+
+</pre></div>
+
+           </div>
+          </div>
+          <footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

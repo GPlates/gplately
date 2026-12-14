@@ -56,6 +56,10 @@
 <li class="toctree-l2"><a class="reference internal" href="#filter">filter</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#reset-feature-type-rft">reset-feature-type (rft)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#agegrid-ag">agegrid (ag)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#paleobathymetry-pb">paleobathymetry (pb)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#generate-distance-grids-gdg">generate-distance-grids (gdg)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#generate-sediment-grids-gsg">generate-sediment-grids (gsg)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#generate-passive-margins-gpm">generate-passive-margins (gpm)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#fix-crossovers-fc">fix-crossovers (fc)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#remove-rotations-rr">remove-rotations (rr)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#cleanup-topologies-ct">cleanup-topologies (ct)</a></li>
@@ -122,19 +126,23 @@
 <li><p><a class="reference internal" href="#filter" id="id3">filter</a></p></li>
 <li><p><a class="reference internal" href="#reset-feature-type-rft" id="id4">reset-feature-type (rft)</a></p></li>
 <li><p><a class="reference internal" href="#agegrid-ag" id="id5">agegrid (ag)</a></p></li>
-<li><p><a class="reference internal" href="#fix-crossovers-fc" id="id6">fix-crossovers (fc)</a></p></li>
-<li><p><a class="reference internal" href="#remove-rotations-rr" id="id7">remove-rotations (rr)</a></p></li>
-<li><p><a class="reference internal" href="#cleanup-topologies-ct" id="id8">cleanup-topologies (ct)</a></p></li>
-<li><p><a class="reference internal" href="#convert-xy-to-gplates-cxg" id="id9">convert-xy-to-gplates (cxg)</a></p></li>
-<li><p><a class="reference internal" href="#diagnose-rotations-dr" id="id10">diagnose-rotations (dr)</a></p></li>
-<li><p><a class="reference internal" href="#resolve-topologies-rt" id="id11">resolve-topologies (rt)</a></p></li>
-<li><p><a class="reference internal" href="#rotation-tools-rots" id="id12">rotation-tools (rots)</a></p></li>
-<li><p><a class="reference internal" href="#separate-ridge-transform-segments-srts" id="id13">separate-ridge-transform-segments (srts)</a></p></li>
-<li><p><a class="reference internal" href="#subduction-convergence-sc" id="id14">subduction-convergence (sc)</a></p></li>
-<li><p><a class="reference internal" href="#ridge-spreading-rate-rsr" id="id15">ridge-spreading-rate (rsr)</a></p></li>
-<li><p><a class="reference internal" href="#gpmdb" id="id16">gpmdb</a></p></li>
-<li><p><a class="reference internal" href="#rotate-grid-rtg" id="id17">rotate-grid (rtg)</a></p></li>
-<li><p><a class="reference internal" href="#get-cli-config-example-gcce" id="id18">get-cli-config-example (gcce)</a></p></li>
+<li><p><a class="reference internal" href="#paleobathymetry-pb" id="id6">paleobathymetry (pb)</a></p></li>
+<li><p><a class="reference internal" href="#generate-distance-grids-gdg" id="id7">generate-distance-grids (gdg)</a></p></li>
+<li><p><a class="reference internal" href="#generate-sediment-grids-gsg" id="id8">generate-sediment-grids (gsg)</a></p></li>
+<li><p><a class="reference internal" href="#generate-passive-margins-gpm" id="id9">generate-passive-margins (gpm)</a></p></li>
+<li><p><a class="reference internal" href="#fix-crossovers-fc" id="id10">fix-crossovers (fc)</a></p></li>
+<li><p><a class="reference internal" href="#remove-rotations-rr" id="id11">remove-rotations (rr)</a></p></li>
+<li><p><a class="reference internal" href="#cleanup-topologies-ct" id="id12">cleanup-topologies (ct)</a></p></li>
+<li><p><a class="reference internal" href="#convert-xy-to-gplates-cxg" id="id13">convert-xy-to-gplates (cxg)</a></p></li>
+<li><p><a class="reference internal" href="#diagnose-rotations-dr" id="id14">diagnose-rotations (dr)</a></p></li>
+<li><p><a class="reference internal" href="#resolve-topologies-rt" id="id15">resolve-topologies (rt)</a></p></li>
+<li><p><a class="reference internal" href="#rotation-tools-rots" id="id16">rotation-tools (rots)</a></p></li>
+<li><p><a class="reference internal" href="#separate-ridge-transform-segments-srts" id="id17">separate-ridge-transform-segments (srts)</a></p></li>
+<li><p><a class="reference internal" href="#subduction-convergence-sc" id="id18">subduction-convergence (sc)</a></p></li>
+<li><p><a class="reference internal" href="#ridge-spreading-rate-rsr" id="id19">ridge-spreading-rate (rsr)</a></p></li>
+<li><p><a class="reference internal" href="#gpmdb" id="id20">gpmdb</a></p></li>
+<li><p><a class="reference internal" href="#rotate-grid-rtg" id="id21">rotate-grid (rtg)</a></p></li>
+<li><p><a class="reference internal" href="#get-cli-config-example-gcce" id="id22">get-cli-config-example (gcce)</a></p></li>
 </ul>
 </nav>
 <section id="list">
@@ -250,8 +258,75 @@ create a TOML file (e.g. <code class="docutils literal notranslate"><span class=
 And you can also run <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">get-cli-config-example</span></code> to get an example configuration file.</p>
 </div>
 </section>
+<section id="paleobathymetry-pb">
+<h2><a class="toc-backref" href="#id6" role="doc-backlink">paleobathymetry (pb)</a><a class="headerlink" href="#paleobathymetry-pb" title="Link to this heading"></a></h2>
+<p>Run the <em>simple_paleobathymetry</em> workflow end to end: seafloor age → basement depth (Step 1),
+distance to the nearest passive continental margin (Step 2), predicted sediment thickness (Step 3),
+and isostatically-compensated paleobathymetry (Step 4). Optionally also merges in pyBacktrack’s
+present-day paleobathymetry (Step 5) to cover submerged continental crust and crust that has since
+subducted.</p>
+<p>👉 generate paleobathymetry grids from 10 Ma to 0 Ma for the <cite>muller2025</cite> reconstruction model</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
+</pre></div>
+</div>
+<p>Distances route around continents by default, as in the original workflow, taking the
+continent geometries from the plate model’s Coastlines layer (or from
+<code class="docutils literal notranslate"><span class="pre">--continent-obstacles</span></code>). Pass <code class="docutils literal notranslate"><span class="pre">--no-route-around-continents</span></code> for straight-line
+great-circle distances, which are much faster but are not what the workflow computes.</p>
+<p>👉 straight-line distances, and merge in pyBacktrack’s present-day paleobathymetry</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents<span class="w"> </span>--pybacktrack
+</pre></div>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The Plate Model Manager does not deliver passive-margin continent-ocean-boundary (COB) line
+segments for most models, so <code class="docutils literal notranslate"><span class="pre">--proximity-features</span></code> is usually required (unless you generate
+dynamically-contoured passive margins with <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-passive-margins</span></code> and pass those
+instead).</p>
+</div>
+<div class="admonition seealso">
+<p class="admonition-title">See also</p>
+<p><code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-distance-grids</span></code> / <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-sediment-grids</span></code> run Steps 2 and 3
+individually; <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-passive-margins</span></code> can generate a dynamically-contoured
+proximity target instead of a static COB file.</p>
+</div>
+</section>
+<section id="generate-distance-grids-gdg">
+<h2><a class="toc-backref" href="#id7" role="doc-backlink">generate-distance-grids (gdg)</a><a class="headerlink" href="#generate-distance-grids-gdg" title="Link to this heading"></a></h2>
+<p>For each ocean point in a seafloor-age grid, reconstruct it backward through time and compute its
+lifetime-mean distance to the nearest passive continental margin (Step 2 of the paleobathymetry
+workflow, see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>).</p>
+<p>👉 generate distance-to-margin grids from 10 Ma to 0 Ma</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
+</pre></div>
+</div>
+<p>👉 straight-line distances instead of routing around continents (routing is the default)</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents
+</pre></div>
+</div>
+</section>
+<section id="generate-sediment-grids-gsg">
+<h2><a class="toc-backref" href="#id8" role="doc-backlink">generate-sediment-grids (gsg)</a><a class="headerlink" href="#generate-sediment-grids-gsg" title="Link to this heading"></a></h2>
+<p>Combine a seafloor-age grid with the distance-to-passive-margin grids from
+<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-distance-grids</span></code> into predicted compacted sediment-thickness grids
+(Dutkiewicz et al., 2017) (Step 3 of the paleobathymetry workflow).</p>
+<p>👉 predict sediment thickness from previously-generated distance grids</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gsg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--distance-grids-dir<span class="w"> </span>distances/
+</pre></div>
+</div>
+</section>
+<section id="generate-passive-margins-gpm">
+<h2><a class="toc-backref" href="#id9" role="doc-backlink">generate-passive-margins (gpm)</a><a class="headerlink" href="#generate-passive-margins-gpm" title="Link to this heading"></a></h2>
+<p>Dynamically contour continents through time and split each contour into passive-margin segments,
+as an alternative to a static continent-ocean-boundary (COB) line-segment file for
+<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-distance-grids</span></code>/<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>.</p>
+<p>👉 generate passive margins from 100 Ma to 0 Ma for the <cite>muller2025</cite> reconstruction model</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gpm<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">100</span>
+</pre></div>
+</div>
+</section>
 <section id="fix-crossovers-fc">
-<h2><a class="toc-backref" href="#id6" role="doc-backlink">fix-crossovers (fc)</a><a class="headerlink" href="#fix-crossovers-fc" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id10" role="doc-backlink">fix-crossovers (fc)</a><a class="headerlink" href="#fix-crossovers-fc" title="Link to this heading"></a></h2>
 <p>Fixes crossovers in rotation file(s). Also available as <code class="docutils literal notranslate"><span class="pre">fix_crossovers</span></code>.</p>
 <p>👉 fix crossovers in two rotation files with a threshold of 0.01 degrees and ignore plate IDs 201 and 701</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>fix-crossovers<span class="w"> </span>-d<span class="w"> </span>-c<span class="w"> </span><span class="m">0</span>.01<span class="w"> </span>-i<span class="w"> </span><span class="m">201</span><span class="w"> </span><span class="m">701</span><span class="w"> </span>--<span class="w"> </span>input_rotations1.rot<span class="w"> </span>input_rotations2.rot
@@ -259,7 +334,7 @@ And you can also run <code class="docutils literal notranslate"><span class="pre
 </div>
 </section>
 <section id="remove-rotations-rr">
-<h2><a class="toc-backref" href="#id7" role="doc-backlink">remove-rotations (rr)</a><a class="headerlink" href="#remove-rotations-rr" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id11" role="doc-backlink">remove-rotations (rr)</a><a class="headerlink" href="#remove-rotations-rr" title="Link to this heading"></a></h2>
 <p>Remove one or more plate IDs from a rotation model (consisting of one or more rotation files).
 Also available as <code class="docutils literal notranslate"><span class="pre">remove_rotations</span></code>.</p>
 <p>👉 remove plate IDs 70, 4, 3 and 1 from a rotation file</p>
@@ -268,7 +343,7 @@ Also available as <code class="docutils literal notranslate"><span class="pre">r
 </div>
 </section>
 <section id="cleanup-topologies-ct">
-<h2><a class="toc-backref" href="#id8" role="doc-backlink">cleanup-topologies (ct)</a><a class="headerlink" href="#cleanup-topologies-ct" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id12" role="doc-backlink">cleanup-topologies (ct)</a><a class="headerlink" href="#cleanup-topologies-ct" title="Link to this heading"></a></h2>
 <p>Remove any regular features not referenced by topological features. Also available as
 <code class="docutils literal notranslate"><span class="pre">cleanup_topologies</span></code>.</p>
 <p>👉 remove all features which are not referenced by any topological feature from topologies.gpml</p>
@@ -277,7 +352,7 @@ Also available as <code class="docutils literal notranslate"><span class="pre">r
 </div>
 </section>
 <section id="convert-xy-to-gplates-cxg">
-<h2><a class="toc-backref" href="#id9" role="doc-backlink">convert-xy-to-gplates (cxg)</a><a class="headerlink" href="#convert-xy-to-gplates-cxg" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id13" role="doc-backlink">convert-xy-to-gplates (cxg)</a><a class="headerlink" href="#convert-xy-to-gplates-cxg" title="Link to this heading"></a></h2>
 <p>Converts geometry in one or more input ASCII files (such as ‘.xy’ files) to output files suitable
 for loading into GPlates. Also available as <code class="docutils literal notranslate"><span class="pre">convert_xy_to_gplates</span></code>.</p>
 <p>👉 convert two .xy files into a shapefile</p>
@@ -286,7 +361,7 @@ for loading into GPlates. Also available as <code class="docutils literal notran
 </div>
 </section>
 <section id="diagnose-rotations-dr">
-<h2><a class="toc-backref" href="#id10" role="doc-backlink">diagnose-rotations (dr)</a><a class="headerlink" href="#diagnose-rotations-dr" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id14" role="doc-backlink">diagnose-rotations (dr)</a><a class="headerlink" href="#diagnose-rotations-dr" title="Link to this heading"></a></h2>
 <p>Diagnose one or more rotation files to check for inconsistencies. Also available as
 <code class="docutils literal notranslate"><span class="pre">diagnose_rotations</span></code>.</p>
 <p>👉 check two rotation files and print the diagnostic results on screen</p>
@@ -295,7 +370,7 @@ for loading into GPlates. Also available as <code class="docutils literal notran
 </div>
 </section>
 <section id="resolve-topologies-rt">
-<h2><a class="toc-backref" href="#id11" role="doc-backlink">resolve-topologies (rt)</a><a class="headerlink" href="#resolve-topologies-rt" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id15" role="doc-backlink">resolve-topologies (rt)</a><a class="headerlink" href="#resolve-topologies-rt" title="Link to this heading"></a></h2>
 <p>Resolve topological plate polygons (and deforming networks) and save (to separate files) the resolved topologies,
 and their boundary sections as subduction zones, mid-ocean ridges (ridge/transform) and others (not subduction zones or mid-ocean ridges).
 Also available as <code class="docutils literal notranslate"><span class="pre">resolve_topologies</span></code>.</p>
@@ -311,7 +386,7 @@ Also available as <code class="docutils literal notranslate"><span class="pre">r
 (see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">list</span></code>), downloading it if needed (to <code class="docutils literal notranslate"><span class="pre">--model-repo</span> <span class="pre">DIR</span></code>, which defaults to <code class="docutils literal notranslate"><span class="pre">plate-model-repo</span></code>).</p>
 </section>
 <section id="rotation-tools-rots">
-<h2><a class="toc-backref" href="#id12" role="doc-backlink">rotation-tools (rots)</a><a class="headerlink" href="#rotation-tools-rots" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id16" role="doc-backlink">rotation-tools (rots)</a><a class="headerlink" href="#rotation-tools-rots" title="Link to this heading"></a></h2>
 <p>Calculate stage rotations between consecutive finite rotations in plate pairs. Also available as
 <code class="docutils literal notranslate"><span class="pre">rotation_tools</span></code>.</p>
 <p>👉 calculate stage rotations for moving plate 701 relative to the fixed plate 0</p>
@@ -320,7 +395,7 @@ Also available as <code class="docutils literal notranslate"><span class="pre">r
 </div>
 </section>
 <section id="separate-ridge-transform-segments-srts">
-<h2><a class="toc-backref" href="#id13" role="doc-backlink">separate-ridge-transform-segments (srts)</a><a class="headerlink" href="#separate-ridge-transform-segments-srts" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id17" role="doc-backlink">separate-ridge-transform-segments (srts)</a><a class="headerlink" href="#separate-ridge-transform-segments-srts" title="Link to this heading"></a></h2>
 <p>Split the geometries of isochrons and mid-ocean ridges into ridge and transform segments.
 Also available as <code class="docutils literal notranslate"><span class="pre">separate_ridge_transform_segments</span></code>.</p>
 <p>👉 pick out the ridge and transform features from the file spreading_features.gpml</p>
@@ -337,7 +412,7 @@ suit most cases (but not all cases).</p>
 </div>
 </section>
 <section id="subduction-convergence-sc">
-<h2><a class="toc-backref" href="#id14" role="doc-backlink">subduction-convergence (sc)</a><a class="headerlink" href="#subduction-convergence-sc" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id18" role="doc-backlink">subduction-convergence (sc)</a><a class="headerlink" href="#subduction-convergence-sc" title="Link to this heading"></a></h2>
 <p>Find the convergence rates along trenches (subduction zones) over time. Also available as
 <code class="docutils literal notranslate"><span class="pre">subduction_convergence</span></code>.</p>
 <p>By default this uses the same calculation as <a class="reference internal" href="generated/gplately.PlateReconstruction.html#gplately.PlateReconstruction.tessellate_subduction_zones" title="gplately.PlateReconstruction.tessellate_subduction_zones"><code class="xref py py-meth docutils literal notranslate"><span class="pre">gplately.PlateReconstruction.tessellate_subduction_zones()</span></code></a>.
@@ -362,7 +437,7 @@ Add <code class="docutils literal notranslate"><span class="pre">--use-ptt</span
 (see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">list</span></code>), downloading it if needed (to <code class="docutils literal notranslate"><span class="pre">--model-repo</span> <span class="pre">DIR</span></code>, which defaults to <code class="docutils literal notranslate"><span class="pre">plate-model-repo</span></code>).</p>
 </section>
 <section id="ridge-spreading-rate-rsr">
-<h2><a class="toc-backref" href="#id15" role="doc-backlink">ridge-spreading-rate (rsr)</a><a class="headerlink" href="#ridge-spreading-rate-rsr" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id19" role="doc-backlink">ridge-spreading-rate (rsr)</a><a class="headerlink" href="#ridge-spreading-rate-rsr" title="Link to this heading"></a></h2>
 <p>Find the spreading rates along mid-ocean ridges over time.</p>
 <p>By default this uses the same calculation as <a class="reference internal" href="generated/gplately.PlateReconstruction.html#gplately.PlateReconstruction.tessellate_mid_ocean_ridges" title="gplately.PlateReconstruction.tessellate_mid_ocean_ridges"><code class="xref py py-meth docutils literal notranslate"><span class="pre">gplately.PlateReconstruction.tessellate_mid_ocean_ridges()</span></code></a>.
 Add <code class="docutils literal notranslate"><span class="pre">--use-ptt</span></code> to use the older PlateTectonicTools calculation instead.</p>
@@ -386,7 +461,7 @@ Add <code class="docutils literal notranslate"><span class="pre">--use-ptt</span
 (see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">list</span></code>), downloading it if needed (to <code class="docutils literal notranslate"><span class="pre">--model-repo</span> <span class="pre">DIR</span></code>, which defaults to <code class="docutils literal notranslate"><span class="pre">plate-model-repo</span></code>).</p>
 </section>
 <section id="gpmdb">
-<h2><a class="toc-backref" href="#id16" role="doc-backlink">gpmdb</a><a class="headerlink" href="#gpmdb" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id20" role="doc-backlink">gpmdb</a><a class="headerlink" href="#gpmdb" title="Link to this heading"></a></h2>
 <p>Retrieve the paleomagnetic data from the <a class="reference external" href="http://www.gpmdb.net">GPMDB website</a>, create GPlates-compatible VGP features and save them in a .gpmlz file.</p>
 <p>👉 download the paleomagnetic data and generate GPlates-compatible VGP features using the <cite>zahirovic2022</cite> reconstruction model</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gpmdb<span class="w"> </span>-m<span class="w"> </span>zahirovic2022<span class="w"> </span>-o<span class="w"> </span>vgp.gpmlz
@@ -394,7 +469,7 @@ Add <code class="docutils literal notranslate"><span class="pre">--use-ptt</span
 </div>
 </section>
 <section id="rotate-grid-rtg">
-<h2><a class="toc-backref" href="#id17" role="doc-backlink">rotate-grid (rtg)</a><a class="headerlink" href="#rotate-grid-rtg" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id21" role="doc-backlink">rotate-grid (rtg)</a><a class="headerlink" href="#rotate-grid-rtg" title="Link to this heading"></a></h2>
 <p>Rotate a grid (or all grids in a folder) between plate-model reference frames. Also available as
 <code class="docutils literal notranslate"><span class="pre">rotate_grid</span></code>.
 The source and target rotation models can each be a named plate model or local rotation files (the two options are mutually exclusive).
@@ -413,7 +488,7 @@ If the reconstruction time is not given explicitly, it is deduced from the filen
 </div>
 </section>
 <section id="get-cli-config-example-gcce">
-<h2><a class="toc-backref" href="#id18" role="doc-backlink">get-cli-config-example (gcce)</a><a class="headerlink" href="#get-cli-config-example-gcce" title="Link to this heading"></a></h2>
+<h2><a class="toc-backref" href="#id22" role="doc-backlink">get-cli-config-example (gcce)</a><a class="headerlink" href="#get-cli-config-example-gcce" title="Link to this heading"></a></h2>
 <p>Print an example CLI configuration in TOML format to stdout (for use with –config); also
 available as <code class="docutils literal notranslate"><span class="pre">get_cli_config_example</span></code>. Redirect it to save, e.g.</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>get-cli-config-example<span class="w"> </span>&gt;<span class="w"> </span>my-gplately-cli-config.toml

@@ -1,0 +1,273 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.simple_paleobathymetry &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../_static/favicon.ico"/>
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="gplately.age_to_basement_depth" href="gplately.age_to_basement_depth.html" />
+    <link rel="prev" title="Functions" href="../functions.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
+<li class="toctree-l1 current"><a class="reference internal" href="../functions.html">Functions</a><ul class="current">
+<li class="toctree-l2 current"><a class="reference internal" href="../functions.html#paleobathymetry">Paleobathymetry</a><ul class="current">
+<li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.simple_paleobathymetry</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.simple_paleobathymetry"><code class="docutils literal notranslate"><span class="pre">simple_paleobathymetry()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_sediment_thickness_grids.html">gplately.generate_sediment_thickness_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html">gplately.dutkiewicz_2017_sediment_thickness</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#reconstruction">Reconstruction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#resolve-topologies">Resolve Topologies</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#colour-maps">Colour Maps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#miscellaneous">Miscellaneous</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../secondaries.html">Other Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../functions.html">Functions</a></li>
+      <li class="breadcrumb-item active">gplately.simple_paleobathymetry</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/generated/gplately.simple_paleobathymetry.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="gplately-simple-paleobathymetry">
+<h1>gplately.simple_paleobathymetry<a class="headerlink" href="#gplately-simple-paleobathymetry" title="Link to this heading"></a></h1>
+<dl class="py function">
+<dt class="sig sig-object py" id="gplately.simple_paleobathymetry">
+<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">simple_paleobathymetry</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">rotation_model</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">proximity_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">topological_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">age_grid_filenames_and_times</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">age_depth_model</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'gdh1'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">grid_spacing</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.5</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">time_increment</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_reconstruction_time</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">anchor_plate_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">clamp_distance_km</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3000.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">richards_table_filename</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">output_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sediment_thickness_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_obstacle_features</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">plate_boundary_obstacle_feature_types</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shortest_path_grid_subdivision_depth</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">6</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pybacktrack</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">static_polygon_filename</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">present_day_age_grid_filename</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">pybacktrack_kwargs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">decimal_places_in_time</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/grids/paleobathymetry.html#simple_paleobathymetry"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.simple_paleobathymetry" title="Link to this definition"></a></dt>
+<dd><p>Run the full <em>simple_paleobathymetry</em> workflow (Steps 1-4, optionally 5) end to end.</p>
+<p>For each given time: Step 2 reconstructs ocean points backward through time to compute
+their lifetime-mean distance to the nearest passive continental margin
+(<a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>); Step 3 predicts sediment
+thickness from that distance and seafloor age
+(<a class="reference internal" href="gplately.generate_sediment_thickness_grids.html#gplately.generate_sediment_thickness_grids" title="gplately.generate_sediment_thickness_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_sediment_thickness_grids()</span></code></a>, which calls
+<a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">dutkiewicz_2017_sediment_thickness()</span></code></a>); Step 1 converts seafloor age to basement depth
+(<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a>); and Step 4 combines them into paleobathymetry
+(<a class="reference internal" href="gplately.paleobathymetry.html#gplately.paleobathymetry" title="gplately.paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">paleobathymetry()</span></code></a>). If <cite>pybacktrack</cite> is true, Step 5 additionally merges in
+pyBacktrack’s present-day paleobathymetry (see
+<code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.grids.pybacktrack_paleobathymetry.merge_pybacktrack_paleobathymetry()</span></code>) to
+also cover submerged continental crust and crust that has since subducted.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>rotation_model</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>proximity_features</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>topological_features</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>age_grid_filenames_and_times</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>grid_spacing</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>time_increment</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>max_reconstruction_time</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>anchor_plate_id</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>clamp_distance_km</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
+docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
+segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why).</p></li>
+<li><p><strong>age_depth_model</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>default: &quot;gdh1&quot;</em>) – Passed to <a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a> as <cite>model</cite>.</p></li>
+<li><p><strong>richards_table_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – Passed to <a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a> (only used when <cite>age_depth_model</cite> is
+<code class="docutils literal notranslate"><span class="pre">&quot;rhcw18&quot;</span></code>). Forwarded to Step 5 as well, so both sides use the same table.</p></li>
+<li><p><strong>output_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, intermediate distance/sediment-thickness grids and the final paleobathymetry
+grids (<code class="docutils literal notranslate"><span class="pre">paleobathymetry_&lt;time&gt;Ma.nc</span></code>) are all written under this directory (in
+<code class="docutils literal notranslate"><span class="pre">Distances/</span></code>, <code class="docutils literal notranslate"><span class="pre">SedimentThickness/</span></code> and directly here, respectively). <strong>Required</strong>
+if <cite>pybacktrack</cite> is true, since Step 5 merges the Step 4 grids by reading them back off
+disk.</p></li>
+<li><p><strong>decimal_places_in_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>optional</em>) – Decimal places of the reconstruction time in the filenames this writes, and in the
+names Step 5 uses to find the Step 4 grids again. Defaults to 0 for the
+sediment-thickness and paleobathymetry grids and 1 for the intermediate distance
+grids, reproducing the filenames of the workflows each was ported from – an
+explicit value applies to all of them. Times that are not
+distinct at this resolution would overwrite each other, so a clash raises
+<cite>ValueError</cite> rather than silently discarding grids – raise this value when using a
+fractional time step. It is the same rule as pyBacktrack’s
+<code class="docutils literal notranslate"><span class="pre">output_file_decimal_places_in_time</span></code>.</p></li>
+<li><p><strong>sediment_thickness_kwargs</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>, </em><em>optional</em>) – Extra keyword arguments passed to <a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">dutkiewicz_2017_sediment_thickness()</span></code></a> (via
+<a class="reference internal" href="gplately.generate_sediment_thickness_grids.html#gplately.generate_sediment_thickness_grids" title="gplately.generate_sediment_thickness_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_sediment_thickness_grids()</span></code></a>), e.g. to
+override the default Dutkiewicz et al. (2017) constants.</p></li>
+<li><p><strong>continent_obstacle_features</strong> – <p>Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> (Step 2). If
+<cite>continent_obstacle_features</cite> is given, distances are routed <em>around</em> continents
+instead of taking a great-circle straight line – see that function’s docstring.</p>
+<p>Note the asymmetry with the command line: <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code> routes around
+continents by <em>default</em>, as the original workflow does, by sourcing the geometries
+from the plate model. This function takes features rather than a model, so it has no
+way to do that, and a straight line is all it can default to.</p>
+</p></li>
+<li><p><strong>plate_boundary_obstacle_feature_types</strong> – <p>Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> (Step 2). If
+<cite>continent_obstacle_features</cite> is given, distances are routed <em>around</em> continents
+instead of taking a great-circle straight line – see that function’s docstring.</p>
+<p>Note the asymmetry with the command line: <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code> routes around
+continents by <em>default</em>, as the original workflow does, by sourcing the geometries
+from the plate model. This function takes features rather than a model, so it has no
+way to do that, and a straight line is all it can default to.</p>
+</p></li>
+<li><p><strong>shortest_path_grid_subdivision_depth</strong> – <p>Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> (Step 2). If
+<cite>continent_obstacle_features</cite> is given, distances are routed <em>around</em> continents
+instead of taking a great-circle straight line – see that function’s docstring.</p>
+<p>Note the asymmetry with the command line: <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code> routes around
+continents by <em>default</em>, as the original workflow does, by sourcing the geometries
+from the plate model. This function takes features rather than a model, so it has no
+way to do that, and a straight line is all it can default to.</p>
+</p></li>
+<li><p><strong>pybacktrack</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em>, </em><em>default: False</em>) – <p>If true, additionally run Step 5 (requires the optional <cite>pybacktrack</cite> package, plus
+<cite>output_directory</cite>, <cite>static_polygon_filename</cite> and <cite>present_day_age_grid_filename</cite>).
+pyBacktrack generates its output at a single increment rather than at a list of
+times, so that increment is taken from the spacing of the times in
+<cite>age_grid_filenames_and_times</cite>, which must therefore be evenly spaced.</p>
+<p>pyBacktrack then regenerates those times from that increment, so they have to
+survive the round trip through <cite>decimal_places_in_time</cite>. They will unless the chosen
+precision falls exactly at the step’s own rounding boundary – times
+<code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">0.15,</span> <span class="pre">0.3,</span> <span class="pre">0.45]</span></code> at one decimal place, for instance, where Step 4 writes
+<code class="docutils literal notranslate"><span class="pre">_0.5Ma.nc</span></code> and pyBacktrack looks for <code class="docutils literal notranslate"><span class="pre">_0.4Ma.nc</span></code>. Give the times one more
+decimal place than the step needs and the question does not arise. The failure is
+loud, not silent: Step 5 stops on the missing file.</p>
+</p></li>
+<li><p><strong>static_polygon_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if
+<cite>pybacktrack</cite> is true.</p></li>
+<li><p><strong>present_day_age_grid_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – The seafloor-age grid at 0 Ma, for Step 5 (regardless of the times being computed –
+pyBacktrack backtracks from the present day); required if <cite>pybacktrack</cite> is true.</p></li>
+<li><p><strong>pybacktrack_kwargs</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>, </em><em>optional</em>) – Extra keyword arguments passed to
+<code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.grids.pybacktrack_paleobathymetry.merge_pybacktrack_paleobathymetry()</span></code>.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Maps each time (as given in <cite>age_grid_filenames_and_times</cite>) to a <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">grid)</span></code>
+tuple: 1-D longitude/latitude coordinate arrays and a 2-D <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code> array of
+paleobathymetry in metres, negative downwards. Reflects Step 4’s output even when
+<cite>pybacktrack</cite> is true (Step 5’s merged grids are written to
+<code class="docutils literal notranslate"><span class="pre">&lt;output_directory&gt;/PaleobathymetryPyBacktrack/</span></code> but not re-loaded into the returned
+dict, to avoid a second, potentially large, disk read).</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)">dict</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="../functions.html" class="btn btn-neutral float-left" title="Functions" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="gplately.age_to_basement_depth.html" class="btn btn-neutral float-right" title="gplately.age_to_basement_depth" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

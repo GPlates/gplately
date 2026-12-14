@@ -1,0 +1,502 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../../../">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.grids.continent_contouring &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../../../_static/favicon.ico"/>
+      <script src="../../../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../../../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../../../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../../../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Main Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../functions.html">Functions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../secondaries.html">Other Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../../../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../../index.html">Module code</a></li>
+      <li class="breadcrumb-item active">gplately.grids.continent_contouring</li>
+      <li class="wy-breadcrumbs-aside">
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <h1>Source code for gplately.grids.continent_contouring</h1><div class="highlight"><pre>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+
+<span class="sd">"""Dynamically-contoured passive margins through time.</span>
+
+<span class="sd">A port of `simple_paleobathymetry</span>
+<span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__'s</span>
+<span class="sd">``generate_continent_contours.py``, built entirely on gplately's own continent-contouring</span>
+<span class="sd">engine (:class:`gplately.ptt.continent_contours.ContinentContouring`). See `gplately#446</span>
+<span class="sd">&lt;https://github.com/GPlates/gplately/issues/446&gt;`__.</span>
+
+<span class="sd">The same use case exists in EarthByte's `continent-contouring</span>
+<span class="sd">&lt;https://github.com/EarthByte/continent-contouring&gt;`__ as ``create_passive_margins.py``, but</span>
+<span class="sd">this descends from the *simple_paleobathymetry* version rather than that one: it splits a</span>
+<span class="sd">contour by walking ``get_points()`` where ``create_passive_margins.py`` walks</span>
+<span class="sd">``get_segments()``, and it inherits bug fixes the other had not had applied. One behaviour</span>
+<span class="sd">*is* taken from ``create_passive_margins.py`` -- the valid-time epsilon below, which the</span>
+<span class="sd">ancestor lacks. The</span>
+<span class="sd">parameter defaults here likewise follow the `paleobathymetry-workflow</span>
+<span class="sd">&lt;https://github.com/EarthByte/paleobathymetry-workflow&gt;`__ set that</span>
+<span class="sd">*simple_paleobathymetry* adopted (0.25 degree spacing, no area threshold, an</span>
+<span class="sd">800,000 km2 exclusion threshold, no buffer, 500 km subduction distance) -- they are</span>
+<span class="sd">defensible against that set, and differ from ``create_passive_margins.py``'s.</span>
+
+<span class="sd">For each requested time, reconstructed continental polygons are contoured into continents</span>
+<span class="sd">(:class:`gplately.ptt.continent_contours.ContouredContinent` -- see that engine); each contour</span>
+<span class="sd">is then split into **passive margin** segments by removing the parts that lie close to a</span>
+<span class="sd">subduction zone (those are **active** margins). This is also what</span>
+<span class="sd">`simple_paleobathymetry &lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ uses as its</span>
+<span class="sd">optional dynamically-contoured alternative to a static continent-ocean-boundary (COB)</span>
+<span class="sd">line-segment file for :func:`gplately.generate_distance_grids`'s proximity target (see that</span>
+<span class="sd">function's docstring, and *simple_paleobathymetry*'s README, "Step 2") -- unlike a static COB</span>
+<span class="sd">file, contouring re-derives every paleo-margin at each time step, so it also captures passive</span>
+<span class="sd">margins that existed in the past but not at present day.</span>
+
+<span class="sd">* :func:`passive_margin_polylines` -- split one continent-contour polyline into its</span>
+<span class="sd">  passive-margin segments (the core "use case" logic).</span>
+<span class="sd">* :func:`generate_passive_margins` -- the full driver: contour continents through time and</span>
+<span class="sd">  split each contour, using :class:`gplately.ptt.continent_contours.ContinentContouring`.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_netcdf_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
+    <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">format_time_in_filename</span><span class="p">,</span>
+    <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.continent_contours</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContinentContouring</span>
+
+<span class="c1"># Subtracted from each feature's begin time so that a feature covering one time slice ends</span>
+<span class="c1"># just before the next slice's feature begins. Taken from continent-contouring's</span>
+<span class="c1"># create_passive_margins.py, which does this in three places; the ancestor this module</span>
+<span class="c1"># otherwise follows (simple_paleobathymetry's generate_continent_contours.py) has no</span>
+<span class="c1"># equivalent, so this is adopted from the sibling rather than restored from the ancestor. Without it the slices share their boundary</span>
+<span class="c1"># instant and every feature overlaps its neighbour there, which shows up in GPlates as two</span>
+<span class="c1"># sets of margins drawn on top of each other at every interval boundary.</span>
+<span class="n">_VALID_TIME_EPSILON</span> <span class="o">=</span> <span class="mf">1e-4</span>
+
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"passive_margin_polylines"</span><span class="p">,</span> <span class="s2">"generate_passive_margins"</span><span class="p">]</span>
+
+
+<div class="viewcode-block" id="passive_margin_polylines">
+<a class="viewcode-back" href="../../../generated/gplately.passive_margin_polylines.html#gplately.passive_margin_polylines">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">passive_margin_polylines</span><span class="p">(</span>
+    <span class="n">contour_polyline</span><span class="p">,</span> <span class="n">subduction_zone_lines</span><span class="p">,</span> <span class="n">max_distance_radians</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Split a continent-contour polyline into its passive-margin segments.</span>
+
+<span class="sd">    A great-circle-arc segment of the contour is an **active margin** if it lies within</span>
+<span class="sd">    `max_distance_radians` of any subduction-zone line; everything else is a **passive</span>
+<span class="sd">    margin**. Consecutive passive-margin arcs are joined into single polylines.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    contour_polyline : pygplates.PolylineOnSphere</span>
+<span class="sd">        One contour of a contoured continent (see</span>
+<span class="sd">        :meth:`gplately.ptt.continent_contours.ContouredContinent.get_contours`).</span>
+<span class="sd">    subduction_zone_lines : sequence of pygplates.GeometryOnSphere</span>
+<span class="sd">        Resolved subduction-zone geometries at the same reconstruction time.</span>
+<span class="sd">    max_distance_radians : float</span>
+<span class="sd">        A contour segment within this distance (radians) of a subduction zone is active;</span>
+<span class="sd">        everything else is passive.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    list of pygplates.PolylineOnSphere</span>
+<span class="sd">        The passive-margin segments of `contour_polyline` (possibly empty, if the whole</span>
+<span class="sd">        contour is an active margin).</span>
+<span class="sd">    """</span>
+    <span class="n">points</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">contour_polyline</span><span class="o">.</span><span class="n">get_points</span><span class="p">())</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">return</span> <span class="p">[]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_near_subduction</span><span class="p">(</span><span class="n">point0</span><span class="p">,</span> <span class="n">point1</span><span class="p">):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">subduction_zone_lines</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">False</span>
+        <span class="n">segment</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">PolylineOnSphere</span><span class="p">([</span><span class="n">point0</span><span class="p">,</span> <span class="n">point1</span><span class="p">])</span>
+        <span class="k">for</span> <span class="n">subduction_zone_line</span> <span class="ow">in</span> <span class="n">subduction_zone_lines</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">pygplates</span><span class="o">.</span><span class="n">GeometryOnSphere</span><span class="o">.</span><span class="n">distance</span><span class="p">(</span>
+                    <span class="n">segment</span><span class="p">,</span> <span class="n">subduction_zone_line</span><span class="p">,</span> <span class="n">max_distance_radians</span>
+                <span class="p">)</span>
+                <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="p">):</span>
+                <span class="k">return</span> <span class="kc">True</span>
+        <span class="k">return</span> <span class="kc">False</span>
+
+    <span class="c1"># Continent contours are closed rings (points[0] == points[-1]). If we split them</span>
+    <span class="c1"># starting from points[0] as-is, a passive-margin stretch that happens to straddle that</span>
+    <span class="c1"># arbitrary start/end point would be cut into two separate output polylines instead of</span>
+    <span class="c1"># one. Avoid this by rotating the ring to start right after an active edge (if any),</span>
+    <span class="c1"># so the array boundary never falls in the middle of a passive stretch.</span>
+    <span class="c1">#</span>
+    <span class="c1"># This is a deliberate deviation, not a port: no ancestor does it -- neither</span>
+    <span class="c1"># simple_paleobathymetry's generate_continent_contours.py nor continent-contouring's</span>
+    <span class="c1"># create_passive_margins.py rotates the ring. It is an improvement, in that where a</span>
+    <span class="c1"># passive stretch straddles the seam they emit two polylines for what is one margin,</span>
+    <span class="c1"># but it means feature counts and individual polyline lengths differ from those</span>
+    <span class="c1"># workflows' reference passive_margin_features.gpmlz. The union of arcs is unchanged,</span>
+    <span class="c1"># so any comparison against a reference should be made on that rather than on counts.</span>
+    <span class="k">if</span> <span class="n">points</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">points</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="n">unique_points</span> <span class="o">=</span> <span class="n">points</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+        <span class="n">n</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">unique_points</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">offset</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">n</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">_near_subduction</span><span class="p">(</span><span class="n">unique_points</span><span class="p">[</span><span class="n">offset</span> <span class="o">-</span> <span class="mi">1</span><span class="p">],</span> <span class="n">unique_points</span><span class="p">[</span><span class="n">offset</span><span class="p">]):</span>
+                <span class="n">rotated</span> <span class="o">=</span> <span class="n">unique_points</span><span class="p">[</span><span class="n">offset</span><span class="p">:]</span> <span class="o">+</span> <span class="n">unique_points</span><span class="p">[:</span><span class="n">offset</span><span class="p">]</span>
+                <span class="n">points</span> <span class="o">=</span> <span class="n">rotated</span> <span class="o">+</span> <span class="p">[</span><span class="n">rotated</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span>
+                <span class="k">break</span>
+        <span class="c1"># If no active edge was found, the whole ring is one passive margin; leave `points`</span>
+        <span class="c1"># as-is (the loop below will still return it as a single closed polyline).</span>
+
+    <span class="n">margins</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">run</span> <span class="o">=</span> <span class="p">[</span><span class="n">points</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">points</span><span class="p">)):</span>
+        <span class="k">if</span> <span class="n">_near_subduction</span><span class="p">(</span><span class="n">points</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="mi">1</span><span class="p">],</span> <span class="n">points</span><span class="p">[</span><span class="n">i</span><span class="p">]):</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">run</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
+                <span class="n">margins</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">pygplates</span><span class="o">.</span><span class="n">PolylineOnSphere</span><span class="p">(</span><span class="n">run</span><span class="p">))</span>
+            <span class="n">run</span> <span class="o">=</span> <span class="p">[</span><span class="n">points</span><span class="p">[</span><span class="n">i</span><span class="p">]]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">run</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">points</span><span class="p">[</span><span class="n">i</span><span class="p">])</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">run</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="n">margins</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">pygplates</span><span class="o">.</span><span class="n">PolylineOnSphere</span><span class="p">(</span><span class="n">run</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">margins</span></div>
+
+
+
+<div class="viewcode-block" id="generate_passive_margins">
+<a class="viewcode-back" href="../../../generated/gplately.generate_passive_margins.html#gplately.generate_passive_margins">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate_passive_margins</span><span class="p">(</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="c1"># Everything after this point must be passed by name. These signatures are long, and</span>
+    <span class="c1"># several of their parameters are interchangeable by type but not by meaning -- passing</span>
+    <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
+    <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">continent_features</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">times</span><span class="p">,</span>
+    <span class="n">point_spacing_degrees</span><span class="o">=</span><span class="mf">0.25</span><span class="p">,</span>
+    <span class="n">area_threshold_square_kms</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+    <span class="n">buffer_and_gap_distance_kms</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+    <span class="n">exclusion_area_threshold_square_kms</span><span class="o">=</span><span class="mf">800000.0</span><span class="p">,</span>
+    <span class="n">separation_distance_threshold_radians</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="o">=</span><span class="mf">500.0</span><span class="p">,</span>
+    <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">time_step</span><span class="o">=</span><span class="mf">1.0</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Dynamically contour continents through time and split each contour into passive margins.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    rotation_model : pygplates.RotationModel, or any argument accepted by its constructor</span>
+<span class="sd">        The rotation model.</span>
+<span class="sd">    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">        The continental polygons (or cratons) to contour -- *not* COB line segments or</span>
+<span class="sd">        boundaries; see :class:`gplately.ptt.continent_contours.ContinentContouring`.</span>
+<span class="sd">    topological_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">        The topological plate boundary / network features, used to resolve subduction zones</span>
+<span class="sd">        (which mark active margins) at each time.</span>
+<span class="sd">    times : sequence of float</span>
+<span class="sd">        Reconstruction times (Ma) to contour.</span>
+<span class="sd">    point_spacing_degrees : float, default: 0.25</span>
+<span class="sd">        Grid spacing (degrees) of the point grid used to contour/aggregate the continental</span>
+<span class="sd">        polygons into continents.</span>
+<span class="sd">    area_threshold_square_kms : float, default: 0.0</span>
+<span class="sd">        Contoured continents smaller than this are excluded.</span>
+<span class="sd">    buffer_and_gap_distance_kms : float, default: 0.0</span>
+<span class="sd">        Expand continents ocean-ward by this distance (also closes small gaps between nearby</span>
+<span class="sd">        continental polygons) before contouring.</span>
+<span class="sd">    exclusion_area_threshold_square_kms : float, default: 800000.0</span>
+<span class="sd">        Enclosed interior gaps (e.g. lakes) smaller than this are dropped (i.e. filled in as</span>
+<span class="sd">        continental crust) rather than left as holes in the contour.</span>
+<span class="sd">    separation_distance_threshold_radians : float, optional</span>
+<span class="sd">        Continental polygons closer than this are merged into the same continent. Defaults to</span>
+<span class="sd">        :data:`gplately.ptt.continent_contours.DEFAULT_CONTINENT_SEPARATION_DISTANCE_THRESHOLD_RADIANS`</span>
+<span class="sd">        (a small numerical-tolerance value) if not given.</span>
+<span class="sd">    max_distance_of_subduction_from_active_margin_kms : float, default: 500.0</span>
+<span class="sd">        A contour segment within this distance of a subduction zone is an active margin;</span>
+<span class="sd">        everything else is a passive margin (see :func:`passive_margin_polylines`).</span>
+<span class="sd">    anchor_plate_id : int, default: 0</span>
+<span class="sd">        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a</span>
+<span class="sd">        :class:`pygplates.RotationModel`).</span>
+<span class="sd">    time_step : float, default: 1.0</span>
+<span class="sd">        Used only to set each output feature's valid-time window (``time +/- 0.5 *</span>
+<span class="sd">        time_step``), so a feature is only "visible" at its own reconstruction time when</span>
+<span class="sd">        loaded back into GPlates. Should match the spacing of `times`, if they're evenly</span>
+<span class="sd">        spaced.</span>
+<span class="sd">    output_directory : str, optional</span>
+<span class="sd">        If given, writes ``continent_contour_features.gpmlz`` and</span>
+<span class="sd">        ``passive_margin_features.gpmlz`` (the aggregated feature collections, across all</span>
+<span class="sd">        `times`), plus one ``continent_mask_&lt;time&gt;.nc`` per time (a global grid, 1.0 where</span>
+<span class="sd">        continental crust, 0.0 elsewhere, at `point_spacing_degrees` resolution).</span>
+<span class="sd">    decimal_places_in_time : int, optional</span>
+<span class="sd">        Decimal places of the reconstruction time in the ``continent_mask_&lt;time&gt;.nc`` filenames. Defaults to 0,</span>
+<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
+<span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
+<span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
+<span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
+<span class="sd">        ``output_file_decimal_places_in_time``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        ``{"continent_contour_features": pygplates.FeatureCollection,</span>
+<span class="sd">        "passive_margin_features": pygplates.FeatureCollection,</span>
+<span class="sd">        "continent_masks": {time: numpy.ndarray}}`` -- the continent-ocean-boundary contours</span>
+<span class="sd">        (every contour around continental crust, both passive and active margins), the</span>
+<span class="sd">        passive-margin subset of those contours, and each time's continental-crust mask.</span>
+<span class="sd">    """</span>
+    <span class="n">earth_radius_km</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+
+    <span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span> <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span>
+    <span class="p">)</span>
+    <span class="n">continent_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
+        <span class="n">continent_features</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
+    <span class="n">topological_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
+        <span class="n">topological_features</span>
+    <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
+
+    <span class="c1"># Omitted rather than passed as None when unset, and it has to stay that way: the</span>
+    <span class="c1"># engine reads an explicit None as *zero* separation</span>
+    <span class="c1"># (gplately.ptt.continent_contours.ContinentContouring), which merges nothing and is a</span>
+    <span class="c1"># different result from its own default. "Simplifying" this into an unconditional</span>
+    <span class="c1"># keyword argument would change the output without changing anything visible here.</span>
+    <span class="n">contourer_kwargs</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">if</span> <span class="n">separation_distance_threshold_radians</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">contourer_kwargs</span><span class="p">[</span><span class="s2">"continent_separation_distance_threshold_radians"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">separation_distance_threshold_radians</span>
+        <span class="p">)</span>
+
+    <span class="n">contourer</span> <span class="o">=</span> <span class="n">ContinentContouring</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="n">continent_feature_list</span><span class="p">,</span>
+        <span class="n">continent_contouring_point_spacing_degrees</span><span class="o">=</span><span class="n">point_spacing_degrees</span><span class="p">,</span>
+        <span class="n">continent_contouring_area_threshold_steradians</span><span class="o">=</span><span class="p">(</span>
+            <span class="n">area_threshold_square_kms</span> <span class="o">/</span> <span class="p">(</span><span class="n">earth_radius_km</span> <span class="o">*</span> <span class="n">earth_radius_km</span><span class="p">)</span>
+        <span class="p">),</span>
+        <span class="n">continent_contouring_buffer_and_gap_distance_radians</span><span class="o">=</span><span class="p">(</span>
+            <span class="n">buffer_and_gap_distance_kms</span> <span class="o">/</span> <span class="n">earth_radius_km</span>
+        <span class="p">),</span>
+        <span class="n">continent_exclusion_area_threshold_steradians</span><span class="o">=</span><span class="p">(</span>
+            <span class="n">exclusion_area_threshold_square_kms</span> <span class="o">/</span> <span class="p">(</span><span class="n">earth_radius_km</span> <span class="o">*</span> <span class="n">earth_radius_km</span><span class="p">)</span>
+        <span class="p">),</span>
+        <span class="o">**</span><span class="n">contourer_kwargs</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">max_distance_radians</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">/</span> <span class="n">earth_radius_km</span>
+    <span class="p">)</span>
+
+    <span class="c1"># Materialised because the filename check below walks it before the main loop does.</span>
+    <span class="n">times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">times</span><span class="p">)</span>
+
+    <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
+        <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
+            <span class="n">times</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="s2">"continent_mask_</span><span class="si">{}</span><span class="s2">.nc"</span>
+        <span class="p">)</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="n">contour_features</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">passive_margin_features</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">continent_masks</span> <span class="o">=</span> <span class="p">{}</span>
+
+    <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">times</span><span class="p">:</span>
+        <span class="n">time</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
+
+        <span class="n">subduction_zone_lines</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">resolved_topologies</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">shared_boundary_sections</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="n">pygplates</span><span class="o">.</span><span class="n">resolve_topologies</span><span class="p">(</span>
+            <span class="n">topological_feature_list</span><span class="p">,</span>
+            <span class="n">rotation_model</span><span class="p">,</span>
+            <span class="n">resolved_topologies</span><span class="p">,</span>
+            <span class="n">time</span><span class="p">,</span>
+            <span class="n">shared_boundary_sections</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">for</span> <span class="n">shared_boundary_section</span> <span class="ow">in</span> <span class="n">shared_boundary_sections</span><span class="p">:</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
+                <span class="o">==</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_subduction_zone</span>
+            <span class="p">):</span>
+                <span class="k">for</span> <span class="p">(</span>
+                    <span class="n">shared_sub_segment</span>
+                <span class="p">)</span> <span class="ow">in</span> <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">():</span>
+                    <span class="n">subduction_zone_lines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                        <span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">()</span>
+                    <span class="p">)</span>
+
+        <span class="n">continent_mask</span><span class="p">,</span> <span class="n">contoured_continents</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">contourer</span><span class="o">.</span><span class="n">get_continent_mask_and_contoured_continents</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">continent_masks</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="n">continent_mask</span>
+
+        <span class="k">for</span> <span class="n">contoured_continent</span> <span class="ow">in</span> <span class="n">contoured_continents</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">contour</span> <span class="ow">in</span> <span class="n">contoured_continent</span><span class="o">.</span><span class="n">get_contours</span><span class="p">():</span>
+                <span class="n">contour_feature</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Feature</span><span class="p">()</span>
+                <span class="n">contour_feature</span><span class="o">.</span><span class="n">set_geometry</span><span class="p">(</span><span class="n">contour</span><span class="p">)</span>
+                <span class="n">contour_feature</span><span class="o">.</span><span class="n">set_valid_time</span><span class="p">(</span>
+                    <span class="n">time</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span> <span class="o">-</span> <span class="n">_VALID_TIME_EPSILON</span><span class="p">,</span>
+                    <span class="n">time</span> <span class="o">-</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="n">contour_features</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">contour_feature</span><span class="p">)</span>
+
+                <span class="k">for</span> <span class="n">margin</span> <span class="ow">in</span> <span class="n">passive_margin_polylines</span><span class="p">(</span>
+                    <span class="n">contour</span><span class="p">,</span> <span class="n">subduction_zone_lines</span><span class="p">,</span> <span class="n">max_distance_radians</span>
+                <span class="p">):</span>
+                    <span class="n">margin_feature</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Feature</span><span class="p">()</span>
+                    <span class="n">margin_feature</span><span class="o">.</span><span class="n">set_geometry</span><span class="p">(</span><span class="n">margin</span><span class="p">)</span>
+                    <span class="n">margin_feature</span><span class="o">.</span><span class="n">set_valid_time</span><span class="p">(</span>
+                        <span class="n">time</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span> <span class="o">-</span> <span class="n">_VALID_TIME_EPSILON</span><span class="p">,</span>
+                        <span class="n">time</span> <span class="o">-</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span><span class="p">,</span>
+                    <span class="p">)</span>
+                    <span class="n">passive_margin_features</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">margin_feature</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+            <span class="n">mask_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                <span class="n">output_directory</span><span class="p">,</span>
+                <span class="s2">"continent_mask_</span><span class="si">{}</span><span class="s2">.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+                    <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+                <span class="p">),</span>
+            <span class="p">)</span>
+            <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">mask_path</span><span class="p">,</span> <span class="n">continent_mask</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float64"</span><span class="p">))</span>
+
+    <span class="n">contour_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span><span class="n">contour_features</span><span class="p">)</span>
+    <span class="n">passive_margin_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span>
+        <span class="n">passive_margin_features</span>
+    <span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">contour_feature_collection</span><span class="o">.</span><span class="n">write</span><span class="p">(</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"continent_contour_features.gpmlz"</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">passive_margin_feature_collection</span><span class="o">.</span><span class="n">write</span><span class="p">(</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"passive_margin_features.gpmlz"</span><span class="p">)</span>
+        <span class="p">)</span>
+
+    <span class="k">return</span> <span class="p">{</span>
+        <span class="s2">"continent_contour_features"</span><span class="p">:</span> <span class="n">contour_feature_collection</span><span class="p">,</span>
+        <span class="s2">"passive_margin_features"</span><span class="p">:</span> <span class="n">passive_margin_feature_collection</span><span class="p">,</span>
+        <span class="s2">"continent_masks"</span><span class="p">:</span> <span class="n">continent_masks</span><span class="p">,</span>
+    <span class="p">}</span></div>
+
+</pre></div>
+
+           </div>
+          </div>
+          <footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

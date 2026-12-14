@@ -1,0 +1,370 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../../../">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.grids.pybacktrack_paleobathymetry &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../../../_static/favicon.ico"/>
+      <script src="../../../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../../../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../../../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../../../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../../../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../../../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../../../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">Main Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../functions.html">Functions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../secondaries.html">Other Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../../../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../../../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../../index.html">Module code</a></li>
+      <li class="breadcrumb-item active">gplately.grids.pybacktrack_paleobathymetry</li>
+      <li class="wy-breadcrumbs-aside">
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <h1>Source code for gplately.grids.pybacktrack_paleobathymetry</h1><div class="highlight"><pre>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+
+<span class="sd">"""Merge pyBacktrack's paleobathymetry with :mod:`gplately.grids.paleobathymetry`'s output.</span>
+
+<span class="sd">This is Step 5 of EarthByte's `simple_paleobathymetry</span>
+<span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ workflow (`gplately#447</span>
+<span class="sd">&lt;https://github.com/GPlates/gplately/issues/447&gt;`__). Steps 1-4</span>
+<span class="sd">(:func:`gplately.grids.paleobathymetry.simple_paleobathymetry`) only reconstruct **oceanic**</span>
+<span class="sd">crust that is defined in the seafloor-age grids; they leave submerged continental crust, and</span>
+<span class="sd">ocean crust that has since subducted (and so no longer appears in a present-day age grid), as</span>
+<span class="sd">NaN.</span>
+
+<span class="sd">`pyBacktrack &lt;https://github.com/EarthByte/pyBacktrack&gt;`__ (Muller, Cannon, Williams &amp;</span>
+<span class="sd">Dutkiewicz, 2018) fills that gap: it backtracks/backstrips a uniform grid of synthetic drill</span>
+<span class="sd">sites on *present-day* crust -- including submerged continental crust -- back through time. It</span>
+<span class="sd">cannot generate paleobathymetry for crust that no longer exists today (already subducted), so</span>
+<span class="sd">this module merges in the Steps 1-4 grids to fill those regions (pyBacktrack's own</span>
+<span class="sd">``merge_paleo_bathymetry_filename_format`` support: its reconstructed values take precedence on</span>
+<span class="sd">crust that still exists today, the merged-in grids fill in the rest).</span>
+
+<span class="sd">This module requires the optional `pybacktrack &lt;https://github.com/EarthByte/pyBacktrack&gt;`__</span>
+<span class="sd">package (not a gplately dependency -- ``pip install pybacktrack`` or</span>
+<span class="sd">``conda install -c conda-forge pybacktrack``), imported lazily inside</span>
+<span class="sd">:func:`merge_pybacktrack_paleobathymetry` so that importing gplately never requires it.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
+    <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
+
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"merge_pybacktrack_paleobathymetry"</span><span class="p">,</span> <span class="s2">"ocean_age_to_depth_function"</span><span class="p">]</span>
+
+
+<span class="nd">@functools</span><span class="o">.</span><span class="n">lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">16</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_ocean_age_to_depth</span><span class="p">(</span><span class="n">age</span><span class="p">,</span> <span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""pyBacktrack's ocean age -&gt; depth callback, backed by gplately's own conversion.</span>
+
+<span class="sd">    Module-level, and reached through a :func:`functools.partial`, so that it survives the</span>
+<span class="sd">    pickling pyBacktrack does when ``use_all_cpus`` is set -- a closure would not.</span>
+
+<span class="sd">    pyBacktrack measures depth positive-down; this module measures it negative-down.</span>
+
+<span class="sd">    Memoised on the exact age, with no rounding, so the values are identical either way.</span>
+<span class="sd">    pyBacktrack calls this once per ocean point per decompaction step, and age grids repeat</span>
+<span class="sd">    their values heavily, while each call otherwise goes through the array machinery of</span>
+<span class="sd">    :func:`gplately.age_to_basement_depth` for a single scalar.</span>
+<span class="sd">    """</span>
+    <span class="k">return</span> <span class="o">-</span><span class="nb">float</span><span class="p">(</span>
+        <span class="n">age_to_basement_depth</span><span class="p">(</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">age</span><span class="p">),</span>
+            <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
+            <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">ocean_age_to_depth_function</span><span class="p">(</span><span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The age -&gt; depth callable to hand pyBacktrack for `age_depth_model`.</span>
+
+<span class="sd">    pyBacktrack accepts either one of its own enumerated models or a function of age, so it</span>
+<span class="sd">    is given gplately's conversion rather than the nearest-looking built-in. Steps 1-4 and</span>
+<span class="sd">    Step 5 then use one implementation between them, and agree exactly instead of</span>
+<span class="sd">    approximately -- which matters because Step 5's output is merged into Steps 1-4's, and</span>
+<span class="sd">    any difference between the two shows up as a step change at the merge boundary.</span>
+
+<span class="sd">    Passing a built-in instead would be wrong in three ways. pyBacktrack's ``CROSBY_2007``</span>
+<span class="sd">    is not gplately's ``"crosby09"`` despite the name -- the plate-cooling model of Crosby's</span>
+<span class="sd">    2007 thesis, against the empirical piecewise fit of Crosby &amp; McKenzie (2009), differing</span>
+<span class="sd">    by up to 218 m over 0-200 Ma. ``"parsons_sclater"`` has no built-in at all. And a</span>
+<span class="sd">    substituted `richards_table_filename` cannot be handed to pyBacktrack in any form.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    age_depth_model : str</span>
+<span class="sd">        Any model name or alias :func:`gplately.age_to_basement_depth` accepts.</span>
+<span class="sd">    richards_table_filename : str, optional</span>
+<span class="sd">        The lookup table for ``"rhcw18"``, if not the one gplately ships.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    callable</span>
+<span class="sd">        Takes a single non-negative age (Ma) and returns depth in metres, positive-down.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If `age_depth_model` is not a model gplately knows.</span>
+<span class="sd">    """</span>
+    <span class="c1"># Validate now rather than on first call, which happens deep inside pyBacktrack.</span>
+    <span class="n">age_to_basement_depth</span><span class="p">(</span>
+        <span class="mf">0.0</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="n">functools</span><span class="o">.</span><span class="n">partial</span><span class="p">(</span>
+        <span class="n">_ocean_age_to_depth</span><span class="p">,</span>
+        <span class="n">age_depth_model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
+        <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<div class="viewcode-block" id="merge_pybacktrack_paleobathymetry">
+<a class="viewcode-back" href="../../../generated/gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">merge_pybacktrack_paleobathymetry</span><span class="p">(</span>
+    <span class="n">output_file_prefix</span><span class="p">,</span>
+    <span class="c1"># Everything after this point must be passed by name. These signatures are long, and</span>
+    <span class="c1"># several of their parameters are interchangeable by type but not by meaning -- passing</span>
+    <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
+    <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">merge_paleobathymetry_filename_format</span><span class="p">,</span>
+    <span class="n">rotation_filenames</span><span class="p">,</span>
+    <span class="n">static_polygon_filename</span><span class="p">,</span>
+    <span class="n">present_day_age_grid_filename</span><span class="p">,</span>
+    <span class="n">grid_spacing_degrees</span><span class="p">,</span>
+    <span class="n">oldest_time</span><span class="p">,</span>
+    <span class="n">youngest_time</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+    <span class="n">time_increment</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">age_depth_model</span><span class="o">=</span><span class="s2">"gdh1"</span><span class="p">,</span>
+    <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">use_all_cpus</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">richards_table_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="o">**</span><span class="n">pybacktrack_kwargs</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Compute pyBacktrack paleobathymetry and merge in ``gplately``'s Steps 1-4 grids.</span>
+
+<span class="sd">    A thin wrapper around ``pybacktrack.reconstruct_paleo_bathymetry_grids()``'s merge support,</span>
+<span class="sd">    using the same plate model / ocean age-depth model / grid settings as Steps 1-4 so the two</span>
+<span class="sd">    paleobathymetry sources stay aligned (see the *simple_paleobathymetry* README's Step 5).</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    output_file_prefix : str</span>
+<span class="sd">        Passed straight through to pyBacktrack: either a plain path prefix (output files are</span>
+<span class="sd">        named ``&lt;output_file_prefix&gt;_&lt;time&gt;.nc``), or a `Python Template string</span>
+<span class="sd">        &lt;https://docs.python.org/3/library/string.html#template-strings&gt;`__ containing</span>
+<span class="sd">        ``${time}`` (e.g. ``"output/paleobathymetry_${time}Ma.nc"``).</span>
+<span class="sd">    merge_paleobathymetry_filename_format : str</span>
+<span class="sd">        A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid</span>
+<span class="sd">        for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by</span>
+<span class="sd">        :func:`gplately.grids.paleobathymetry.simple_paleobathymetry` when given an</span>
+<span class="sd">        `output_directory`.</span>
+<span class="sd">    rotation_filenames : str or list of str</span>
+<span class="sd">        Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --</span>
+<span class="sd">        pyBacktrack builds its own rotation model internally and does not accept an already</span>
+<span class="sd">        constructed :class:`pygplates.RotationModel`.</span>
+<span class="sd">    static_polygon_filename : str</span>
+<span class="sd">        Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.</span>
+<span class="sd">    present_day_age_grid_filename : str</span>
+<span class="sd">        The seafloor-age grid at 0 Ma (regardless of the time range being computed -- pyBacktrack</span>
+<span class="sd">        backtracks from the present day).</span>
+<span class="sd">    grid_spacing_degrees : float</span>
+<span class="sd">        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up.</span>
+<span class="sd">    oldest_time, youngest_time : float</span>
+<span class="sd">        Time range (Ma) to compute, inclusive.</span>
+<span class="sd">    time_increment : float, default: 1</span>
+<span class="sd">        The increment (Myr) that pyBacktrack generates its output at, between `youngest_time`</span>
+<span class="sd">        and `oldest_time`. This is the *output* time step -- the spacing of the times Steps</span>
+<span class="sd">        1-4 produced grids for -- and not the increment Step 2 stepped its reconstruction by</span>
+<span class="sd">        (:func:`gplately.generate_distance_grids`'s `time_increment`), which is a different</span>
+<span class="sd">        quantity and is usually finer.</span>
+<span class="sd">    age_depth_model : str, default: "gdh1"</span>
+<span class="sd">        Any of :data:`gplately.grids.paleobathymetry.AGE_DEPTH_MODELS`, or an alias</span>
+<span class="sd">        :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`</span>
+<span class="sd">        used for Steps 1-4: pyBacktrack is given gplately's own conversion rather than one</span>
+<span class="sd">        of its built-in models (see :func:`ocean_age_to_depth_function`), so whichever is</span>
+<span class="sd">        chosen, both sides compute the same depths.</span>
+<span class="sd">    richards_table_filename : str, optional</span>
+<span class="sd">        The ``"rhcw18"`` lookup table, if not the one gplately ships. Should match the one</span>
+<span class="sd">        used for Steps 1-4, for the same reason.</span>
+<span class="sd">    anchor_plate_id : int, default: 0</span>
+<span class="sd">        Should match the `anchor_plate_id` used for Steps 1-4.</span>
+<span class="sd">    use_all_cpus : bool or int, default: False</span>
+<span class="sd">        Passed to pyBacktrack: ``True`` to use all CPUs, or a specific number of CPUs to use.</span>
+<span class="sd">    decimal_places_in_time : int, optional</span>
+<span class="sd">        Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,</span>
+<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
+<span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
+<span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
+<span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
+<span class="sd">        ``output_file_decimal_places_in_time``.</span>
+<span class="sd">    **pybacktrack_kwargs</span>
+<span class="sd">        Extra keyword arguments passed to ``pybacktrack.reconstruct_paleo_bathymetry_grids()``</span>
+<span class="sd">        (e.g. to override its bundled lithology/topography/sediment-thickness/crustal-thickness</span>
+<span class="sd">        data -- see its docstring). By default pyBacktrack's own bundled global data is used, as</span>
+<span class="sd">        recommended by pyBacktrack's documentation when swapping in a different plate model.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ImportError</span>
+<span class="sd">        If the optional `pybacktrack` package is not installed.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If `age_depth_model` is not a model gplately knows.</span>
+
+<span class="sd">    References</span>
+<span class="sd">    ----------</span>
+<span class="sd">    Muller, R.D., Cannon, J., Williams, S. &amp; Dutkiewicz, A. (2018). PyBacktrack 1.0: A tool for</span>
+<span class="sd">    reconstructing paleobathymetry on oceanic and continental crust. *Geochemistry, Geophysics,</span>
+<span class="sd">    Geosystems*, 19, 1898-1909, doi: 10.1029/2017GC007313.</span>
+<span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="kn">import</span><span class="w"> </span><span class="nn">pybacktrack</span>
+    <span class="k">except</span> <span class="ne">ImportError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ImportError</span><span class="p">(</span>
+            <span class="s2">"merge_pybacktrack_paleobathymetry() requires the optional 'pybacktrack' package "</span>
+            <span class="s2">"(`pip install pybacktrack` or `conda install -c conda-forge pybacktrack`); "</span>
+            <span class="s2">"see https://github.com/EarthByte/pyBacktrack."</span>
+        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">exc</span>
+
+    <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
+        <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
+    <span class="p">)</span>
+
+    <span class="n">ocean_age_to_depth_model</span> <span class="o">=</span> <span class="n">ocean_age_to_depth_function</span><span class="p">(</span>
+        <span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span>
+    <span class="p">)</span>
+
+    <span class="n">pybacktrack</span><span class="o">.</span><span class="n">reconstruct_paleo_bathymetry_grids</span><span class="p">(</span>
+        <span class="n">output_file_prefix</span><span class="p">,</span>
+        <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">grid_spacing_degrees</span><span class="p">,</span>
+        <span class="n">oldest_time</span><span class="o">=</span><span class="n">oldest_time</span><span class="p">,</span>
+        <span class="n">youngest_time</span><span class="o">=</span><span class="n">youngest_time</span><span class="p">,</span>
+        <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+        <span class="n">age_grid_filename</span><span class="o">=</span><span class="n">present_day_age_grid_filename</span><span class="p">,</span>
+        <span class="n">rotation_filenames</span><span class="o">=</span><span class="n">rotation_filenames</span><span class="p">,</span>
+        <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>
+        <span class="n">ocean_age_to_depth_model</span><span class="o">=</span><span class="n">ocean_age_to_depth_model</span><span class="p">,</span>
+        <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+        <span class="n">merge_paleo_bathymetry_filename_format</span><span class="o">=</span><span class="n">merge_paleobathymetry_filename_format</span><span class="p">,</span>
+        <span class="n">merge_paleo_bathymetry_file_decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
+        <span class="n">merge_paleo_bathymetry_is_positive_below_sea_level</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">output_positive_bathymetry_below_sea_level</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+        <span class="n">output_file_decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
+        <span class="n">use_all_cpus</span><span class="o">=</span><span class="n">use_all_cpus</span><span class="p">,</span>
+        <span class="o">**</span><span class="n">pybacktrack_kwargs</span><span class="p">,</span>
+    <span class="p">)</span></div>
+
+</pre></div>
+
+           </div>
+          </div>
+          <footer>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

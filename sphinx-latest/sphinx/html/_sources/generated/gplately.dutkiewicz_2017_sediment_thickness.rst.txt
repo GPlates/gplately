@@ -1,0 +1,6 @@
+﻿gplately.dutkiewicz\_2017\_sediment\_thickness
+==============================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: dutkiewicz_2017_sediment_thickness

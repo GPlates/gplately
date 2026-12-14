@@ -1,0 +1,6 @@
+﻿gplately.AGE\_DEPTH\_MODELS
+===========================
+
+.. currentmodule:: gplately
+
+.. autodata:: AGE_DEPTH_MODELS
