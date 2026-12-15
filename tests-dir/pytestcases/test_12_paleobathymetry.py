@@ -2349,11 +2349,11 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         pybacktrack=True,
         static_polygon_filename="static_polygons.gpml",
         present_day_age_grid_filename=synthetic_age_grid_filename,
-        pybacktrack_kwargs={"use_all_cpus": 2, "max_memory_usage_in_gb": 5},
+        pybacktrack_kwargs={"use_all_cpus": 2},
         max_memory_usage_in_gb=10_000,
     )
     assert captured["use_all_cpus"] == 2
-    assert captured["max_memory_usage_in_gb"] == 5
+    assert captured["max_memory_usage_in_gb"] == 10_000
 
 
 # -----------------------------------------------------------------------------
@@ -4322,6 +4322,34 @@ def test_use_all_cpus_is_checked_before_steps_1_to_4(
             static_polygon_filename="static_polygons.gpml",
             present_day_age_grid_filename=synthetic_age_grid_filename,
             pybacktrack_kwargs={"use_all_cpus": 4.0},
+        )
+
+
+@requires_pybacktrack
+@pytest.mark.parametrize("name", ["max_memory_usage_in_gb", "grid_spacing_degrees"])
+def test_pybacktrack_kwargs_cannot_set_what_simple_paleobathymetry_sets(
+    monkeypatch, synthetic_age_grid_filename, tmp_path, name
+):
+    """Only pyBacktrack's own arguments, refused before Steps 1-4 rather than at Step 5."""
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fail_if_called
+    )
+    with pytest.raises(TypeError, match=f"pybacktrack_kwargs cannot set {name}"):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            proximity_features="cobs.gpml",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            output_directory=str(tmp_path),
+            pybacktrack=True,
+            static_polygon_filename="static_polygons.gpml",
+            present_day_age_grid_filename=synthetic_age_grid_filename,
+            pybacktrack_kwargs={name: 5},
         )
 
 

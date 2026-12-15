@@ -34,6 +34,7 @@ optionally Step 5, over a series of seafloor-age grids:
 """
 
 import contextlib
+import inspect
 import logging
 import os
 
@@ -214,8 +215,13 @@ def simple_paleobathymetry(
         and 4 run in this process, on each age grid as Step 2 finishes it, while later age
         grids are still being computed.
     pybacktrack_kwargs : dict, optional
-        Extra keyword arguments passed to
-        :func:`gplately.merge_pybacktrack_paleobathymetry`.
+        Extra keyword arguments for pyBacktrack, passed on (through
+        :func:`gplately.merge_pybacktrack_paleobathymetry`) to
+        ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: for example, to override
+        pyBacktrack's bundled data. ``use_all_cpus`` is the most processes Step 5 may use, if
+        not `nprocs` (see `pybacktrack`). The rest of
+        :func:`gplately.merge_pybacktrack_paleobathymetry`'s arguments, Step 5's memory limit
+        among them, are set from this function's own, so giving them here is a `TypeError`.
 
     Returns
     -------
@@ -293,13 +299,28 @@ def simple_paleobathymetry(
         # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
         # the `pybacktrack` parameter keeps its value.
         _import_pybacktrack()
-        # Checked now rather than when Step 5 starts.
+        # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
+        # own arguments; merge_pybacktrack_paleobathymetry()'s other than use_all_cpus are
+        # set from this function's own.
+        set_here = sorted(
+            set(pybacktrack_kwargs or {})
+            & {
+                name
+                for name, parameter in inspect.signature(
+                    merge_pybacktrack_paleobathymetry
+                ).parameters.items()
+                if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+                and name != "use_all_cpus"
+            }
+        )
+        if set_here:
+            raise TypeError(
+                f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
+                "simple_paleobathymetry() sets them from its own parameters (Step 5's "
+                "memory limit is max_memory_usage_in_gb)."
+            )
         if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
             _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
-        if pybacktrack_kwargs and "max_memory_usage_in_gb" in pybacktrack_kwargs:
-            from ..utils.compute_resources import check_max_memory_usage_in_gb
-
-            check_max_memory_usage_in_gb(pybacktrack_kwargs["max_memory_usage_in_gb"])
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
@@ -418,12 +439,10 @@ def simple_paleobathymetry(
         )
         os.makedirs(pybacktrack_output_dir, exist_ok=True)
 
-        # At most as many processes as Step 2, and the same memory limit, unless
-        # pybacktrack_kwargs says otherwise. (Step 2's workers are gone by now: they were its
-        # own, stopped when it finished.)
+        # At most as many processes as Step 2, unless pybacktrack_kwargs says otherwise.
+        # (Step 2's workers are gone by now: they were its own, stopped when it finished.)
         step_5_kwargs = dict(pybacktrack_kwargs or {})
         step_5_kwargs.setdefault("use_all_cpus", nprocs)
-        step_5_kwargs.setdefault("max_memory_usage_in_gb", max_memory_usage_in_gb)
         if times:
             merge_pybacktrack_paleobathymetry(
                 output_file_prefix=os.path.join(
@@ -448,6 +467,8 @@ def simple_paleobathymetry(
                 richards_table_filename=richards_table_filename,
                 anchor_plate_id=anchor_plate_id,
                 decimal_places_in_time=requested_decimal_places_in_time,
+                # The same memory limit as Steps 1-4.
+                max_memory_usage_in_gb=max_memory_usage_in_gb,
                 **step_5_kwargs,
             )
 
