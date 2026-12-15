@@ -68,6 +68,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_COBs"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_COBs()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_age_grid"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_age_grid()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_age_grids"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_age_grids()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_anchor_id_for_pmag_reference_frame"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_anchor_id_for_pmag_reference_frame()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_avail_layers"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_avail_layers()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_avail_time_dependent_raster_names"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_avail_time_dependent_raster_names()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_big_time"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_big_time()</span></code></a></li>
@@ -85,7 +86,9 @@
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grid"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_spreading_rate_grid()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grids"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_spreading_rate_grids()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_static_polygons"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_static_polygons()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_supported_reference_frames"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_supported_reference_frames()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_topologies"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_topologies()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.get_vector_data"><code class="docutils literal notranslate"><span class="pre">PlateModel.get_vector_data()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.is_model_dir"><code class="docutils literal notranslate"><span class="pre">PlateModel.is_model_dir()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.model"><code class="docutils literal notranslate"><span class="pre">PlateModel.model</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.PlateModel.model_dir"><code class="docutils literal notranslate"><span class="pre">PlateModel.model_dir</span></code></a></li>
@@ -144,6 +147,17 @@
 are resolved automatically. Direct instantiation is primarily intended for
 advanced or offline use (for example, <code class="docutils literal notranslate"><span class="pre">readonly=True</span></code> with pre-downloaded
 local files).</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>You can use this class to do the things listed below.</p>
+<ul class="simple">
+<li><p>Get a list of available layers in a plate model.</p></li>
+<li><p>Download the rotation file(s).</p></li>
+<li><p>Download the layer file(s) for a specific layer.</p></li>
+<li><p>Download time-dependent raster files.</p></li>
+<li><p>Download all files in a plate model.</p></li>
+</ul>
+</div>
 <div class="admonition seealso">
 <p class="admonition-title">See also</p>
 <p><a class="reference external" href="examples.html#use-without-internet">Use PlateModel class in readonly mode.</a></p>
@@ -201,73 +215,82 @@ invalid.</p>
 <tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_age_grids" title="gplately.PlateModel.get_age_grids"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_age_grids</span></code></a>(times[, reference_frame, ...])</p></td>
 <td><p>Return local paths for <code class="docutils literal notranslate"><span class="pre">AgeGrids</span></code> rasters at multiple times.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_avail_layers</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_anchor_id_for_pmag_reference_frame" title="gplately.PlateModel.get_anchor_id_for_pmag_reference_frame"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_anchor_id_for_pmag_reference_frame</span></code></a>()</p></td>
+<td><p>Return the PMAG anchor plate ID when this model supports PMAG.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_avail_layers</span></code></a>()</p></td>
 <td><p>Return all available geometry layer names in this model.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_avail_time_dependent_raster_names" title="gplately.PlateModel.get_avail_time_dependent_raster_names"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_avail_time_dependent_raster_names</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_avail_time_dependent_raster_names" title="gplately.PlateModel.get_avail_time_dependent_raster_names"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_avail_time_dependent_raster_names</span></code></a>()</p></td>
 <td><p>Return configured names of time-dependent rasters.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_big_time" title="gplately.PlateModel.get_big_time"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_big_time</span></code></a>()</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_big_time" title="gplately.PlateModel.get_big_time"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_big_time</span></code></a>()</p></td>
 <td><p>Return the maximum reconstruction time in Ma.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_cfg" title="gplately.PlateModel.get_cfg"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_cfg</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_cfg" title="gplately.PlateModel.get_cfg"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_cfg</span></code></a>()</p></td>
 <td><p>Return the model configuration dictionary.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_coastlines" title="gplately.PlateModel.get_coastlines"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_coastlines</span></code></a>([return_none_if_not_exist])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_coastlines" title="gplately.PlateModel.get_coastlines"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_coastlines</span></code></a>([return_none_if_not_exist])</p></td>
 <td><p>Return local file paths for the <code class="docutils literal notranslate"><span class="pre">Coastlines</span></code> layer.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_continental_polygons" title="gplately.PlateModel.get_continental_polygons"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_continental_polygons</span></code></a>([...])</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_continental_polygons" title="gplately.PlateModel.get_continental_polygons"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_continental_polygons</span></code></a>([...])</p></td>
 <td><p>Return local file paths for the <code class="docutils literal notranslate"><span class="pre">ContinentalPolygons</span></code> layer.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_data_dir" title="gplately.PlateModel.get_data_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_data_dir</span></code></a>()</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_data_dir" title="gplately.PlateModel.get_data_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_data_dir</span></code></a>()</p></td>
 <td><p>Return the parent directory containing downloaded models.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_layer" title="gplately.PlateModel.get_layer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_layer</span></code></a>(layer_name[, return_none_if_not_exist])</p></td>
-<td><p>Return local file paths for a geometry layer.</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_layer" title="gplately.PlateModel.get_layer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_layer</span></code></a>(layer_name[, return_none_if_not_exist])</p></td>
+<td><p>Return local file paths for a geometry layer in this model.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_layer_metadata" title="gplately.PlateModel.get_layer_metadata"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_layer_metadata</span></code></a>(layer_name[, ...])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_layer_metadata" title="gplately.PlateModel.get_layer_metadata"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_layer_metadata</span></code></a>(layer_name[, ...])</p></td>
 <td><p>Return metadata for a layer as a dictionary.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_model_dir" title="gplately.PlateModel.get_model_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_model_dir</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_model_dir" title="gplately.PlateModel.get_model_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_model_dir</span></code></a>()</p></td>
 <td><p>Return the local directory path for this model.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_raster" title="gplately.PlateModel.get_raster"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_raster</span></code></a>(raster_name, time[, ...])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_raster" title="gplately.PlateModel.get_raster"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_raster</span></code></a>(raster_name, time[, ...])</p></td>
 <td><p>Return a local path for a single time-dependent raster.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_rasters" title="gplately.PlateModel.get_rasters"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_rasters</span></code></a>(raster_name, times[, ...])</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_rasters" title="gplately.PlateModel.get_rasters"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_rasters</span></code></a>(raster_name, times[, ...])</p></td>
 <td><p>Return local paths for a sequence of time-dependent rasters.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_rotation_model" title="gplately.PlateModel.get_rotation_model"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_rotation_model</span></code></a>([reference_frame])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_rotation_model" title="gplately.PlateModel.get_rotation_model"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_rotation_model</span></code></a>(...)</p></td>
 <td><p>Return rotation files, and optionally a PMAG anchor plate ID.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_small_time" title="gplately.PlateModel.get_small_time"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_small_time</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_small_time" title="gplately.PlateModel.get_small_time"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_small_time</span></code></a>()</p></td>
 <td><p>Return the minimum reconstruction time in Ma.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grid" title="gplately.PlateModel.get_spreading_rate_grid"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_spreading_rate_grid</span></code></a>(time[, ...])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grid" title="gplately.PlateModel.get_spreading_rate_grid"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_spreading_rate_grid</span></code></a>(time[, ...])</p></td>
 <td><p>Return a local path for a <code class="docutils literal notranslate"><span class="pre">SpreadingRate</span></code> raster at <code class="docutils literal notranslate"><span class="pre">time</span></code> Ma.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grids" title="gplately.PlateModel.get_spreading_rate_grids"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_spreading_rate_grids</span></code></a>(times[, ...])</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_spreading_rate_grids" title="gplately.PlateModel.get_spreading_rate_grids"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_spreading_rate_grids</span></code></a>(times[, ...])</p></td>
 <td><p>Return local paths for <code class="docutils literal notranslate"><span class="pre">SpreadingRate</span></code> rasters at multiple times.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_static_polygons" title="gplately.PlateModel.get_static_polygons"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_static_polygons</span></code></a>([return_none_if_not_exist])</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_static_polygons" title="gplately.PlateModel.get_static_polygons"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_static_polygons</span></code></a>([return_none_if_not_exist])</p></td>
 <td><p>Return local file paths for the <code class="docutils literal notranslate"><span class="pre">StaticPolygons</span></code> layer.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_supported_reference_frames" title="gplately.PlateModel.get_supported_reference_frames"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_supported_reference_frames</span></code></a>()</p></td>
+<td><p>Return the reference frames which this model supports.</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.get_topologies" title="gplately.PlateModel.get_topologies"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_topologies</span></code></a>([return_none_if_not_exist])</p></td>
 <td><p>Return local file paths for the <code class="docutils literal notranslate"><span class="pre">Topologies</span></code> layer.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.is_model_dir" title="gplately.PlateModel.is_model_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">is_model_dir</span></code></a>(folder_path)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.get_vector_data" title="gplately.PlateModel.get_vector_data"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_vector_data</span></code></a>(name[, return_none_if_not_exist])</p></td>
+<td><p>Return local file paths for the vector data in this model.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.is_model_dir" title="gplately.PlateModel.is_model_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">is_model_dir</span></code></a>(folder_path)</p></td>
 <td><p>Return whether <code class="docutils literal notranslate"><span class="pre">folder_path</span></code> looks like a local model directory.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.purge" title="gplately.PlateModel.purge"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge</span></code></a>()</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.purge" title="gplately.PlateModel.purge"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge</span></code></a>()</p></td>
 <td><p>Delete the model directory and all files under it, if present.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.purge_layer" title="gplately.PlateModel.purge_layer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge_layer</span></code></a>(layer_name)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.purge_layer" title="gplately.PlateModel.purge_layer"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge_layer</span></code></a>(layer_name)</p></td>
 <td><p>Delete a local layer directory for <code class="docutils literal notranslate"><span class="pre">layer_name</span></code>, if present.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.purge_time_dependent_rasters" title="gplately.PlateModel.purge_time_dependent_rasters"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge_time_dependent_rasters</span></code></a>(raster_name)</p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.purge_time_dependent_rasters" title="gplately.PlateModel.purge_time_dependent_rasters"><code class="xref py py-obj docutils literal notranslate"><span class="pre">purge_time_dependent_rasters</span></code></a>(raster_name)</p></td>
 <td><p>Delete local cached rasters for <code class="docutils literal notranslate"><span class="pre">raster_name</span></code>, if present.</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.PlateModel.set_data_dir" title="gplately.PlateModel.set_data_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_data_dir</span></code></a>(new_dir)</p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.PlateModel.set_data_dir" title="gplately.PlateModel.set_data_dir"><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_data_dir</span></code></a>(new_dir)</p></td>
 <td><p>Set a new parent directory for this model.</p></td>
 </tr>
 </tbody>
@@ -356,6 +379,24 @@ missing.</p>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="gplately.PlateModel.get_anchor_id_for_pmag_reference_frame">
+<span class="sig-name descname"><span class="pre">get_anchor_id_for_pmag_reference_frame</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_anchor_id_for_pmag_reference_frame"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_anchor_id_for_pmag_reference_frame" title="Link to this definition"></a></dt>
+<dd><p>Return the PMAG anchor plate ID when this model supports PMAG.</p>
+<p>Models that expose PMAG through <code class="docutils literal notranslate"><span class="pre">Attributes.PmagReferenceFrameAnchorPID</span></code>
+return that configured anchor plate ID. Dedicated <code class="docutils literal notranslate"><span class="pre">_pmag_ref</span></code> models
+use <code class="docutils literal notranslate"><span class="pre">0</span></code> as the implicit PMAG anchor plate ID. Mantle-only models
+return <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>PMAG anchor plate ID, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when PMAG is unsupported.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)">int</a> or None</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="gplately.PlateModel.get_avail_layers">
 <span class="sig-name descname"><span class="pre">get_avail_layers</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_avail_layers"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_avail_layers" title="Link to this definition"></a></dt>
 <dd><p>Return all available geometry layer names in this model.</p>
@@ -436,22 +477,28 @@ the model defines none.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="gplately.PlateModel.get_layer">
 <span class="sig-name descname"><span class="pre">get_layer</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">layer_name</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">return_none_if_not_exist</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_layer"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_layer" title="Link to this definition"></a></dt>
-<dd><p>Return local file paths for a geometry layer.</p>
-<p>In writable mode, layer data are downloaded or updated before paths are
-returned. In readonly mode, paths are resolved from the local model
-folder.</p>
+<dd><p>Return local file paths for a geometry layer in this model.</p>
+<p>In writable mode, this function will check if the layer files exist on the local computer.
+If the files don’t exist or need to be updated, they are downloaded or updated before paths are returned.</p>
+<p>In readonly mode, paths are resolved from the local model folder without checking for updates.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>This function is for accessing geometry layers(vector data), such as Coastlines, Topologies, StaticPolygons, etc.
+Call <a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_avail_layers()</span></code></a> to get a list of available layer names.
+For accessing time-dependent rasters, use <a class="reference internal" href="#gplately.PlateModel.get_raster" title="gplately.PlateModel.get_raster"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_raster()</span></code></a> or <a class="reference internal" href="#gplately.PlateModel.get_rasters" title="gplately.PlateModel.get_rasters"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_rasters()</span></code></a>.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>layer_name</strong> – Layer name. Call <a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_avail_layers()</span></code></a> to list
-valid names.</p></li>
+<li><p><strong>layer_name</strong> – Layer name.
+Call <a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_avail_layers()</span></code></a> to get a list of available layer names.</p></li>
 <li><p><strong>return_none_if_not_exist</strong> – If <code class="docutils literal notranslate"><span class="pre">True</span></code>, return <code class="docutils literal notranslate"><span class="pre">None</span></code> instead
-of raising when the layer is missing.</p></li>
+of raising exception when the layer does not exist.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>List of matching layer file paths, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when
-<code class="docutils literal notranslate"><span class="pre">return_none_if_not_exist=True</span></code> and the layer is missing.</p>
+<code class="docutils literal notranslate"><span class="pre">return_none_if_not_exist=True</span></code> and the layer does not exist.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>LayerNotFoundInModel</strong> – If the layer does not exist and
@@ -574,7 +621,9 @@ download fails in writable mode.</p>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="gplately.PlateModel.get_rotation_model">
-<span class="sig-name descname"><span class="pre">get_rotation_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">reference_frame</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">ReferenceFrame</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_rotation_model"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_rotation_model" title="Link to this definition"></a></dt>
+<span class="sig-name descname"><span class="pre">get_rotation_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">reference_frame</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><span class="pre">Literal</span></a><span class="p"><span class="pre">[</span></span><span class="pre">ReferenceFrame.PmagReferenceFrame</span><span class="p"><span class="pre">]</span></span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Tuple" title="(in Python v3.15)"><span class="pre">Tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_rotation_model"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_rotation_model" title="Link to this definition"></a></dt>
+<dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">get_rotation_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">reference_frame</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">ReferenceFrame</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Tuple" title="(in Python v3.15)"><span class="pre">Tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><span class="pre">int</span></a><span class="p"><span class="pre">]</span></span></span></span></dt>
 <dd><p>Return rotation files, and optionally a PMAG anchor plate ID.</p>
 <p>Rotation files are read from the local model directory in <code class="docutils literal notranslate"><span class="pre">readonly</span></code>
 mode, or downloaded/updated first in writable mode.</p>
@@ -630,9 +679,56 @@ defined.</p>
 </dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="gplately.PlateModel.get_supported_reference_frames">
+<span class="sig-name descname"><span class="pre">get_supported_reference_frames</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><span class="pre">ReferenceFrame</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_supported_reference_frames"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_supported_reference_frames" title="Link to this definition"></a></dt>
+<dd><p>Return the reference frames which this model supports.</p>
+<p>If the model name ends with “pmag_ref”, we will consider it as a PMAG reference frame model.
+Otherwise, it is a mantle reference frame model by default.</p>
+<p>If the model configuration has a <cite>PmagReferenceFrameAnchorPID</cite> attribute,
+we will consider this model supports both PMAG and mantle reference frame,
+such as Zahirovic2022 model. The same rotation files can be used for both reference frames,
+but with different default anchor plate ID. For mantle reference frame, the anchor plate ID is usually 0.
+For PMAG reference frame, the anchor plate ID is usually a non-zero integer defined
+in the model configuration as <cite>PmagReferenceFrameAnchorPID</cite> attribute.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>A list of supported reference frames.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)">list</a>[ReferenceFrame]</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="gplately.PlateModel.get_topologies">
 <span class="sig-name descname"><span class="pre">get_topologies</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">return_none_if_not_exist</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_topologies"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_topologies" title="Link to this definition"></a></dt>
 <dd><p>Return local file paths for the <code class="docutils literal notranslate"><span class="pre">Topologies</span></code> layer.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.PlateModel.get_vector_data">
+<span class="sig-name descname"><span class="pre">get_vector_data</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">name</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">return_none_if_not_exist</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><span class="pre">bool</span></a></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.List" title="(in Python v3.15)"><span class="pre">List</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="reference internal" href="../_modules/plate_model_manager/plate_model.html#PlateModel.get_vector_data"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PlateModel.get_vector_data" title="Link to this definition"></a></dt>
+<dd><p>Return local file paths for the vector data in this model.</p>
+<p>This is an alias for <a class="reference internal" href="#gplately.PlateModel.get_layer" title="gplately.PlateModel.get_layer"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_layer()</span></code></a> to access vector data layers such
+as Coastlines, Topologies, StaticPolygons, etc. The purpose of this function is to provide
+a more intuitive API for users who may wonder whether the term “layer” means vector layer or raster layer.
+You can use this function to get file paths for vector data available in this model by specifying its name.</p>
+<p>Call <a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_avail_layers()</span></code></a> to get a list of available names for vector data.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>name</strong> – The vector data name which is the same with the <cite>layer_name</cite> in <a class="reference internal" href="#gplately.PlateModel.get_layer" title="gplately.PlateModel.get_layer"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_layer()</span></code></a>.
+Call <a class="reference internal" href="#gplately.PlateModel.get_avail_layers" title="gplately.PlateModel.get_avail_layers"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_avail_layers()</span></code></a> to get a list of available vector layer names.</p></li>
+<li><p><strong>return_none_if_not_exist</strong> – If <code class="docutils literal notranslate"><span class="pre">True</span></code>, return <code class="docutils literal notranslate"><span class="pre">None</span></code> instead
+of raising exception when the vector data doesn’t exist.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>List of vector data file paths, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when
+<code class="docutils literal notranslate"><span class="pre">return_none_if_not_exist=True</span></code> and the vector data doesn’t exist.</p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">

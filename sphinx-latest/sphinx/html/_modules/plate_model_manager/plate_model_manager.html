@@ -83,7 +83,23 @@
            <div itemprop="articleBody">
              
   <h1>Source code for plate_model_manager.plate_model_manager</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2024-2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
@@ -107,6 +123,14 @@
 <span class="sd">    Model manifests can be loaded from a local file or an HTTP(S) endpoint.</span>
 <span class="sd">    Retrieved model configurations are used to construct :class:`PlateModel`</span>
 <span class="sd">    instances.</span>
+
+<span class="sd">    .. note::</span>
+
+<span class="sd">        You can use this class to do the things listed below.</span>
+
+<span class="sd">        - Get a list of available model names.</span>
+<span class="sd">        - Get a :py:class:`plate_model_manager.PlateModel` object for a specific model name.</span>
+<span class="sd">        - Download all models into a folder.</span>
 <span class="sd">    """</span>
 
     <span class="c1"># Load a models.json file and manage plate models.</span>

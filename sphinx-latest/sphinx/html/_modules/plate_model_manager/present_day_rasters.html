@@ -83,7 +83,23 @@
            <div itemprop="articleBody">
              
   <h1>Source code for plate_model_manager.present_day_rasters</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">glob</span>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2024-2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">glob</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
@@ -94,23 +110,26 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.network_requests</span><span class="w"> </span><span class="kn">import</span> <span class="n">fetch_file</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">download</span><span class="p">,</span> <span class="n">misc</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">RasterNameNotFound</span>
 
 <span class="n">DEFAULT_PRESENT_DAY_RASTERS_MANIFEST</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="s2">"https://repo.gplates.org/webdav/pmm/present_day_rasters.json"</span>
+    <span class="s2">"https://repo.gplates.org/webdav/pmm/config/present_day_rasters.json"</span>
 <span class="p">)</span>
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"pmm"</span><span class="p">)</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">RasterNameNotFound</span><span class="p">(</span><span class="ne">Exception</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Raised when a requested raster name is not present in the manifest."""</span>
-
-    <span class="k">pass</span>
 
 
 <div class="viewcode-block" id="PresentDayRasterManager">
 <a class="viewcode-back" href="../../generated/gplately.PresentDayRasterManager.html#gplately.PresentDayRasterManager">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">PresentDayRasterManager</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""Manage present-day raster metadata retrieval and local raster access."""</span>
+<span class="w">    </span><span class="sd">"""Manage present-day raster metadata retrieval and local raster access.</span>
+
+<span class="sd">    .. note::</span>
+
+<span class="sd">        You can use this class to do the things listed below.</span>
+
+<span class="sd">        - Get a list of available present-day raster names.</span>
+<span class="sd">        - Download a specific present-day raster.</span>
+<span class="sd">    """</span>
 
 <div class="viewcode-block" id="PresentDayRasterManager.__init__">
 <a class="viewcode-back" href="../../generated/gplately.PresentDayRasterManager.html#gplately.PresentDayRasterManager.__init__">[docs]</a>

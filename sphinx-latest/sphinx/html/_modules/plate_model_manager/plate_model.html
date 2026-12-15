@@ -83,7 +83,23 @@
            <div itemprop="articleBody">
              
   <h1>Source code for plate_model_manager.plate_model</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<span></span><span class="c1">#</span>
+<span class="c1">#    Copyright (C) 2024-2026 The University of Sydney, Australia</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is free software; you can redistribute it and/or modify it under</span>
+<span class="c1">#    the terms of the GNU General Public License, version 2, as published by</span>
+<span class="c1">#    the Free Software Foundation.</span>
+<span class="c1">#</span>
+<span class="c1">#    This program is distributed in the hope that it will be useful, but WITHOUT</span>
+<span class="c1">#    ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or</span>
+<span class="c1">#    FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License</span>
+<span class="c1">#    for more details.</span>
+<span class="c1">#</span>
+<span class="c1">#    You should have received a copy of the GNU General Public License along</span>
+<span class="c1">#    with this program; if not, write to Free Software Foundation, Inc.,</span>
+<span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
+<span class="c1">#</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">concurrent.futures</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">glob</span>
@@ -93,7 +109,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">shutil</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">datetime</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">List</span><span class="p">,</span> <span class="n">Union</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Dict</span><span class="p">,</span> <span class="n">List</span><span class="p">,</span> <span class="n">Union</span><span class="p">,</span> <span class="n">overload</span><span class="p">,</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">Tuple</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">plate_model_manager.utils.enums</span><span class="w"> </span><span class="kn">import</span> <span class="n">GenerationMethod</span><span class="p">,</span> <span class="n">ReferenceFrame</span>
 
@@ -131,6 +147,16 @@
 <span class="sd">    advanced or offline use (for example, ``readonly=True`` with pre-downloaded</span>
 <span class="sd">    local files).</span>
 
+<span class="sd">    .. note::</span>
+
+<span class="sd">        You can use this class to do the things listed below.</span>
+
+<span class="sd">        - Get a list of available layers in a plate model.</span>
+<span class="sd">        - Download the rotation file(s).</span>
+<span class="sd">        - Download the layer file(s) for a specific layer.</span>
+<span class="sd">        - Download time-dependent raster files.</span>
+<span class="sd">        - Download all files in a plate model.</span>
+
 <span class="sd">    .. seealso::</span>
 
 <span class="sd">        `Use PlateModel class in readonly mode. &lt;examples.html#use-without-internet&gt;`__</span>
@@ -166,6 +192,11 @@
 <span class="sd">        :raises Exception: If ``readonly=True`` and the local model directory is</span>
 <span class="sd">            invalid.</span>
 <span class="sd">        """</span>
+        <span class="k">if</span> <span class="n">reference_frame</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span>
+            <span class="n">reference_frame</span><span class="p">,</span> <span class="n">ReferenceFrame</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"reference_frame must be a ReferenceFrame value or None"</span><span class="p">)</span>
+
         <span class="bp">self</span><span class="o">.</span><span class="n">model_name</span> <span class="o">=</span> <span class="n">model_name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">meta_filename</span> <span class="o">=</span> <span class="n">METADATA_FILENAME</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_model</span> <span class="o">=</span> <span class="n">model_cfg</span>
@@ -183,6 +214,16 @@
             <span class="k">else</span><span class="p">:</span>
                 <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dir</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">meta_filename</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_model</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">load</span><span class="p">(</span><span class="n">f</span><span class="p">)</span>
+
+        <span class="c1"># validate the model support the reference frame if the reference frame is specified</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+            <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_supported_reference_frames</span><span class="p">()</span>
+        <span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"reference_frame </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span><span class="o">.</span><span class="n">value</span><span class="si">}</span><span class="s2"> is not supported by model '</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">'"</span>
+            <span class="p">)</span>
 
         <span class="k">if</span> <span class="ow">not</span> <span class="n">readonly</span><span class="p">:</span>
             <span class="c1"># async and concurrent things</span>
@@ -240,9 +281,11 @@
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__del__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Close the event loop when the instance is garbage collected."""</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">readonly</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"readonly"</span><span class="p">,</span> <span class="kc">True</span><span class="p">):</span>
             <span class="k">try</span><span class="p">:</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">loop</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+                <span class="n">loop</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="s2">"loop"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">loop</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">loop</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
             <span class="k">except</span><span class="p">:</span>
                 <span class="k">pass</span>  <span class="c1"># ignore the exception when closing the loop if any</span>
 
@@ -333,6 +376,16 @@
         <span class="k">return</span> <span class="nb">list</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">[</span><span class="s2">"Layers"</span><span class="p">]</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span></div>
 
 
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotation_model</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">reference_frame</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="nb">int</span><span class="p">]:</span> <span class="o">...</span>
+
+    <span class="nd">@overload</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_rotation_model</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">reference_frame</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">ReferenceFrame</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="nb">int</span><span class="p">]]:</span> <span class="o">...</span>
+
 <div class="viewcode-block" id="PlateModel.get_rotation_model">
 <a class="viewcode-back" href="../../generated/gplately.PlateModel.html#gplately.PlateModel.get_rotation_model">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_rotation_model</span><span class="p">(</span>
@@ -374,17 +427,23 @@
             <span class="n">rotation_folder</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dir</span><span class="si">}</span><span class="s2">/Rotations"</span>
         <span class="n">rotation_files</span> <span class="o">=</span> <span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">rotation_folder</span><span class="si">}</span><span class="s2">/*.rot"</span><span class="p">)</span>
         <span class="n">rotation_files</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">rotation_folder</span><span class="si">}</span><span class="s2">/*.grot"</span><span class="p">))</span>
-        <span class="c1"># print(rotation_files)</span>
+
+        <span class="c1"># if the reference frame is not specified, use the reference frame of this model,</span>
+        <span class="c1"># which may have been specified when creating this PlateModel instance</span>
         <span class="k">if</span> <span class="n">reference_frame</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">reference_frame</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span>
+
         <span class="k">if</span> <span class="n">reference_frame</span> <span class="o">==</span> <span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span><span class="p">:</span>
             <span class="n">attrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Attributes"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
             <span class="n">pmag_ref_frame_anchor_pid</span> <span class="o">=</span> <span class="p">(</span>
                 <span class="n">attrs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"PmagReferenceFrameAnchorPID"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="k">if</span> <span class="n">attrs</span> <span class="k">else</span> <span class="kc">None</span>
             <span class="p">)</span>
             <span class="k">if</span> <span class="n">pmag_ref_frame_anchor_pid</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span> <span class="o">==</span> <span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span><span class="p">:</span>
-                    <span class="c1"># if the model is already in PMAG reference frame, we can just set the anchor PID to 0</span>
+                <span class="k">if</span> <span class="p">(</span>
+                    <span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span>
+                    <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_supported_reference_frames</span><span class="p">()</span>
+                <span class="p">):</span>
+                    <span class="c1"># this means the model is in PMAG reference frame by default, we can just return the anchor PID 0</span>
                     <span class="n">pmag_ref_frame_anchor_pid</span> <span class="o">=</span> <span class="mi">0</span>
                 <span class="k">else</span><span class="p">:</span>
                     <span class="k">raise</span> <span class="ne">Exception</span><span class="p">(</span>
@@ -392,7 +451,8 @@
                     <span class="p">)</span>
             <span class="k">return</span> <span class="n">rotation_files</span><span class="p">,</span> <span class="n">pmag_ref_frame_anchor_pid</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="c1"># for mantle reference frame, we don't need to know the anchor PID</span>
+            <span class="c1"># for mantle reference frame, which is the default, we don't need to know the anchor PID which is always 0,</span>
+            <span class="c1"># so we just return the rotation files</span>
             <span class="k">return</span> <span class="n">rotation_files</span></div>
 
 
@@ -449,34 +509,95 @@
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_layer</span><span class="p">(</span><span class="s2">"COBs"</span><span class="p">,</span> <span class="n">return_none_if_not_exist</span><span class="o">=</span><span class="n">return_none_if_not_exist</span><span class="p">)</span></div>
 
 
+<div class="viewcode-block" id="PlateModel.get_vector_data">
+<a class="viewcode-back" href="../../generated/gplately.PlateModel.html#gplately.PlateModel.get_vector_data">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_vector_data</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">return_none_if_not_exist</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="kc">None</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return local file paths for the vector data in this model.</span>
+
+<span class="sd">        This is an alias for :meth:`get_layer` to access vector data layers such</span>
+<span class="sd">        as Coastlines, Topologies, StaticPolygons, etc. The purpose of this function is to provide</span>
+<span class="sd">        a more intuitive API for users who may wonder whether the term "layer" means vector layer or raster layer.</span>
+<span class="sd">        You can use this function to get file paths for vector data available in this model by specifying its name.</span>
+
+<span class="sd">        Call :meth:`get_avail_layers` to get a list of available names for vector data.</span>
+
+<span class="sd">        :param name: The vector data name which is the same with the `layer_name` in :meth:`get_layer`.</span>
+<span class="sd">            Call :meth:`get_avail_layers` to get a list of available vector layer names.</span>
+<span class="sd">        :param return_none_if_not_exist: If ``True``, return ``None`` instead</span>
+<span class="sd">            of raising exception when the vector data doesn't exist.</span>
+<span class="sd">        :returns: List of vector data file paths, or ``None`` when</span>
+<span class="sd">            ``return_none_if_not_exist=True`` and the vector data doesn't exist."""</span>
+
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_layer</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">return_none_if_not_exist</span><span class="o">=</span><span class="n">return_none_if_not_exist</span><span class="p">)</span></div>
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_check_layer_name</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">layer_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Make sure ``layer_name`` is a configured geometry layer (or ``Rotations``).</span>
+
+<span class="sd">        Without this check, :meth:`get_layer` called in readonly mode with a name</span>
+<span class="sd">        that is not a geometry layer (for example a time-dependent raster such as</span>
+<span class="sd">        ``AgeGrids``) silently returns an empty list instead of raising an error.</span>
+
+<span class="sd">        :param layer_name: Layer name to check.</span>
+<span class="sd">        :raises LayerNotFoundInModel: If ``layer_name`` is not a configured geometry</span>
+<span class="sd">            layer. If it is a time-dependent raster name, the message points the</span>
+<span class="sd">            caller to :meth:`get_raster`.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span> <span class="ow">or</span> <span class="n">layer_name</span> <span class="o">==</span> <span class="s2">"Rotations"</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="k">if</span> <span class="n">layer_name</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Layers"</span><span class="p">,</span> <span class="p">{}):</span>
+            <span class="k">return</span>
+
+        <span class="n">raster_names</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_avail_time_dependent_raster_names</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">layer_name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="ow">in</span> <span class="p">[</span><span class="n">name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">raster_names</span><span class="p">]:</span>
+            <span class="k">raise</span> <span class="n">LayerNotFoundInModel</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"'</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">' is a time-dependent raster, not a geometry layer, in model(</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">). "</span>
+                <span class="o">+</span> <span class="sa">f</span><span class="s2">"Use get_raster('</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">', time) or get_rasters('</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">', times) instead of get_layer()."</span>
+            <span class="p">)</span>
+        <span class="k">raise</span> <span class="n">LayerNotFoundInModel</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"The layer(</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">) was not found in model(</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">). "</span>
+            <span class="o">+</span> <span class="sa">f</span><span class="s2">"Available layers: </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'Layers'</span><span class="p">,</span><span class="w"> </span><span class="p">{})</span><span class="o">.</span><span class="n">keys</span><span class="p">())</span><span class="si">}</span><span class="s2">. "</span>
+            <span class="o">+</span> <span class="s2">"For time-dependent rasters, use get_raster() or get_rasters()."</span>
+        <span class="p">)</span>
+
 <div class="viewcode-block" id="PlateModel.get_layer">
 <a class="viewcode-back" href="../../generated/gplately.PlateModel.html#gplately.PlateModel.get_layer">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_layer</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span> <span class="n">layer_name</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">return_none_if_not_exist</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="n">List</span><span class="p">[</span><span class="nb">str</span><span class="p">],</span> <span class="kc">None</span><span class="p">]:</span>
-<span class="w">        </span><span class="sd">"""Return local file paths for a geometry layer.</span>
+<span class="w">        </span><span class="sd">"""Return local file paths for a geometry layer in this model.</span>
 
-<span class="sd">        In writable mode, layer data are downloaded or updated before paths are</span>
-<span class="sd">        returned. In readonly mode, paths are resolved from the local model</span>
-<span class="sd">        folder.</span>
+<span class="sd">        In writable mode, this function will check if the layer files exist on the local computer.</span>
+<span class="sd">        If the files don't exist or need to be updated, they are downloaded or updated before paths are returned.</span>
 
-<span class="sd">        :param layer_name: Layer name. Call :meth:`get_avail_layers` to list</span>
-<span class="sd">            valid names.</span>
+<span class="sd">        In readonly mode, paths are resolved from the local model folder without checking for updates.</span>
+
+<span class="sd">        .. note::</span>
+
+<span class="sd">            This function is for accessing geometry layers(vector data), such as Coastlines, Topologies, StaticPolygons, etc.</span>
+<span class="sd">            Call :meth:`get_avail_layers` to get a list of available layer names.</span>
+<span class="sd">            For accessing time-dependent rasters, use :meth:`get_raster` or :meth:`get_rasters`.</span>
+
+<span class="sd">        :param layer_name: Layer name.</span>
+<span class="sd">            Call :meth:`get_avail_layers` to get a list of available layer names.</span>
 <span class="sd">        :param return_none_if_not_exist: If ``True``, return ``None`` instead</span>
-<span class="sd">            of raising when the layer is missing.</span>
+<span class="sd">            of raising exception when the layer does not exist.</span>
 <span class="sd">        :returns: List of matching layer file paths, or ``None`` when</span>
-<span class="sd">            ``return_none_if_not_exist=True`` and the layer is missing.</span>
+<span class="sd">            ``return_none_if_not_exist=True`` and the layer does not exist.</span>
 <span class="sd">        :raises LayerNotFoundInModel: If the layer does not exist and</span>
 <span class="sd">            ``return_none_if_not_exist`` is ``False``.</span>
 <span class="sd">        """</span>
         <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_layer_name</span><span class="p">(</span><span class="n">layer_name</span><span class="p">)</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">readonly</span><span class="p">:</span>
                 <span class="n">layer_folder</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_download_layer_files</span><span class="p">(</span><span class="n">layer_name</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="n">layer_folder</span> <span class="o">=</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_dir</span><span class="si">}</span><span class="s2">/</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">"</span>
             <span class="n">files</span> <span class="o">=</span> <span class="p">[]</span>
             <span class="k">for</span> <span class="n">ext</span> <span class="ow">in</span> <span class="n">FILE_EXT</span><span class="p">:</span>
-                <span class="n">files</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">layer_folder</span><span class="si">}</span><span class="s2">/*.</span><span class="si">{</span><span class="n">ext</span><span class="si">}</span><span class="s2">"</span><span class="p">))</span>
+                <span class="n">files</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">glob</span><span class="o">.</span><span class="n">glob</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">layer_folder</span><span class="si">}</span><span class="s2">/**/*.</span><span class="si">{</span><span class="n">ext</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span> <span class="n">recursive</span><span class="o">=</span><span class="kc">True</span><span class="p">))</span>
 
             <span class="k">return</span> <span class="n">files</span>
         <span class="k">except</span> <span class="n">LayerNotFoundInModel</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
@@ -517,6 +638,7 @@
 
 <span class="sd">        """</span>
         <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_check_layer_name</span><span class="p">(</span><span class="n">layer_name</span><span class="p">)</span>
             <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">readonly</span><span class="p">:</span>
                 <span class="n">layer_folder</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_download_layer_files</span><span class="p">(</span><span class="n">layer_name</span><span class="p">)</span>
             <span class="k">else</span><span class="p">:</span>
@@ -569,6 +691,8 @@
                 <span class="sa">f</span><span class="s2">"No time-dependent rasters found in this model '</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">'."</span>
             <span class="p">)</span>
 
+        <span class="c1"># if the reference frame is not specified, use the reference frame of this model,</span>
+        <span class="c1"># which may have been specified when creating this PlateModel instance</span>
         <span class="k">if</span> <span class="n">reference_frame</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">reference_frame</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_reference_frame</span>
 
@@ -608,6 +732,15 @@
                         <span class="sa">f</span><span class="s2">"Raster '</span><span class="si">{</span><span class="n">resolved_raster_name</span><span class="si">}</span><span class="s2">' not found in this model '</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">', but '</span><span class="si">{</span><span class="n">name_in_config</span><span class="si">}</span><span class="s2">' exists. Will use '</span><span class="si">{</span><span class="n">name_in_config</span><span class="si">}</span><span class="s2">' for now."</span>
                     <span class="p">)</span>
                     <span class="k">return</span> <span class="n">name_in_config</span>
+
+        <span class="c1"># the last effort to try the base raster name without any suffix,</span>
+        <span class="c1"># in case the model does not strictly follow the naming convention</span>
+        <span class="n">name_in_config</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_best_effort_to_get_raster_name_from_config</span><span class="p">(</span><span class="n">raster_name</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">name_in_config</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"Raster '</span><span class="si">{</span><span class="n">resolved_raster_name</span><span class="si">}</span><span class="s2">' not found in this model '</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">', but '</span><span class="si">{</span><span class="n">name_in_config</span><span class="si">}</span><span class="s2">' exists. Will use '</span><span class="si">{</span><span class="n">name_in_config</span><span class="si">}</span><span class="s2">' for now."</span>
+            <span class="p">)</span>
+            <span class="k">return</span> <span class="n">name_in_config</span>
 
         <span class="k">raise</span> <span class="ne">Exception</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"Time-dependent rasters (</span><span class="si">{</span><span class="n">resolved_raster_name</span><span class="si">}</span><span class="s2">) were not found in this model '</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">'.</span><span class="se">\n</span><span class="s2">"</span>
@@ -1091,7 +1224,58 @@
             <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">,</span><span class="w"> </span><span class="n">indent</span><span class="o">=</span><span class="mi">4</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
             <span class="k">raise</span> <span class="n">LayerNotFoundInModel</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"The layer(</span><span class="si">{</span><span class="n">layer_name</span><span class="si">}</span><span class="s2">) was not found in model(</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="si">}</span><span class="s2">)."</span>
-            <span class="p">)</span></div>
+            <span class="p">)</span>
+
+<div class="viewcode-block" id="PlateModel.get_supported_reference_frames">
+<a class="viewcode-back" href="../../generated/gplately.PlateModel.html#gplately.PlateModel.get_supported_reference_frames">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_supported_reference_frames</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">List</span><span class="p">[</span><span class="n">ReferenceFrame</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return the reference frames which this model supports.</span>
+
+<span class="sd">        If the model name ends with "pmag_ref", we will consider it as a PMAG reference frame model.</span>
+<span class="sd">        Otherwise, it is a mantle reference frame model by default.</span>
+
+<span class="sd">        If the model configuration has a `PmagReferenceFrameAnchorPID` attribute,</span>
+<span class="sd">        we will consider this model supports both PMAG and mantle reference frame,</span>
+<span class="sd">        such as Zahirovic2022 model. The same rotation files can be used for both reference frames,</span>
+<span class="sd">        but with different default anchor plate ID. For mantle reference frame, the anchor plate ID is usually 0.</span>
+<span class="sd">        For PMAG reference frame, the anchor plate ID is usually a non-zero integer defined</span>
+<span class="sd">        in the model configuration as `PmagReferenceFrameAnchorPID` attribute.</span>
+
+<span class="sd">        :returns: A list of supported reference frames.</span>
+<span class="sd">        :rtype: list[ReferenceFrame]</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s2">"_pmag_ref"</span><span class="p">):</span>
+            <span class="k">return</span> <span class="p">[</span><span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span><span class="p">]</span>
+
+        <span class="n">attrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Attributes"</span><span class="p">,</span> <span class="p">{})</span>
+        <span class="k">if</span> <span class="n">attrs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"PmagReferenceFrameAnchorPID"</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="p">[</span>
+                <span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">MantleReferenceFrame</span><span class="p">,</span>
+                <span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">PmagReferenceFrame</span><span class="p">,</span>
+            <span class="p">]</span>
+
+        <span class="k">return</span> <span class="p">[</span><span class="n">ReferenceFrame</span><span class="o">.</span><span class="n">MantleReferenceFrame</span><span class="p">]</span></div>
+
+
+<div class="viewcode-block" id="PlateModel.get_anchor_id_for_pmag_reference_frame">
+<a class="viewcode-back" href="../../generated/gplately.PlateModel.html#gplately.PlateModel.get_anchor_id_for_pmag_reference_frame">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_anchor_id_for_pmag_reference_frame</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Union</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="kc">None</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return the PMAG anchor plate ID when this model supports PMAG.</span>
+
+<span class="sd">        Models that expose PMAG through ``Attributes.PmagReferenceFrameAnchorPID``</span>
+<span class="sd">        return that configured anchor plate ID. Dedicated ``_pmag_ref`` models</span>
+<span class="sd">        use ``0`` as the implicit PMAG anchor plate ID. Mantle-only models</span>
+<span class="sd">        return ``None``.</span>
+
+<span class="sd">        :returns: PMAG anchor plate ID, or ``None`` when PMAG is unsupported.</span>
+<span class="sd">        :rtype: int or None</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">model_name</span><span class="o">.</span><span class="n">endswith</span><span class="p">(</span><span class="s2">"_pmag_ref"</span><span class="p">):</span>
+            <span class="k">return</span> <span class="mi">0</span>
+
+        <span class="n">attrs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"Attributes"</span><span class="p">,</span> <span class="p">{})</span>
+        <span class="k">return</span> <span class="n">attrs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"PmagReferenceFrameAnchorPID"</span><span class="p">)</span></div>
+</div>
 
 </pre></div>
 

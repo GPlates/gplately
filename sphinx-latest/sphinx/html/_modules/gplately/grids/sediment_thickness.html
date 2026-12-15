@@ -138,6 +138,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -304,136 +305,90 @@
     <span class="k">return</span> <span class="n">upscaled</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
-    <span class="n">flat_indices</span><span class="p">,</span>
-    <span class="n">point_lons</span><span class="p">,</span>
-    <span class="n">point_lats</span><span class="p">,</span>
-    <span class="n">point_ages</span><span class="p">,</span>
-    <span class="n">age_grid_time</span><span class="p">,</span>
-    <span class="n">num_output_points</span><span class="p">,</span>
-    <span class="n">rotation_model</span><span class="p">,</span>
-    <span class="n">proximity_features</span><span class="p">,</span>
-    <span class="n">topological_features</span><span class="p">,</span>
-    <span class="n">time_increment</span><span class="p">,</span>
-    <span class="n">max_reconstruction_time</span><span class="p">,</span>
-    <span class="n">distance_threshold_radians</span><span class="p">,</span>
-    <span class="n">shortest_path_grid</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-    <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
-<span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Reconstruct one age grid's ocean points backward through time, accumulating each</span>
-<span class="sd">    point's mean distance (km) to the nearest proximity feature over its lifetime.</span>
+<span class="c1"># Each task processes at least this many consecutive age grids, so that the work done once per</span>
+<span class="c1"># time step for all of them -- resolving topologies, reconstructing the proximity features,</span>
+<span class="c1"># building the obstacle grid and its distance grid -- is shared widely. From</span>
+<span class="c1"># ocean_basin_proximity.py's min_num_age_grids_per_task.</span>
+<span class="n">_MIN_AGE_GRIDS_PER_TASK</span> <span class="o">=</span> <span class="mi">10</span>
 
-<span class="sd">    Returns a 1-D array of length `num_output_points` (mean distance, NaN where a point never</span>
-<span class="sd">    contributed a sample -- e.g. it had no defined age).</span>
+<span class="c1"># The default memory limit is this fraction of the memory the process may use (see</span>
+<span class="c1"># gplately.utils.compute_resources.available_memory_bytes).</span>
+<span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">=</span> <span class="mf">0.75</span>
+
+<span class="c1"># A task's memory is estimated from these until it is measured, and is measured only when</span>
+<span class="c1"># these say memory might limit the plan. They are deliberately generous: the original</span>
+<span class="c1"># workflow's figure for a task's fixed cost (2.3 GB), and about 1.5 times the per-point costs</span>
+<span class="c1"># measured with pyGPlates 1.1 (126 bytes per point held, 600-700 more while stepping).</span>
+<span class="n">_GENEROUS_TASK_FIXED_BYTES</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">2.5e9</span><span class="p">)</span>
+<span class="n">_GENEROUS_HELD_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">200</span>
+<span class="n">_GENEROUS_STEP_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">1000</span>
+
+<span class="c1"># Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier</span>
+<span class="c1"># and the measured increase comes out near zero.</span>
+<span class="n">_MIN_HELD_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">100</span>
+<span class="n">_MIN_STEP_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">400</span>
+
+<span class="c1"># Measured memory figures go into the plan multiplied by this, for what measuring at one time</span>
+<span class="c1"># misses (topologies differ through time) and for the noise in measuring at all.</span>
+<span class="n">_MEMORY_SAFETY_FACTOR</span> <span class="o">=</span> <span class="mf">1.25</span>
+
+<span class="c1"># The main process holds about this many output-sized grids at once while it finishes each</span>
+<span class="c1"># age grid (filtering up, writing, and in simple_paleobathymetry() Steps 3, 1 and 4).</span>
+<span class="n">_PARENT_OUTPUT_GRIDS_HELD</span> <span class="o">=</span> <span class="mi">16</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_OceanBasinReconstruction</span><span class="p">(</span><span class="nb">object</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""One age grid's ocean points, reconstructed backward through time one step at a time.</span>
+
+<span class="sd">    Ported from the ``OceanBasinReconstruction`` class in ``proximity()`` of</span>
+<span class="sd">    predicting-sediment-thickness's ``ocean_basin_proximity.py``. Each point's distance to the</span>
+<span class="sd">    nearest proximity feature is summed over the time steps it exists in; a point is retired</span>
+<span class="sd">    when the topological model deactivates it, or when stepping back would go past the time</span>
+<span class="sd">    its crust formed at the ridge.</span>
 <span class="sd">    """</span>
-    <span class="c1"># Absolute time (Ma) at which each output grid point's crust formed at the ridge,</span>
-    <span class="c1"># indexed by its position in the full output grid (so it stays valid however the set of</span>
-    <span class="c1"># "currently active" points shrinks below).</span>
-    <span class="n">formation_time</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
-    <span class="n">formation_time</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">]</span> <span class="o">=</span> <span class="n">age_grid_time</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span>
-        <span class="n">point_ages</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span>
-    <span class="p">)</span>
 
-    <span class="n">sum_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
-    <span class="n">num_distance</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">num_output_points</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
-
-    <span class="n">current_points</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="n">pygplates</span><span class="o">.</span><span class="n">PointOnSphere</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">lat</span><span class="p">),</span> <span class="nb">float</span><span class="p">(</span><span class="n">lon</span><span class="p">))</span>
-        <span class="k">for</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">point_lons</span><span class="p">,</span> <span class="n">point_lats</span><span class="p">)</span>
-    <span class="p">]</span>
-    <span class="n">current_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">flat_indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
-
-    <span class="n">time_index</span> <span class="o">=</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">age_grid_time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
-    <span class="k">while</span> <span class="n">current_points</span><span class="p">:</span>
-        <span class="n">time</span> <span class="o">=</span> <span class="n">time_index</span> <span class="o">*</span> <span class="n">time_increment</span>
-        <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">time</span> <span class="o">&gt;</span> <span class="n">max_reconstruction_time</span><span class="p">:</span>
-            <span class="k">break</span>
-
-        <span class="c1"># Built once per time step; used below for point-stepping, and (if routing around</span>
-        <span class="c1"># continents) to also resolve plate-boundary obstacles at this time.</span>
-        <span class="n">topological_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">TopologicalModel</span><span class="p">(</span>
-            <span class="n">topological_features</span><span class="p">,</span> <span class="n">rotation_model</span>
-        <span class="p">)</span>
-
-        <span class="c1"># Reconstruct the (non-topological) proximity features to the current time.</span>
-        <span class="n">reconstructed_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
-            <span class="n">proximity_features</span><span class="p">,</span> <span class="n">rotation_model</span><span class="p">,</span> <span class="n">reconstructed_feature_geometries</span><span class="p">,</span> <span class="n">time</span>
-        <span class="p">)</span>
-        <span class="n">proximity_geometries</span> <span class="o">=</span> <span class="p">[</span>
-            <span class="n">reconstructed_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
-            <span class="k">for</span> <span class="n">reconstructed_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_feature_geometries</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">age_grid_filename</span><span class="p">,</span>
+        <span class="n">age_grid_time</span><span class="p">,</span>
+        <span class="n">flat_indices</span><span class="p">,</span>
+        <span class="n">lons</span><span class="p">,</span>
+        <span class="n">lats</span><span class="p">,</span>
+        <span class="n">ages</span><span class="p">,</span>
+        <span class="n">position</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">age_grid_filename</span> <span class="o">=</span> <span class="n">age_grid_filename</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">age_grid_time</span> <span class="o">=</span> <span class="n">age_grid_time</span>
+        <span class="c1"># Where this age grid is in its task's list of them.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">position</span> <span class="o">=</span> <span class="n">position</span>
+        <span class="c1"># Each point's position in the full (flattened) grid of points.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">flat_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">flat_indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+        <span class="c1"># When each point's crust formed at the ridge (Ma).</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">formation_time</span> <span class="o">=</span> <span class="n">age_grid_time</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">ages</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">sum_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">num_distances</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+        <span class="c1"># The still-active points, and their positions in the arrays above.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">current_points</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">pygplates</span><span class="o">.</span><span class="n">PointOnSphere</span><span class="p">(</span><span class="nb">float</span><span class="p">(</span><span class="n">lat</span><span class="p">),</span> <span class="nb">float</span><span class="p">(</span><span class="n">lon</span><span class="p">))</span>
+            <span class="k">for</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">lons</span><span class="p">,</span> <span class="n">lats</span><span class="p">)</span>
         <span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">current_positions</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
 
-        <span class="k">if</span> <span class="n">shortest_path_grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="c1"># Distance routed *around* continent obstacles, at this reconstruction time.</span>
-            <span class="n">obstacle_geometries</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="n">reconstructed_obstacle_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
-            <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
-                <span class="n">continent_obstacle_features</span><span class="p">,</span>
-                <span class="n">rotation_model</span><span class="p">,</span>
-                <span class="n">reconstructed_obstacle_feature_geometries</span><span class="p">,</span>
-                <span class="n">time</span><span class="p">,</span>
-            <span class="p">)</span>
-            <span class="n">obstacle_geometries</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span>
-                <span class="n">reconstructed_obstacle_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
-                <span class="k">for</span> <span class="n">reconstructed_obstacle_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_obstacle_feature_geometries</span>
-            <span class="p">)</span>
-            <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">:</span>
-                <span class="k">for</span> <span class="p">(</span>
-                    <span class="n">resolved_topological_section</span>
-                <span class="p">)</span> <span class="ow">in</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span>
-                    <span class="n">time</span>
-                <span class="p">)</span><span class="o">.</span><span class="n">get_resolved_topological_sections</span><span class="p">():</span>
-                    <span class="k">if</span> <span class="p">(</span>
-                        <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
-                        <span class="ow">not</span> <span class="ow">in</span> <span class="n">plate_boundary_obstacle_feature_types</span>
-                    <span class="p">):</span>
-                        <span class="k">continue</span>
-                    <span class="k">for</span> <span class="p">(</span>
-                        <span class="n">shared_sub_segment</span>
-                    <span class="p">)</span> <span class="ow">in</span> <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">():</span>
-                        <span class="n">obstacle_geometries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                            <span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">()</span>
-                        <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">is_active</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">current_points</span><span class="p">)</span>
 
-            <span class="n">obstacle_grid</span> <span class="o">=</span> <span class="n">shortest_path_grid</span><span class="o">.</span><span class="n">create_obstacle_grid</span><span class="p">(</span><span class="n">obstacle_geometries</span><span class="p">)</span>
-            <span class="n">shortest_path_distance_grid</span> <span class="o">=</span> <span class="n">obstacle_grid</span><span class="o">.</span><span class="n">create_distance_grid</span><span class="p">(</span>
-                <span class="n">proximity_geometries</span><span class="p">,</span> <span class="n">distance_threshold_radians</span>
-            <span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">add_distances</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">distances_radians</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Add one distance per current point (radians, in the order of `current_points`)."""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">sum_distance_km</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">current_positions</span><span class="p">]</span> <span class="o">+=</span> <span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">distances_radians</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+            <span class="o">*</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">num_distances</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">current_positions</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
 
-            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">current_points</span><span class="p">):</span>
-                <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">shortest_path_distance_grid</span><span class="o">.</span><span class="n">shortest_distance</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">distance_radians</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-                    <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span>
-                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
-                <span class="n">sum_distance_km</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="p">(</span>
-                    <span class="n">distance_radians</span> <span class="o">*</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
-                <span class="p">)</span>
-                <span class="n">num_distance</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="c1"># Distance (great circle) from each currently-active point to the nearest proximity</span>
-            <span class="c1"># geometry, at this reconstruction time.</span>
-            <span class="n">closest_geometries</span> <span class="o">=</span> <span class="n">find_closest_geometries_to_points</span><span class="p">(</span>
-                <span class="n">current_points</span><span class="p">,</span>
-                <span class="n">proximity_geometries</span><span class="p">,</span>
-                <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">distance_threshold_radians</span><span class="p">,</span>
-            <span class="p">)</span>
-            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">closest_geometry</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">closest_geometries</span><span class="p">):</span>
-                <span class="n">distance_radians</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">closest_geometry</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">closest_geometry</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span>
-                <span class="p">)</span>
-                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
-                <span class="n">sum_distance_km</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="p">(</span>
-                    <span class="n">distance_radians</span> <span class="o">*</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
-                <span class="p">)</span>
-                <span class="n">num_distance</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
-
-        <span class="c1"># Step the still-active points back one time increment (younger to older); drop any</span>
-        <span class="c1"># that the topological model deactivates, or that reach their formation time.</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">reconstruct_time_step</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">topological_model</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Reconstruct the current points from `time` back to ``time + time_increment``."""</span>
         <span class="n">reconstructed_time_span</span> <span class="o">=</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">reconstruct_geometry</span><span class="p">(</span>
-            <span class="n">current_points</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">current_points</span><span class="p">,</span>
             <span class="n">initial_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
             <span class="n">oldest_time</span><span class="o">=</span><span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span><span class="p">,</span>
             <span class="n">youngest_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
@@ -445,26 +400,543 @@
         <span class="p">)</span>
 
         <span class="n">next_points</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">next_indices</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">if</span> <span class="n">reconstructed_points</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">reconstructed_points</span><span class="p">):</span>
+        <span class="n">next_positions</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">if</span> <span class="n">reconstructed_points</span><span class="p">:</span>  <span class="c1"># None if every point was deactivated</span>
+            <span class="k">for</span> <span class="n">point</span><span class="p">,</span> <span class="n">position</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">reconstructed_points</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">current_positions</span><span class="p">):</span>
                 <span class="k">if</span> <span class="n">point</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                     <span class="k">continue</span>
-                <span class="n">flat_index</span> <span class="o">=</span> <span class="n">current_indices</span><span class="p">[</span><span class="n">point_index</span><span class="p">]</span>
-                <span class="k">if</span> <span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span> <span class="o">&gt;</span> <span class="n">formation_time</span><span class="p">[</span><span class="n">flat_index</span><span class="p">]:</span>
+                <span class="k">if</span> <span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span> <span class="o">&gt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">formation_time</span><span class="p">[</span><span class="n">position</span><span class="p">]:</span>
                     <span class="k">continue</span>
                 <span class="n">next_points</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
-                <span class="n">next_indices</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">flat_index</span><span class="p">)</span>
+                <span class="n">next_positions</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">position</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">current_points</span> <span class="o">=</span> <span class="n">next_points</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">current_positions</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">next_positions</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
 
-        <span class="n">current_points</span> <span class="o">=</span> <span class="n">next_points</span>
-        <span class="n">current_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">next_indices</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"int64"</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">mean_distances</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">num_points</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Each point's mean distance (km) in the full grid of points; NaN where none."""</span>
+        <span class="n">means</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+        <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">errstate</span><span class="p">(</span><span class="n">invalid</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">):</span>
+            <span class="n">means</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">flat_indices</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">num_distances</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">sum_distance_km</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">num_distances</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span>
+                <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">means</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The points (indices into the flattened grid) where an age grid has an age, and the ages."""</span>
+    <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+        <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+    <span class="p">)</span>
+    <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
+        <span class="n">lon_flat</span><span class="p">,</span>
+        <span class="n">lat_flat</span><span class="p">,</span>
+        <span class="n">age_grid</span><span class="p">,</span>
+        <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
+        <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its</span>
+        <span class="c1"># sign, since that is how sample_grid() knows the row order of the grid.</span>
+        <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+    <span class="n">flat_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ages</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_resolve_proximity_geometries</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">time</span><span class="p">):</span>
+    <span class="n">reconstructed_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
+        <span class="n">setup</span><span class="p">[</span><span class="s2">"proximity_features"</span><span class="p">],</span>
+        <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">],</span>
+        <span class="n">reconstructed_feature_geometries</span><span class="p">,</span>
+        <span class="n">time</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="p">[</span>
+        <span class="n">reconstructed_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">reconstructed_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_feature_geometries</span>
+    <span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_create_shortest_path_distance_grid</span><span class="p">(</span>
+    <span class="n">setup</span><span class="p">,</span> <span class="n">shortest_path_grid</span><span class="p">,</span> <span class="n">topological_model</span><span class="p">,</span> <span class="n">proximity_geometries</span><span class="p">,</span> <span class="n">time</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Distances to the proximity geometries routed around obstacles, at one time.</span>
+
+<span class="sd">    The obstacles are the continents, reconstructed, plus the plate boundary sections of the</span>
+<span class="sd">    requested feature types.</span>
+<span class="sd">    """</span>
+    <span class="n">reconstructed_obstacle_feature_geometries</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">pygplates</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span>
+        <span class="n">setup</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">],</span>
+        <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">],</span>
+        <span class="n">reconstructed_obstacle_feature_geometries</span><span class="p">,</span>
+        <span class="n">time</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">obstacle_geometries</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">reconstructed_obstacle_feature_geometry</span><span class="o">.</span><span class="n">get_reconstructed_geometry</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">reconstructed_obstacle_feature_geometry</span> <span class="ow">in</span> <span class="n">reconstructed_obstacle_feature_geometries</span>
+    <span class="p">]</span>
+    <span class="n">plate_boundary_obstacle_feature_types</span> <span class="o">=</span> <span class="n">setup</span><span class="p">[</span>
+        <span class="s2">"plate_boundary_obstacle_feature_types"</span>
+    <span class="p">]</span>
+    <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">resolved_topological_section</span> <span class="ow">in</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span>
+            <span class="n">time</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">get_resolved_topological_sections</span><span class="p">():</span>
+            <span class="k">if</span> <span class="p">(</span>
+                <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
+                <span class="ow">not</span> <span class="ow">in</span> <span class="n">plate_boundary_obstacle_feature_types</span>
+            <span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="k">for</span> <span class="p">(</span>
+                <span class="n">shared_sub_segment</span>
+            <span class="p">)</span> <span class="ow">in</span> <span class="n">resolved_topological_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">():</span>
+                <span class="n">obstacle_geometries</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">())</span>
+
+    <span class="n">obstacle_grid</span> <span class="o">=</span> <span class="n">shortest_path_grid</span><span class="o">.</span><span class="n">create_obstacle_grid</span><span class="p">(</span><span class="n">obstacle_geometries</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">obstacle_grid</span><span class="o">.</span><span class="n">create_distance_grid</span><span class="p">(</span>
+        <span class="n">proximity_geometries</span><span class="p">,</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"distance_threshold_radians"</span><span class="p">]</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_distance_task</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">age_grids</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Mean distances for a batch of age grids, sharing one pass back through time.</span>
+
+<span class="sd">    Ported from ``proximity()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.</span>
+<span class="sd">    Age grids join as the pass reaches their time, and leave when all their points have</span>
+<span class="sd">    retired. At each time step the work that does not depend on the points -- building the</span>
+<span class="sd">    topological model, reconstructing the proximity features, and (when routing around</span>
+<span class="sd">    continents) building the obstacle grid and its distance grid -- is done once and shared by</span>
+<span class="sd">    every age grid then active. That is the point of batching: the age grids of nearby times</span>
+<span class="sd">    overlap for most of their pass.</span>
+
+<span class="sd">    Runs in the main process or in a worker process, so it takes only what pickles: `setup`, a</span>
+<span class="sd">    dict of the loaded features and parameters (see `_distance_grids`), and `age_grids`, a list</span>
+<span class="sd">    of ``(age_grid_filename, time)`` sorted by time.</span>
+
+<span class="sd">    Returns a list of ``(age_grid_filename, time, mean_distances)``, in the order of</span>
+<span class="sd">    `age_grids`, where `mean_distances` is each point's lifetime-mean distance (km) in the</span>
+<span class="sd">    flattened grid of points at ``setup["point_spacing"]``, NaN where there is none.</span>
+<span class="sd">    """</span>
+    <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"point_spacing"</span><span class="p">])</span>
+    <span class="n">num_points</span> <span class="o">=</span> <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span>
+    <span class="n">time_increment</span> <span class="o">=</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"time_increment"</span><span class="p">]</span>
+    <span class="n">max_reconstruction_time</span> <span class="o">=</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"max_reconstruction_time"</span><span class="p">]</span>
+    <span class="n">shortest_path_grid</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">shortest_path</span><span class="o">.</span><span class="n">Grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">])</span>
+        <span class="k">if</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="k">else</span> <span class="kc">None</span>
+    <span class="p">)</span>
+
+    <span class="c1"># Each age grid joins at the first time step at or after its time, as when it ran alone.</span>
+    <span class="c1"># (Results are kept by position in `age_grids`, which stays distinct even if two age</span>
+    <span class="c1"># grids were given the same time.)</span>
+    <span class="n">pending</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="p">(</span><span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">),</span> <span class="n">position</span><span class="p">,</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">position</span><span class="p">,</span> <span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">age_grids</span><span class="p">)</span>
+    <span class="p">]</span>
+    <span class="n">pending</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+    <span class="n">active</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">mean_distances</span> <span class="o">=</span> <span class="p">{}</span>
+
+    <span class="n">time_index</span> <span class="o">=</span> <span class="n">pending</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span> <span class="k">if</span> <span class="n">pending</span> <span class="k">else</span> <span class="mi">0</span>
+    <span class="k">while</span> <span class="n">pending</span> <span class="ow">or</span> <span class="n">active</span><span class="p">:</span>
+        <span class="n">time</span> <span class="o">=</span> <span class="n">time_index</span> <span class="o">*</span> <span class="n">time_increment</span>
+        <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">time</span> <span class="o">&gt;</span> <span class="n">max_reconstruction_time</span><span class="p">:</span>
+            <span class="k">break</span>
+
+        <span class="k">while</span> <span class="n">pending</span> <span class="ow">and</span> <span class="n">pending</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span> <span class="o">&lt;=</span> <span class="n">time_index</span><span class="p">:</span>
+            <span class="n">_</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="o">=</span> <span class="n">pending</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span>
+            <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">)</span>
+            <span class="n">reconstruction</span> <span class="o">=</span> <span class="n">_OceanBasinReconstruction</span><span class="p">(</span>
+                <span class="n">filename</span><span class="p">,</span>
+                <span class="n">age_grid_time</span><span class="p">,</span>
+                <span class="n">flat_indices</span><span class="p">,</span>
+                <span class="n">lon_flat</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">],</span>
+                <span class="n">lat_flat</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">],</span>
+                <span class="n">ages</span><span class="p">,</span>
+                <span class="n">position</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">active</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">reconstruction</span><span class="p">)</span>
+        <span class="n">active_now</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">reconstruction</span> <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active</span> <span class="k">if</span> <span class="n">reconstruction</span><span class="o">.</span><span class="n">is_active</span><span class="p">()</span>
+        <span class="p">]</span>
+        <span class="k">if</span> <span class="n">active_now</span><span class="p">:</span>
+            <span class="c1"># Built each time step rather than once, as the original does: a topological</span>
+            <span class="c1"># model caches every snapshot it resolves, about 1 GB over a full time range.</span>
+            <span class="n">topological_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">TopologicalModel</span><span class="p">(</span>
+                <span class="n">setup</span><span class="p">[</span><span class="s2">"topological_features"</span><span class="p">],</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">]</span>
+            <span class="p">)</span>
+            <span class="n">proximity_geometries</span> <span class="o">=</span> <span class="n">_resolve_proximity_geometries</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span>
+
+            <span class="k">if</span> <span class="n">shortest_path_grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">distance_grid</span> <span class="o">=</span> <span class="n">_create_shortest_path_distance_grid</span><span class="p">(</span>
+                    <span class="n">setup</span><span class="p">,</span>
+                    <span class="n">shortest_path_grid</span><span class="p">,</span>
+                    <span class="n">topological_model</span><span class="p">,</span>
+                    <span class="n">proximity_geometries</span><span class="p">,</span>
+                    <span class="n">time</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active_now</span><span class="p">:</span>
+                    <span class="n">distances</span> <span class="o">=</span> <span class="p">[</span>
+                        <span class="n">distance_grid</span><span class="o">.</span><span class="n">shortest_distance</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
+                        <span class="k">for</span> <span class="n">point</span> <span class="ow">in</span> <span class="n">reconstruction</span><span class="o">.</span><span class="n">current_points</span>
+                    <span class="p">]</span>
+                    <span class="c1"># None: unreachable around the obstacles, or beyond the threshold.</span>
+                    <span class="n">reconstruction</span><span class="o">.</span><span class="n">add_distances</span><span class="p">(</span>
+                        <span class="p">[</span><span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="k">if</span> <span class="n">d</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">d</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">distances</span><span class="p">]</span>
+                    <span class="p">)</span>
+                <span class="k">del</span> <span class="n">distance_grid</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active_now</span><span class="p">:</span>
+                    <span class="n">closest_geometries</span> <span class="o">=</span> <span class="n">find_closest_geometries_to_points</span><span class="p">(</span>
+                        <span class="n">reconstruction</span><span class="o">.</span><span class="n">current_points</span><span class="p">,</span>
+                        <span class="n">proximity_geometries</span><span class="p">,</span>
+                        <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">setup</span><span class="p">[</span><span class="s2">"distance_threshold_radians"</span><span class="p">],</span>
+                    <span class="p">)</span>
+                    <span class="c1"># None: beyond the threshold.</span>
+                    <span class="n">reconstruction</span><span class="o">.</span><span class="n">add_distances</span><span class="p">(</span>
+                        <span class="p">[</span>
+                            <span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="k">if</span> <span class="n">closest</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">closest</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+                            <span class="k">for</span> <span class="n">closest</span> <span class="ow">in</span> <span class="n">closest_geometries</span>
+                        <span class="p">]</span>
+                    <span class="p">)</span>
+
+            <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active_now</span><span class="p">:</span>
+                <span class="n">reconstruction</span><span class="o">.</span><span class="n">reconstruct_time_step</span><span class="p">(</span>
+                    <span class="n">topological_model</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">time_increment</span>
+                <span class="p">)</span>
+            <span class="k">del</span> <span class="n">topological_model</span><span class="p">,</span> <span class="n">proximity_geometries</span>
+
+        <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="p">[</span><span class="n">r</span> <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="n">active</span> <span class="k">if</span> <span class="ow">not</span> <span class="n">r</span><span class="o">.</span><span class="n">is_active</span><span class="p">()]:</span>
+            <span class="n">mean_distances</span><span class="p">[</span><span class="n">reconstruction</span><span class="o">.</span><span class="n">position</span><span class="p">]</span> <span class="o">=</span> <span class="n">reconstruction</span><span class="o">.</span><span class="n">mean_distances</span><span class="p">(</span>
+                <span class="n">num_points</span>
+            <span class="p">)</span>
+            <span class="n">active</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">reconstruction</span><span class="p">)</span>
         <span class="n">time_index</span> <span class="o">+=</span> <span class="mi">1</span>
 
-    <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">errstate</span><span class="p">(</span><span class="n">invalid</span><span class="o">=</span><span class="s2">"ignore"</span><span class="p">):</span>
-        <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
-            <span class="n">num_distance</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="n">sum_distance_km</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">num_distance</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+    <span class="c1"># Stopped at max_reconstruction_time: what is still active keeps what it has, and an age</span>
+    <span class="c1"># grid whose time is beyond it got no distances at all.</span>
+    <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active</span><span class="p">:</span>
+        <span class="n">mean_distances</span><span class="p">[</span><span class="n">reconstruction</span><span class="o">.</span><span class="n">position</span><span class="p">]</span> <span class="o">=</span> <span class="n">reconstruction</span><span class="o">.</span><span class="n">mean_distances</span><span class="p">(</span>
+            <span class="n">num_points</span>
         <span class="p">)</span>
-    <span class="k">return</span> <span class="n">mean_distance_km</span>
+    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">position</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">pending</span><span class="p">:</span>
+        <span class="n">mean_distances</span><span class="p">[</span><span class="n">position</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">num_points</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="p">[</span>
+        <span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distances</span><span class="p">[</span><span class="n">position</span><span class="p">])</span>
+        <span class="k">for</span> <span class="n">position</span><span class="p">,</span> <span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">age_grids</span><span class="p">)</span>
+    <span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_measure_task_memory</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Measure what a task needs, where tasks run (a worker process or the main process).</span>
+
+<span class="sd">    Builds what a task builds for one time step -- the topological model and a snapshot, the</span>
+<span class="sd">    reconstructed proximity features and, when routing around continents, the obstacle grid</span>
+<span class="sd">    and its distance grid -- then one age grid's points, then steps them back one time step,</span>
+<span class="sd">    measuring the process's memory after each.</span>
+
+<span class="sd">    Returns ``(memory_at_start, memory_after_setup, held_bytes_per_point,</span>
+<span class="sd">    step_bytes_per_point)``. In a worker, `memory_after_setup` is a task's whole fixed cost</span>
+<span class="sd">    (the worker's interpreter and imports included); in the main process, the fixed cost is</span>
+<span class="sd">    the difference from `memory_at_start`.</span>
+<span class="sd">    """</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">process_memory_bytes</span>
+
+    <span class="n">memory_at_start</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+    <span class="n">time_increment</span> <span class="o">=</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"time_increment"</span><span class="p">]</span>
+    <span class="n">time</span> <span class="o">=</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">age_grid_time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span> <span class="o">*</span> <span class="n">time_increment</span>
+
+    <span class="n">topological_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">TopologicalModel</span><span class="p">(</span>
+        <span class="n">setup</span><span class="p">[</span><span class="s2">"topological_features"</span><span class="p">],</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">]</span>
+    <span class="p">)</span>
+    <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
+    <span class="n">proximity_geometries</span> <span class="o">=</span> <span class="n">_resolve_proximity_geometries</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span>
+    <span class="n">distance_grid</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">distance_grid</span> <span class="o">=</span> <span class="n">_create_shortest_path_distance_grid</span><span class="p">(</span>
+            <span class="n">setup</span><span class="p">,</span>
+            <span class="n">shortest_path</span><span class="o">.</span><span class="n">Grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">]),</span>
+            <span class="n">topological_model</span><span class="p">,</span>
+            <span class="n">proximity_geometries</span><span class="p">,</span>
+            <span class="n">time</span><span class="p">,</span>
+        <span class="p">)</span>
+    <span class="n">memory_after_setup</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+
+    <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"point_spacing"</span><span class="p">])</span>
+    <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">)</span>
+    <span class="c1"># A sample is enough to measure per-point costs, and keeps this quick at fine spacings.</span>
+    <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span> <span class="o">=</span> <span class="n">flat_indices</span><span class="p">[:</span><span class="mi">200_000</span><span class="p">],</span> <span class="n">ages</span><span class="p">[:</span><span class="mi">200_000</span><span class="p">]</span>
+    <span class="n">num_points</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+    <span class="n">memory_before_points</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+    <span class="n">reconstruction</span> <span class="o">=</span> <span class="n">_OceanBasinReconstruction</span><span class="p">(</span>
+        <span class="n">age_grid_filename</span><span class="p">,</span>
+        <span class="n">age_grid_time</span><span class="p">,</span>
+        <span class="n">flat_indices</span><span class="p">,</span>
+        <span class="n">lon_flat</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">],</span>
+        <span class="n">lat_flat</span><span class="p">[</span><span class="n">flat_indices</span><span class="p">],</span>
+        <span class="n">ages</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">memory_after_points</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+    <span class="c1"># Kept alive, as they are while a time step is in progress.</span>
+    <span class="n">reconstructed_time_span</span> <span class="o">=</span> <span class="n">topological_model</span><span class="o">.</span><span class="n">reconstruct_geometry</span><span class="p">(</span>
+        <span class="n">reconstruction</span><span class="o">.</span><span class="n">current_points</span><span class="p">,</span>
+        <span class="n">initial_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
+        <span class="n">oldest_time</span><span class="o">=</span><span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span><span class="p">,</span>
+        <span class="n">youngest_time</span><span class="o">=</span><span class="n">time</span><span class="p">,</span>
+        <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+        <span class="n">deactivate_points</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">reconstructed_points</span> <span class="o">=</span> <span class="n">reconstructed_time_span</span><span class="o">.</span><span class="n">get_geometry_points</span><span class="p">(</span>
+        <span class="n">time</span> <span class="o">+</span> <span class="n">time_increment</span><span class="p">,</span> <span class="n">return_inactive_points</span><span class="o">=</span><span class="kc">True</span>
+    <span class="p">)</span>
+    <span class="n">memory_after_step</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+    <span class="k">del</span> <span class="n">reconstructed_time_span</span><span class="p">,</span> <span class="n">reconstructed_points</span><span class="p">,</span> <span class="n">reconstruction</span><span class="p">,</span> <span class="n">distance_grid</span>
+
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">memory_at_start</span><span class="p">,</span>
+        <span class="n">memory_after_setup</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">memory_after_points</span> <span class="o">-</span> <span class="n">memory_before_points</span><span class="p">)</span> <span class="o">/</span> <span class="n">num_points</span><span class="p">,</span>
+        <span class="p">(</span><span class="n">memory_after_step</span> <span class="o">-</span> <span class="n">memory_after_points</span><span class="p">)</span> <span class="o">/</span> <span class="n">num_points</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">_DistanceTaskPlan</span><span class="p">(</span><span class="nb">object</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""How to split age grids into tasks, and how many processes to run them on."""</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">,</span> <span class="n">num_workers</span><span class="p">,</span> <span class="n">task_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">batch_size</span> <span class="o">=</span> <span class="n">batch_size</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">=</span> <span class="n">num_workers</span>
+        <span class="c1"># The largest task's estimated memory, with its results waiting in the main process.</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">=</span> <span class="n">task_bytes</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">budget_bytes</span>
+
+    <span class="nd">@property</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">fits</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">&lt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">budget_bytes</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_plan_distance_tasks</span><span class="p">(</span>
+    <span class="n">point_counts</span><span class="p">,</span>
+    <span class="n">max_workers</span><span class="p">,</span>
+    <span class="n">budget_bytes</span><span class="p">,</span>
+    <span class="n">task_fixed_bytes</span><span class="p">,</span>
+    <span class="n">held_bytes_per_point</span><span class="p">,</span>
+    <span class="n">step_bytes_per_point</span><span class="p">,</span>
+    <span class="n">result_bytes_per_age_grid</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">min_age_grids_per_task</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Choose how many consecutive age grids each task takes, and how many processes run.</span>
+
+<span class="sd">    Sharing a pass back through time saves work, but only within a task, so bigger tasks do</span>
+<span class="sd">    less work in all; more processes finish sooner. Following ocean_basin_proximity.py's</span>
+<span class="sd">    ``generate_and_write_proximity_data_parallel()``, a task takes at least</span>
+<span class="sd">    `min_age_grids_per_task` age grids, and no more than gives each process two tasks (which</span>
+<span class="sd">    balances processes whose tasks take different times) -- but only where there are enough</span>
+<span class="sd">    age grids to give every process a task that size. Otherwise each process gets one task,</span>
+<span class="sd">    since a process left idle costs more than the sharing it would save: at the default</span>
+<span class="sd">    spacings a point's own work is comparable to the work each time step shares. One process</span>
+<span class="sd">    takes every age grid in one task.</span>
+
+<span class="sd">    Then memory. A process holds a task's points (every point of its age grids at once), the</span>
+<span class="sd">    extra while stepping its largest age grid back, and its results; and the results of a</span>
+<span class="sd">    finished task can wait in the main process until it gets to them, so they count twice. If</span>
+<span class="sd">    the processes would exceed `budget_bytes`, fewer run (and the tasks are chosen again for</span>
+<span class="sd">    that many); if even one is too big, its tasks take fewer age grids.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    point_counts : sequence of int</span>
+<span class="sd">        Each age grid's number of ocean points, in the order the tasks take them.</span>
+<span class="sd">    max_workers : int</span>
+<span class="sd">        The most processes to run.</span>
+<span class="sd">    budget_bytes : float</span>
+<span class="sd">        The memory the processes, and the results waiting for the main process, may use.</span>
+<span class="sd">    task_fixed_bytes, held_bytes_per_point, step_bytes_per_point : float</span>
+<span class="sd">        A task's memory before any age grid, per point held, and per point extra while a</span>
+<span class="sd">        point is stepped back.</span>
+<span class="sd">    result_bytes_per_age_grid : float, optional</span>
+<span class="sd">        The memory of one age grid's result (the mean distances over the whole grid of</span>
+<span class="sd">        points).</span>
+<span class="sd">    min_age_grids_per_task : int, optional</span>
+<span class="sd">        Defaults to ``_MIN_AGE_GRIDS_PER_TASK``.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">min_age_grids_per_task</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">min_age_grids_per_task</span> <span class="o">=</span> <span class="n">_MIN_AGE_GRIDS_PER_TASK</span>
+    <span class="n">num_age_grids</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">point_counts</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">num_age_grids</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_DistanceTaskPlan</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="n">budget_bytes</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">bytes_per_process</span><span class="p">(</span><span class="n">batch_size</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""The largest task's memory, plus its results waiting in the main process."""</span>
+        <span class="n">largest</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">num_age_grids</span><span class="p">,</span> <span class="n">batch_size</span><span class="p">):</span>
+            <span class="n">counts</span> <span class="o">=</span> <span class="n">point_counts</span><span class="p">[</span><span class="n">start</span> <span class="p">:</span> <span class="n">start</span> <span class="o">+</span> <span class="n">batch_size</span><span class="p">]</span>
+            <span class="n">largest</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
+                <span class="n">largest</span><span class="p">,</span>
+                <span class="n">task_fixed_bytes</span>
+                <span class="o">+</span> <span class="n">held_bytes_per_point</span> <span class="o">*</span> <span class="nb">sum</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
+                <span class="o">+</span> <span class="n">step_bytes_per_point</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="n">counts</span><span class="p">)</span>
+                <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">result_bytes_per_age_grid</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">counts</span><span class="p">),</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">largest</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">batch_size_for</span><span class="p">(</span><span class="n">num_workers</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">num_age_grids</span>
+        <span class="k">if</span> <span class="n">num_age_grids</span> <span class="o">&gt;=</span> <span class="n">num_workers</span> <span class="o">*</span> <span class="n">min_age_grids_per_task</span><span class="p">:</span>
+            <span class="k">return</span> <span class="nb">max</span><span class="p">(</span>
+                <span class="n">min_age_grids_per_task</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="n">num_age_grids</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">num_workers</span><span class="p">))</span>
+            <span class="p">)</span>
+        <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="n">num_age_grids</span> <span class="o">/</span> <span class="n">num_workers</span><span class="p">)</span>
+
+    <span class="n">workers</span> <span class="o">=</span> <span class="n">max_workers</span>
+    <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
+        <span class="n">batch_size</span> <span class="o">=</span> <span class="n">batch_size_for</span><span class="p">(</span><span class="n">workers</span><span class="p">)</span>
+        <span class="n">num_workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">workers</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="n">num_age_grids</span> <span class="o">/</span> <span class="n">batch_size</span><span class="p">))</span>
+        <span class="n">process_bytes</span> <span class="o">=</span> <span class="n">bytes_per_process</span><span class="p">(</span><span class="n">batch_size</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">num_workers</span> <span class="o">*</span> <span class="n">process_bytes</span> <span class="o">&lt;=</span> <span class="n">budget_bytes</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_DistanceTaskPlan</span><span class="p">(</span>
+                <span class="n">batch_size</span><span class="p">,</span> <span class="n">num_workers</span><span class="p">,</span> <span class="n">process_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span>
+            <span class="p">)</span>
+        <span class="n">fitting_workers</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">budget_bytes</span> <span class="o">//</span> <span class="n">process_bytes</span><span class="p">)</span>
+        <span class="k">if</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">fitting_workers</span> <span class="o">&lt;</span> <span class="n">num_workers</span><span class="p">:</span>
+            <span class="c1"># Fewer processes, each with the tasks chosen for that many. (Strictly fewer</span>
+            <span class="c1"># each time round, so this ends.)</span>
+            <span class="n">workers</span> <span class="o">=</span> <span class="n">fitting_workers</span>
+            <span class="k">continue</span>
+        <span class="k">if</span> <span class="n">num_workers</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="n">workers</span> <span class="o">=</span> <span class="mi">1</span>
+            <span class="k">continue</span>
+        <span class="c1"># One process, and even its task is too big: smaller tasks.</span>
+        <span class="k">while</span> <span class="n">batch_size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">process_bytes</span> <span class="o">&gt;</span> <span class="n">budget_bytes</span><span class="p">:</span>
+            <span class="n">batch_size</span> <span class="o">-=</span> <span class="mi">1</span>
+            <span class="n">process_bytes</span> <span class="o">=</span> <span class="n">bytes_per_process</span><span class="p">(</span><span class="n">batch_size</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">_DistanceTaskPlan</span><span class="p">(</span><span class="n">batch_size</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">process_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_choose_distance_tasks</span><span class="p">(</span>
+    <span class="n">setup</span><span class="p">,</span>
+    <span class="n">age_grid_point_counts</span><span class="p">,</span>
+    <span class="n">max_workers</span><span class="p">,</span>
+    <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+    <span class="n">num_points</span><span class="p">,</span>
+    <span class="n">num_output_points</span><span class="p">,</span>
+    <span class="n">kept_output_grids</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Plan the tasks for `_distance_grids`, measuring memory only if it might matter.</span>
+
+<span class="sd">    `age_grid_point_counts` is a list of ``(age_grid_filename, time, num_ocean_points)``</span>
+<span class="sd">    sorted by time; `num_points` is the size of the grid of points distances are computed at,</span>
+<span class="sd">    and `num_output_points` the size of the output grids, of which the caller keeps</span>
+<span class="sd">    `kept_output_grids` (returning them) until the end. Returns ``(plan, tasks)``, where</span>
+<span class="sd">    `tasks` is a list of lists of ``(age_grid_filename, time)``.</span>
+<span class="sd">    """</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">available_memory_bytes</span><span class="p">,</span> <span class="n">process_memory_bytes</span>
+
+    <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">*</span> <span class="mf">1e9</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">*</span> <span class="n">available_memory_bytes</span><span class="p">()</span>
+    <span class="c1"># What the main process already uses, what it holds while finishing each grid, and the</span>
+    <span class="c1"># grids its caller keeps.</span>
+    <span class="n">parent_bytes</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span> <span class="o">+</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">num_output_points</span> <span class="o">*</span> <span class="p">(</span>
+        <span class="n">_PARENT_OUTPUT_GRIDS_HELD</span> <span class="o">+</span> <span class="n">kept_output_grids</span>
+    <span class="p">)</span>
+    <span class="n">budget_bytes</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">limit_bytes</span> <span class="o">-</span> <span class="n">parent_bytes</span><span class="p">)</span>
+
+    <span class="n">point_counts</span> <span class="o">=</span> <span class="p">[</span><span class="n">count</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">count</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span><span class="p">]</span>
+    <span class="n">result_bytes_per_age_grid</span> <span class="o">=</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">num_points</span>
+    <span class="n">plan</span> <span class="o">=</span> <span class="n">_plan_distance_tasks</span><span class="p">(</span>
+        <span class="n">point_counts</span><span class="p">,</span>
+        <span class="n">max_workers</span><span class="p">,</span>
+        <span class="n">budget_bytes</span><span class="p">,</span>
+        <span class="n">_GENEROUS_TASK_FIXED_BYTES</span><span class="p">,</span>
+        <span class="n">_GENEROUS_HELD_BYTES_PER_POINT</span><span class="p">,</span>
+        <span class="n">_GENEROUS_STEP_BYTES_PER_POINT</span><span class="p">,</span>
+        <span class="n">result_bytes_per_age_grid</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">unconstrained</span> <span class="o">=</span> <span class="n">_plan_distance_tasks</span><span class="p">(</span>
+        <span class="n">point_counts</span><span class="p">,</span> <span class="n">max_workers</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">),</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span>
+    <span class="p">)</span>
+    <span class="n">measured</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="n">measured_in_workers</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">fits</span> <span class="ow">or</span> <span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">)</span> <span class="o">!=</span> <span class="p">(</span>
+        <span class="n">unconstrained</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span>
+        <span class="n">unconstrained</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="c1"># Memory might limit the plan, or the estimate says it will not fit: measure what a</span>
+        <span class="c1"># task needs rather than guess.</span>
+        <span class="c1"># The age grid with the most points, so per-point costs are measured on plenty.</span>
+        <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span>
+            <span class="n">age_grid_point_counts</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">unconstrained</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="c1"># In a worker, so that the worker's own interpreter and imports are counted. Two</span>
+            <span class="c1"># workers rather than one: joblib runs a single job in this process. They are</span>
+            <span class="c1"># reused for the tasks, if the plan still has workers.</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Parallel</span><span class="p">,</span> <span class="n">delayed</span>
+
+            <span class="p">[</span><span class="n">measurement</span><span class="p">]</span> <span class="o">=</span> <span class="n">Parallel</span><span class="p">(</span><span class="n">n_jobs</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="s2">"loky"</span><span class="p">)(</span>
+                <span class="p">[</span><span class="n">delayed</span><span class="p">(</span><span class="n">_measure_task_memory</span><span class="p">)(</span><span class="n">setup</span><span class="p">,</span> <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span><span class="p">)]</span>
+            <span class="p">)</span>
+            <span class="n">_</span><span class="p">,</span> <span class="n">task_fixed_bytes</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">measurement</span>
+            <span class="n">measured_in_workers</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">memory_at_start</span><span class="p">,</span> <span class="n">memory_after_setup</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">_measure_task_memory</span><span class="p">(</span>
+                <span class="n">setup</span><span class="p">,</span> <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span>
+            <span class="p">)</span>
+            <span class="c1"># The features are already loaded here, so this is what a task adds.</span>
+            <span class="n">task_fixed_bytes</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">memory_after_setup</span> <span class="o">-</span> <span class="n">memory_at_start</span><span class="p">)</span>
+        <span class="n">plan</span> <span class="o">=</span> <span class="n">_plan_distance_tasks</span><span class="p">(</span>
+            <span class="n">point_counts</span><span class="p">,</span>
+            <span class="n">max_workers</span><span class="p">,</span>
+            <span class="n">budget_bytes</span><span class="p">,</span>
+            <span class="n">_MEMORY_SAFETY_FACTOR</span> <span class="o">*</span> <span class="n">task_fixed_bytes</span><span class="p">,</span>
+            <span class="n">_MEMORY_SAFETY_FACTOR</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="n">held</span><span class="p">,</span> <span class="n">_MIN_HELD_BYTES_PER_POINT</span><span class="p">),</span>
+            <span class="n">_MEMORY_SAFETY_FACTOR</span> <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="n">step</span><span class="p">,</span> <span class="n">_MIN_STEP_BYTES_PER_POINT</span><span class="p">),</span>
+            <span class="n">result_bytes_per_age_grid</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">measured</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">if</span> <span class="n">measured_in_workers</span> <span class="ow">and</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="c1"># The tasks will run in this process, so stop the idle workers holding the</span>
+            <span class="c1"># memory the measurement used, rather than leave them to loky's idle timeout.</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib.externals.loky</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_reusable_executor</span>
+
+            <span class="n">get_reusable_executor</span><span class="p">()</span><span class="o">.</span><span class="n">shutdown</span><span class="p">(</span><span class="n">wait</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+        <span class="s2">"Step 2: </span><span class="si">%d</span><span class="s2"> age grid(s), </span><span class="si">%d</span><span class="s2"> per task, on </span><span class="si">%d</span><span class="s2"> process(es); </span><span class="si">%s</span><span class="s2"> </span><span class="si">%.1f</span><span class="s2"> GB per task, of "</span>
+        <span class="s2">"</span><span class="si">%.1f</span><span class="s2"> GB available to them"</span><span class="p">,</span>
+        <span class="nb">len</span><span class="p">(</span><span class="n">point_counts</span><span class="p">),</span>
+        <span class="n">plan</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span>
+        <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
+        <span class="c1"># Unmeasured, it is the generous estimate, which did not limit the plan.</span>
+        <span class="s2">"about"</span> <span class="k">if</span> <span class="n">measured</span> <span class="k">else</span> <span class="s2">"at most about"</span><span class="p">,</span>
+        <span class="n">plan</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+        <span class="n">budget_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">fits</span><span class="p">:</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+            <span class="s2">"Step 2 may exceed the memory limit (</span><span class="si">%.1f</span><span class="s2"> GB): even one age grid per task, on one "</span>
+            <span class="s2">"process, needs about </span><span class="si">%.1f</span><span class="s2"> GB. Raise max_memory_usage_in_gb (--max-memory-gb), "</span>
+            <span class="s2">"or use a coarser internal_grid_spacing."</span><span class="p">,</span>
+            <span class="n">limit_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+            <span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">+</span> <span class="n">parent_bytes</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="n">entries</span> <span class="o">=</span> <span class="p">[(</span><span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span><span class="p">]</span>
+    <span class="n">tasks</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">entries</span><span class="p">[</span><span class="n">start</span> <span class="p">:</span> <span class="n">start</span> <span class="o">+</span> <span class="n">plan</span><span class="o">.</span><span class="n">batch_size</span><span class="p">]</span>
+        <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">entries</span><span class="p">),</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">batch_size</span><span class="p">))</span>
+    <span class="p">]</span>
+    <span class="k">return</span> <span class="n">plan</span><span class="p">,</span> <span class="n">tasks</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_check_proximity_features</span><span class="p">(</span><span class="n">proximity_features</span><span class="p">,</span> <span class="n">proximity_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
@@ -532,6 +1004,8 @@
     <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">nprocs</span><span class="o">=-</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""For each ocean point in each age grid, compute its lifetime-mean distance (km) to the</span>
 <span class="sd">    nearest proximity feature (typically passive continental margins).</span>
@@ -644,6 +1118,22 @@
 <span class="sd">        keeps no grid once it is written, so it needs `output_directory`. Use it for long</span>
 <span class="sd">        runs at fine spacings: at 0.1 degrees each grid is about 52 MB, so 101 times hold</span>
 <span class="sd">        over 5 GB.</span>
+<span class="sd">    nprocs : int, default: -2</span>
+<span class="sd">        The most processes to compute distances in: a positive number, or a negative number</span>
+<span class="sd">        counting back from all the CPUs this process may use (``-1`` for all of them, ``-2``,</span>
+<span class="sd">        the default, for all but one), as for :class:`gplately.TopologySeafloorGrid`. Fewer</span>
+<span class="sd">        run if there are too few age grids to share between them, or too little memory (see</span>
+<span class="sd">        `max_memory_usage_in_gb`). The age grids are split into tasks of consecutive times,</span>
+<span class="sd">        each processed in one pass back through time that shares the work of each time step</span>
+<span class="sd">        between them -- at least 10 age grids per task where there are enough, as in the</span>
+<span class="sd">        original workflow. Workers are started with loky (through joblib), so a script that</span>
+<span class="sd">        uses them needs no ``if __name__ == "__main__":`` guard.</span>
+<span class="sd">    max_memory_usage_in_gb : float, optional</span>
+<span class="sd">        The most memory (GB) to use, between the processes and this one. Defaults to 75% of</span>
+<span class="sd">        the memory this process may use: the machine's, or less where a Linux cgroup or SLURM</span>
+<span class="sd">        allocation limits it (as on HPC systems and in containers). When it might limit the</span>
+<span class="sd">        plan, what a task needs is measured before any task starts, and fewer processes, or</span>
+<span class="sd">        smaller tasks, are used to stay within it.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -673,8 +1163,9 @@
             <span class="s2">"return_grids=False needs output_directory: otherwise the grids would be neither "</span>
             <span class="s2">"kept nor written."</span>
         <span class="p">)</span>
-    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">output_path</span> <span class="ow">in</span> <span class="n">_distance_grids</span><span class="p">(</span>
+    <span class="c1"># Counted below, so a one-pass iterator is materialised first.</span>
+    <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="n">_</span><span class="p">,</span> <span class="n">distance_grids</span> <span class="o">=</span> <span class="n">_distance_grids</span><span class="p">(</span>
         <span class="n">rotation_model</span><span class="p">,</span>
         <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_features</span><span class="p">,</span>
         <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
@@ -692,9 +1183,15 @@
         <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
         <span class="n">output_directory</span><span class="o">=</span><span class="n">output_directory</span><span class="p">,</span>
         <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
-    <span class="p">):</span>
+        <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
+        <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+        <span class="n">kept_output_grids</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">output_path</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
         <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
-    <span class="k">return</span> <span class="n">results</span></div>
+    <span class="c1"># In order of time, whatever order the tasks finished in.</span>
+    <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">results</span><span class="o">.</span><span class="n">items</span><span class="p">()))</span></div>
 
 
 
@@ -718,20 +1215,34 @@
     <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
     <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">nprocs</span><span class="o">=-</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">kept_output_grids</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""The work of :func:`generate_distance_grids`, one age grid at a time.</span>
 
-<span class="sd">    Checks its arguments and loads the features straight away, then returns an iterator that</span>
-<span class="sd">    computes (and, given `output_directory`, writes) each age grid's mean-distance grid only</span>
-<span class="sd">    when asked for the next one, yielding</span>
-<span class="sd">    ``(age_grid_filename, time, lon, lat, grid, output_path)``. A caller that is done with</span>
-<span class="sd">    each grid before asking for the next holds only one at a time: about 52 MB at 0.1</span>
-<span class="sd">    degrees, rather than that for every age grid at once.</span>
+<span class="sd">    Checks its arguments, loads the features and finds which age grids have ocean points</span>
+<span class="sd">    straight away, then returns ``(skipped, distance_grids)``: the filenames of the age grids</span>
+<span class="sd">    with none (skipped, with a warning), and an iterator yielding</span>
+<span class="sd">    ``(age_grid_filename, time, lon, lat, grid, output_path)`` for the rest, in the order their</span>
+<span class="sd">    tasks finish. The filenames it yields are absolute (worker processes keep the working</span>
+<span class="sd">    directory they started in). Nothing is computed until the iterator is first asked for a</span>
+<span class="sd">    grid. Each grid is finished (filtered up to `grid_spacing`, clamped and, given</span>
+<span class="sd">    `output_directory`, written) in this process as its task's results arrive, while other</span>
+<span class="sd">    tasks are still being computed. A caller that is done with each grid before asking for the</span>
+<span class="sd">    next holds only one output grid at a time: about 52 MB at 0.1 degrees. A caller that keeps</span>
+<span class="sd">    them says how many in `kept_output_grids`, so the memory limit allows for them.</span>
 <span class="sd">    """</span>
     <span class="c1"># Everything cheap is validated up front, before a single file is opened or a single</span>
     <span class="c1"># point reconstructed: these are the mistakes that would otherwise surface as a wrong</span>
     <span class="c1"># number or a missing grid at the end of a long run.</span>
-    <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="c1">#</span>
+    <span class="c1"># Absolute paths, since the age grids are also opened by worker processes, which keep the</span>
+    <span class="c1"># working directory they were started in (loky reuses them between calls).</span>
+    <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">fspath</span><span class="p">(</span><span class="n">filename</span><span class="p">)),</span> <span class="n">time</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span>
+    <span class="p">]</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span> <span class="ow">and</span> <span class="n">grid_spacing</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"grid_spacing must be positive, not </span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
@@ -741,6 +1252,18 @@
             <span class="sa">f</span><span class="s2">"internal_grid_spacing must be positive or None, not </span><span class="si">{</span><span class="n">internal_grid_spacing</span><span class="si">!r}</span><span class="s2">."</span>
         <span class="p">)</span>
     <span class="n">upscale</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="n">grid_spacing</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_nprocs</span>
+
+    <span class="n">max_workers</span> <span class="o">=</span> <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
+        <span class="nb">isinstance</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Real</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">&gt;</span> <span class="mi">0</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"max_memory_usage_in_gb must be positive or None, not "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_memory_usage_in_gb</span><span class="si">!r}</span><span class="s2">."</span>
+        <span class="p">)</span>
 
     <span class="n">age_grid_times</span> <span class="o">=</span> <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
     <span class="n">check_time_increment_covers_times</span><span class="p">(</span><span class="n">age_grid_times</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
@@ -781,10 +1304,8 @@
         <span class="n">topological_features</span>
     <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
 
-    <span class="n">shortest_path_grid</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="n">continent_obstacle_feature_list</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">continent_obstacle_features</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">shortest_path_grid</span> <span class="o">=</span> <span class="n">shortest_path</span><span class="o">.</span><span class="n">Grid</span><span class="p">(</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">)</span>
         <span class="n">continent_obstacle_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
             <span class="n">continent_obstacle_features</span>
         <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
@@ -799,74 +1320,62 @@
 
     <span class="c1"># The points distances are computed at, and the points of the output grids. They are the</span>
     <span class="c1"># same points unless the mean distances are filtered up to a finer output grid.</span>
-    <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span>
-        <span class="n">internal_grid_spacing</span> <span class="k">if</span> <span class="n">upscale</span> <span class="k">else</span> <span class="n">grid_spacing</span>
+    <span class="n">point_spacing</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="k">if</span> <span class="n">upscale</span> <span class="k">else</span> <span class="n">grid_spacing</span>
+    <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">point_spacing</span><span class="p">)</span>
+    <span class="n">output_lon_1d</span><span class="p">,</span> <span class="n">output_lat_1d</span><span class="p">,</span> <span class="n">output_lon_flat</span><span class="p">,</span> <span class="n">output_lat_flat</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
     <span class="p">)</span>
-    <span class="n">num_points</span> <span class="o">=</span> <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span>
-    <span class="k">if</span> <span class="n">upscale</span><span class="p">:</span>
-        <span class="n">output_lon_1d</span><span class="p">,</span> <span class="n">output_lat_1d</span><span class="p">,</span> <span class="n">output_lon_flat</span><span class="p">,</span> <span class="n">output_lat_flat</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">output_lon_1d</span><span class="p">,</span> <span class="n">output_lat_1d</span> <span class="o">=</span> <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span>
 
-    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
-        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="c1"># The work for one age grid is a function of its own, so that its intermediate arrays</span>
-    <span class="c1"># (the full-resolution age grid among them) are freed when it returns, rather than kept</span>
-    <span class="c1"># by the paused iterator while the caller works on the grid it was handed.</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">distance_grid_for</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">):</span>
-        <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-            <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
-        <span class="p">)</span>
-        <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its</span>
-        <span class="c1"># sign, since that is how sample_grid() knows the row order of the grid.</span>
-        <span class="n">age_grid_extent</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-        <span class="p">)</span>
-        <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
-            <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span> <span class="n">extent</span><span class="o">=</span><span class="n">age_grid_extent</span>
-        <span class="p">)</span>
-        <span class="n">valid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ages</span><span class="p">)</span>
-
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">valid</span><span class="p">):</span>
+    <span class="c1"># Which age grids have ocean points, and how many: an age grid with none is skipped, and</span>
+    <span class="c1"># the counts size the tasks. (Sampled again by the task when it gets there, rather than</span>
+    <span class="c1"># held: at fine spacings every age grid's points at once would not fit.)</span>
+    <span class="n">skipped</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">age_grid_point_counts</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="n">flat_indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="c1"># No output for this age grid at all, rather than a grid of NaN: a file full of</span>
             <span class="c1"># NaN is indistinguishable from a real result until something reads it.</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
                 <span class="s2">"Skipping </span><span class="si">%s</span><span class="s2">: all input points are outside the age grid"</span><span class="p">,</span>
                 <span class="n">age_grid_filename</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="k">return</span> <span class="kc">None</span>
+            <span class="n">skipped</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">age_grid_point_counts</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
+                <span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+            <span class="p">)</span>
+    <span class="n">age_grid_point_counts</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
 
-        <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
-            <span class="n">flat_indices</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">valid</span><span class="p">),</span>
-            <span class="n">point_lons</span><span class="o">=</span><span class="n">lon_flat</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
-            <span class="n">point_lats</span><span class="o">=</span><span class="n">lat_flat</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
-            <span class="n">point_ages</span><span class="o">=</span><span class="n">ages</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
-            <span class="n">age_grid_time</span><span class="o">=</span><span class="n">age_grid_time</span><span class="p">,</span>
-            <span class="n">num_output_points</span><span class="o">=</span><span class="n">num_points</span><span class="p">,</span>
-            <span class="n">rotation_model</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
-            <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_feature_list</span><span class="p">,</span>
-            <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_feature_list</span><span class="p">,</span>
-            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
-            <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
-            <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">distance_threshold_radians</span><span class="p">,</span>
-            <span class="n">shortest_path_grid</span><span class="o">=</span><span class="n">shortest_path_grid</span><span class="p">,</span>
-            <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="n">continent_obstacle_feature_list</span><span class="p">,</span>
-            <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="c1"># Everything a task needs, in a form that pickles (for worker processes).</span>
+    <span class="n">setup</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="s2">"rotation_model"</span><span class="p">:</span> <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="s2">"proximity_features"</span><span class="p">:</span> <span class="n">proximity_feature_list</span><span class="p">,</span>
+        <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_feature_list</span><span class="p">,</span>
+        <span class="s2">"continent_obstacle_features"</span><span class="p">:</span> <span class="n">continent_obstacle_feature_list</span><span class="p">,</span>
+        <span class="s2">"plate_boundary_obstacle_feature_types"</span><span class="p">:</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
+        <span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">:</span> <span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
+        <span class="s2">"distance_threshold_radians"</span><span class="p">:</span> <span class="n">distance_threshold_radians</span><span class="p">,</span>
+        <span class="s2">"time_increment"</span><span class="p">:</span> <span class="n">time_increment</span><span class="p">,</span>
+        <span class="s2">"max_reconstruction_time"</span><span class="p">:</span> <span class="n">max_reconstruction_time</span><span class="p">,</span>
+        <span class="s2">"point_spacing"</span><span class="p">:</span> <span class="n">point_spacing</span><span class="p">,</span>
+    <span class="p">}</span>
+
+    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">finish</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distance_km</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Clamp, filter up to the output spacing, write; return what the iterator yields."""</span>
         <span class="k">if</span> <span class="n">clamp_distance_km</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
                 <span class="n">mean_distance_km</span> <span class="o">&gt;</span> <span class="n">clamp_distance_km</span><span class="p">,</span>
                 <span class="n">clamp_distance_km</span><span class="p">,</span>
                 <span class="n">mean_distance_km</span><span class="p">,</span>
             <span class="p">)</span>
-
         <span class="k">if</span> <span class="n">upscale</span><span class="p">:</span>
+            <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+                <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+            <span class="p">)</span>
             <span class="c1"># Nearest, not linear: linear sampling makes NaN spread one cell into the ocean</span>
             <span class="c1"># around it. On an age grid at the output spacing the output points are its own</span>
             <span class="c1"># nodes, so this is exactly the age grid's ocean.</span>
@@ -876,9 +1385,15 @@
                     <span class="n">output_lat_flat</span><span class="p">,</span>
                     <span class="n">age_grid</span><span class="p">,</span>
                     <span class="n">method</span><span class="o">=</span><span class="s2">"nearest"</span><span class="p">,</span>
-                    <span class="n">extent</span><span class="o">=</span><span class="n">age_grid_extent</span><span class="p">,</span>
+                    <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+                        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+                    <span class="p">),</span>
                 <span class="p">)</span>
             <span class="p">)</span>
+            <span class="k">del</span> <span class="n">age_grid</span>
             <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">_upscale_mean_distances</span><span class="p">(</span>
                 <span class="n">mean_distance_km</span><span class="p">,</span>
                 <span class="n">lon_flat</span><span class="p">,</span>
@@ -911,12 +1426,35 @@
         <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">iterate</span><span class="p">():</span>
-        <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
-            <span class="n">distance_grid</span> <span class="o">=</span> <span class="n">distance_grid_for</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">distance_grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">yield</span> <span class="n">distance_grid</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">age_grid_point_counts</span><span class="p">:</span>
+            <span class="k">return</span>
+        <span class="n">plan</span><span class="p">,</span> <span class="n">tasks</span> <span class="o">=</span> <span class="n">_choose_distance_tasks</span><span class="p">(</span>
+            <span class="n">setup</span><span class="p">,</span>
+            <span class="n">age_grid_point_counts</span><span class="p">,</span>
+            <span class="n">max_workers</span><span class="p">,</span>
+            <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+            <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
+            <span class="n">output_lon_flat</span><span class="o">.</span><span class="n">size</span><span class="p">,</span>
+            <span class="n">kept_output_grids</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="n">task_results</span> <span class="o">=</span> <span class="p">(</span><span class="n">_distance_task</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Parallel</span><span class="p">,</span> <span class="n">delayed</span>
 
-    <span class="k">return</span> <span class="n">iterate</span><span class="p">()</span>
+            <span class="c1"># Each as soon as it is done, whatever the order, so that finished results do</span>
+            <span class="c1"># not wait behind a slower earlier task (holding memory) while later tasks run.</span>
+            <span class="n">task_results</span> <span class="o">=</span> <span class="n">Parallel</span><span class="p">(</span>
+                <span class="n">n_jobs</span><span class="o">=</span><span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
+                <span class="n">backend</span><span class="o">=</span><span class="s2">"loky"</span><span class="p">,</span>
+                <span class="n">batch_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+                <span class="n">return_as</span><span class="o">=</span><span class="s2">"generator_unordered"</span><span class="p">,</span>
+            <span class="p">)(</span><span class="n">delayed</span><span class="p">(</span><span class="n">_distance_task</span><span class="p">)(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">task_result</span> <span class="ow">in</span> <span class="n">task_results</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distance_km</span> <span class="ow">in</span> <span class="n">task_result</span><span class="p">:</span>
+                <span class="k">yield</span> <span class="n">finish</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distance_km</span><span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">skipped</span><span class="p">,</span> <span class="n">iterate</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="generate_sediment_thickness_grids">
