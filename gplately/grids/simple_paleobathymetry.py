@@ -33,6 +33,7 @@ optionally Step 5, over a series of seafloor-age grids:
   paleobathymetry (requires the optional ``pybacktrack`` package).
 """
 
+import contextlib
 import logging
 import math
 import os
@@ -265,7 +266,8 @@ def simple_paleobathymetry(
         loud, not silent: Step 5 stops on the missing file.
 
         Step 5 uses as many processes as `nprocs` allows, as Step 2 does, unless
-        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number). With
+        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a
+        negative one counting back from all of them as for `nprocs`). With
         more than one, pyBacktrack runs in a separate process, so the processes it starts need
         no ``if __name__ == "__main__":`` guard in the calling script.
 
@@ -371,6 +373,9 @@ def simple_paleobathymetry(
         # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
         # the `pybacktrack` parameter keeps its value.
         _import_pybacktrack()
+        if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
+            # Checked now rather than when Step 5 starts.
+            _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
@@ -440,39 +445,44 @@ def simple_paleobathymetry(
     # distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB
     # for 101 times.
     results = {}
-    for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
-        # Steps 1 and 3 both need the ages at the output grid's nodes.
-        ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
+    # Closed even if a step fails, so Step 2's workers are stopped rather than left
+    # running.
+    with contextlib.closing(distance_grids):
+        for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
+            # Steps 1 and 3 both need the ages at the output grid's nodes.
+            ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
 
-        sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
-            ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
-        )
-        if sediment_thickness_output_dir:
-            write_netcdf_grid(
-                os.path.join(
-                    sediment_thickness_output_dir,
-                    _sediment_thickness_filename(time, decimal_places_in_time),
-                ),
-                sediment_thickness_m,
+            sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
+                ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
             )
+            if sediment_thickness_output_dir:
+                write_netcdf_grid(
+                    os.path.join(
+                        sediment_thickness_output_dir,
+                        _sediment_thickness_filename(time, decimal_places_in_time),
+                    ),
+                    sediment_thickness_m,
+                )
 
-        basement_depth_m = age_to_basement_depth(
-            ages_on_output_grid,
-            model=age_depth_model,
-            richards_table_filename=richards_table_filename,
-        )
-        paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
-
-        output_path = None
-        if output_directory:
-            output_path = os.path.join(
-                output_directory,
-                "paleobathymetry_{}Ma.nc".format(
-                    format_time_in_filename(time, decimal_places_in_time)
-                ),
+            basement_depth_m = age_to_basement_depth(
+                ages_on_output_grid,
+                model=age_depth_model,
+                richards_table_filename=richards_table_filename,
             )
-            write_netcdf_grid(output_path, paleobathymetry_m)
-        results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
+            paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
+
+            output_path = None
+            if output_directory:
+                output_path = os.path.join(
+                    output_directory,
+                    "paleobathymetry_{}Ma.nc".format(
+                        format_time_in_filename(time, decimal_places_in_time)
+                    ),
+                )
+                write_netcdf_grid(output_path, paleobathymetry_m)
+            results[time] = (
+                (lon, lat, paleobathymetry_m) if return_grids else output_path
+            )
 
     # In order of time, whatever order Step 2's tasks finished in.
     results = dict(sorted(results.items()))

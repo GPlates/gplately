@@ -3992,7 +3992,7 @@ def test_step_5_with_no_times_plans_nothing_and_warns_nothing(
     monkeypatch.setattr(
         simple_paleobathymetry_module,
         "_distance_grids",
-        lambda *args, **kwargs: ([], iter(())),
+        lambda *args, **kwargs: ([], (grid for grid in ())),
     )
     monkeypatch.setattr(
         simple_paleobathymetry_module,
@@ -4024,8 +4024,125 @@ def test_the_memory_limit_is_the_one_given_or_a_share_of_what_is_available(
     assert compute_resources.memory_limit_bytes(None) == pytest.approx(
         compute_resources.DEFAULT_MEMORY_FRACTION * 16e9
     )
-    for bad in (0, -1, float("nan"), float("inf"), "8"):
+    for bad in (0, -1, float("nan"), float("inf"), "8", True, np.True_):
         with pytest.raises(ValueError):
             compute_resources.check_max_memory_usage_in_gb(bad)
     compute_resources.check_max_memory_usage_in_gb(None)
     compute_resources.check_max_memory_usage_in_gb(8)
+
+
+@pytest.mark.parametrize("helper", ["results_as_completed", "results_in_order"])
+def test_a_result_is_released_once_it_has_been_handled(helper):
+    """Keeping every finished future would keep every result until the last is done."""
+    import concurrent.futures
+    import gc
+    import weakref
+
+    from gplately.utils import compute_resources
+
+    futures = []
+
+    class RecordingExecutor(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            futures.append(weakref.ref(future))
+            return future
+
+    with RecordingExecutor(max_workers=1) as executor:
+        results = getattr(compute_resources, helper)(
+            executor, pow, [(2, exponent) for exponent in range(4)]
+        )
+        handled = [next(results)]
+        handled.append(next(results))
+        gc.collect()
+        # The first has been handled, and the caller has moved on from it.
+        assert sum(future() is None for future in futures) >= 1
+        handled.extend(results)
+    assert sorted(handled) == [1, 2, 4, 8]
+
+
+def test_workers_numerical_threads_are_limited_to_their_share(monkeypatch):
+    from gplately.utils.compute_resources import available_cpu_count, worker_processes
+
+    # Read in the worker. (Not `os.environ.get` itself: a bound method would be pickled with a
+    # copy of this process's environment.)
+    def threads_in_worker():
+        return os.environ.get("OMP_NUM_THREADS")
+
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    with worker_processes(2) as executor:
+        threads = executor.submit(threads_in_worker).result()
+    assert threads == str(max(1, available_cpu_count() // 2))
+
+    # A limit the caller has set is left alone.
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    with worker_processes(2) as executor:
+        assert executor.submit(threads_in_worker).result() == "3"
+
+
+@requires_pybacktrack
+def test_use_all_cpus_is_checked_before_steps_1_to_4(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fail_if_called
+    )
+    with pytest.raises(TypeError, match="use_all_cpus"):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            proximity_features="cobs.gpml",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            output_directory=str(tmp_path),
+            pybacktrack=True,
+            static_polygon_filename="static_polygons.gpml",
+            present_day_age_grid_filename=synthetic_age_grid_filename,
+            pybacktrack_kwargs={"use_all_cpus": 4.0},
+        )
+
+
+def test_step_2_is_closed_when_a_later_step_fails(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """Closing Step 2's iterator is what stops its workers."""
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    closed = []
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        def grids():
+            try:
+                for filename, time in age_grid_filenames_and_times:
+                    yield filename, time, lon, lat, np.full(
+                        (lat.size, lon.size), 500.0
+                    ), None
+            finally:
+                closed.append(True)
+
+        return [], grids()
+
+    def full_disk(*args, **kwargs):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+    )
+    monkeypatch.setattr(simple_paleobathymetry_module, "write_netcdf_grid", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            proximity_features="cobs.gpml",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[
+                (synthetic_age_grid_filename, time) for time in (0.0, 1.0)
+            ],
+            output_directory=str(tmp_path),
+        )
+    assert closed == [True]

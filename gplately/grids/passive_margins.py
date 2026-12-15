@@ -304,6 +304,7 @@ def generate_passive_margins(
         memory_limit_bytes,
         process_memory_bytes,
         resolve_nprocs,
+        results_in_order,
         worker_processes,
     )
 
@@ -411,11 +412,10 @@ def generate_passive_margins(
     else:
         # Workers of this call's own, stopped when it is done (or fails).
         with worker_processes(num_workers) as executor:
-            futures = [
-                executor.submit(_contour_times, setup, chunk) for chunk in chunks
-            ]
-            for future in futures:  # in order of time
-                add(future.result())
+            for chunk_result in results_in_order(
+                executor, _contour_times, [(setup, chunk) for chunk in chunks]
+            ):
+                add(chunk_result)
     contour_feature_collection = pygplates.FeatureCollection(contour_features)
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features

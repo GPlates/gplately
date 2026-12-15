@@ -51,6 +51,7 @@ segments, or the ``passive_margin_features`` from
 :func:`gplately.generate_passive_margins`) are supported.
 """
 
+import contextlib
 import logging
 import math
 import os
@@ -1082,8 +1083,10 @@ def generate_distance_grids(
         kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
     )
     results = {}
-    for _, time, lon, lat, grid, output_path in distance_grids:
-        results[time] = (lon, lat, grid) if return_grids else output_path
+    # Closed even if this fails, so Step 2's workers are stopped rather than left running.
+    with contextlib.closing(distance_grids):
+        for _, time, lon, lat, grid, output_path in distance_grids:
+            results[time] = (lon, lat, grid) if return_grids else output_path
     # In order of time, whatever order the tasks finished in.
     return dict(sorted(results.items()))
 
@@ -1328,17 +1331,17 @@ def _distance_grids(
                     yield finish(*entry)
             return
 
-        from concurrent.futures import as_completed
-
-        from ..utils.compute_resources import worker_processes
+        from ..utils.compute_resources import results_as_completed, worker_processes
 
         # Workers of this run's own, stopped when Step 2 is done (or abandoned).
         with worker_processes(plan.num_workers) as executor:
-            futures = [executor.submit(_distance_task, setup, task) for task in tasks]
             # Each as soon as it is done, whatever the order, so that finished results do
-            # not wait behind a slower earlier task (holding memory) while later tasks run.
-            for future in as_completed(futures):
-                for entry in future.result():
+            # not wait behind a slower earlier task (holding memory) while later tasks run;
+            # and each released once handled, rather than all kept to the end.
+            for task_result in results_as_completed(
+                executor, _distance_task, [(setup, task) for task in tasks]
+            ):
+                for entry in task_result:
                     yield finish(*entry)
 
     return skipped, iterate()

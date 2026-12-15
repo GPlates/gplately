@@ -297,6 +297,8 @@ def merge_pybacktrack_paleobathymetry(
         _call_in_worker_process(
             _reconstruct_paleo_bathymetry_grids,
             output_file_prefix,
+            # pyBacktrack's processes share the CPUs, and start from this one.
+            processes_sharing_cpus=num_cpus,
             **pybacktrack_call_kwargs,
         )
     else:
@@ -312,7 +314,7 @@ def _reconstruct_paleo_bathymetry_grids(*args, **kwargs):
     return pybacktrack.reconstruct_paleo_bathymetry_grids(*args, **kwargs)
 
 
-def _call_in_worker_process(function, *args, **kwargs):
+def _call_in_worker_process(function, *args, processes_sharing_cpus=None, **kwargs):
     """Call `function` in a loky worker process, and return what it returns.
 
     For code that starts processes with the standard library's multiprocessing, as
@@ -321,11 +323,12 @@ def _call_in_worker_process(function, *args, **kwargs):
     needs no ``if __name__ == "__main__":`` guard. loky's workers are not daemonic, so they
     may start processes. The worker is started for this call, in the caller's current working
     directory (so relative paths mean what they mean to the caller), and stopped after it,
-    even if it fails.
+    even if it fails. `processes_sharing_cpus`, if the function starts processes, is how many:
+    the threads of each one's numerical libraries are limited to its share of the CPUs.
     """
     from ..utils.compute_resources import worker_processes
 
-    with worker_processes(1) as executor:
+    with worker_processes(1, processes_sharing_cpus) as executor:
         return executor.submit(function, *args, **kwargs).result()
 
 

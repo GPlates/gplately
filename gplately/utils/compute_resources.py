@@ -23,10 +23,13 @@ of the machine, enforced by CPU affinity and Linux cgroups (SLURM uses both), an
 to the whole machine would oversubscribe it.
 """
 
+import collections
 import contextlib
 import math
 import numbers
 import os
+
+import numpy as np
 
 # Linux cgroup v1 reports "no limit" as a huge number rather than a word.
 _CGROUP_V1_UNLIMITED = 1 << 60
@@ -39,7 +42,8 @@ DEFAULT_MEMORY_FRACTION = 0.75
 def check_max_memory_usage_in_gb(max_memory_usage_in_gb):
     """Raise ValueError unless `max_memory_usage_in_gb` is None or a positive number."""
     if max_memory_usage_in_gb is not None and not (
-        isinstance(max_memory_usage_in_gb, numbers.Real)
+        not isinstance(max_memory_usage_in_gb, (bool, np.bool_))
+        and isinstance(max_memory_usage_in_gb, numbers.Real)
         and math.isfinite(max_memory_usage_in_gb)
         and max_memory_usage_in_gb > 0
     ):
@@ -60,8 +64,20 @@ def memory_limit_bytes(max_memory_usage_in_gb=None):
     return DEFAULT_MEMORY_FRACTION * available_memory_bytes()
 
 
+# The environment variables that limit the threads of the numerical libraries a process may
+# use (OpenMP, and the BLAS implementations), as joblib's loky backend sets for its workers.
+_THREAD_LIMIT_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+
+
 @contextlib.contextmanager
-def worker_processes(num_workers):
+def worker_processes(num_workers, num_processes_sharing_cpus=None):
     """A loky process pool of its own, stopped when the ``with`` block is left.
 
     loky's workers do not re-run the calling script (so it needs no
@@ -71,10 +87,23 @@ def worker_processes(num_workers):
     until loky's timeout), they start in the caller's current working directory, and stopping
     them stops nothing of anyone else's. Leaving the block by an exception (or by closing a
     generator that holds it) kills the workers rather than waiting for their work.
+
+    As joblib does, the threads each worker's numerical libraries may start are limited to its
+    share of the CPUs (unless the caller has set the limits itself), so that the workers do
+    not oversubscribe them between them. `num_processes_sharing_cpus` is how many processes
+    share the CPUs, if not `num_workers` (a worker that starts processes of its own, say).
     """
     from joblib.externals.loky import ProcessPoolExecutor
 
-    executor = ProcessPoolExecutor(max_workers=num_workers)
+    threads = max(
+        1, available_cpu_count() // max(1, num_processes_sharing_cpus or num_workers)
+    )
+    env = {
+        variable: str(threads)
+        for variable in _THREAD_LIMIT_VARIABLES
+        if variable not in os.environ
+    }
+    executor = ProcessPoolExecutor(max_workers=num_workers, env=env)
     try:
         yield executor
     except BaseException:
@@ -257,3 +286,34 @@ def _slurm_memory_limit_bytes(environ):
     except ValueError:
         return None
     return limit if limit > 0 else None
+
+
+def results_as_completed(executor, function, argument_tuples):
+    """Run ``function(*arguments)`` on `executor` for each of `argument_tuples`, and yield each
+    result as soon as it is done, in whatever order.
+
+    Keeps no reference to a result once it has been yielded and the caller has moved on:
+    `concurrent.futures.as_completed` drops its own reference to each future as it yields it,
+    and no list of the futures is kept here. (Keeping one would keep every result in memory
+    until the last is done.)
+    """
+    from concurrent.futures import as_completed
+
+    for future in as_completed(
+        [executor.submit(function, *arguments) for arguments in argument_tuples]
+    ):
+        result = future.result()
+        del future
+        yield result
+        del result
+
+
+def results_in_order(executor, function, argument_tuples):
+    """As `results_as_completed`, but yielding the results in the order of `argument_tuples`."""
+    pending = collections.deque(
+        executor.submit(function, *arguments) for arguments in argument_tuples
+    )
+    while pending:
+        result = pending.popleft().result()
+        yield result
+        del result
