@@ -327,6 +327,8 @@ def simple_paleobathymetry(
         decimal_places_in_time=requested_decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        # The paleobathymetry grids returned are kept until the end.
+        kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
         **distance_grid_kwargs,
     )
     if skipped:
@@ -387,6 +389,9 @@ def simple_paleobathymetry(
             )
             write_netcdf_grid(output_path, paleobathymetry_m)
         results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
+
+    # In order of time, whatever order Step 2's tasks finished in.
+    results = dict(sorted(results.items()))
 
     if pybacktrack:
         times = [time for _, time in age_grid_filenames_and_times]

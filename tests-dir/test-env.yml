@@ -9,5 +9,5 @@ dependencies:
   - pyyaml
   - pygmt
   - pybacktrack>=1.5
-  - joblib>=1.3
+  - joblib>=1.4
   - psutil

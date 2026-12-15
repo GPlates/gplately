@@ -77,7 +77,9 @@ def resolve_nprocs(nprocs):
     return max(1, available_cpu_count() + 1 + nprocs)
 
 
-def available_memory_bytes(cgroup_root="/sys/fs/cgroup", environ=None):
+def available_memory_bytes(
+    cgroup_root="/sys/fs/cgroup", environ=None, proc_self_cgroup=None
+):
     """The memory (bytes) this process may use.
 
     The machine's physical memory, or less where something limits the process to less: a
@@ -90,11 +92,14 @@ def available_memory_bytes(cgroup_root="/sys/fs/cgroup", environ=None):
         Where the cgroup filesystem is mounted. For testing.
     environ : mapping, optional
         The environment to read SLURM's variables from. Defaults to ``os.environ``.
+    proc_self_cgroup : str, optional
+        The file listing this process's cgroups. Defaults to ``/proc/self/cgroup``. For
+        testing.
     """
     import psutil
 
     limits = [psutil.virtual_memory().total]
-    cgroup_limit = _cgroup_memory_limit_bytes(cgroup_root)
+    cgroup_limit = _cgroup_memory_limit_bytes(cgroup_root, proc_self_cgroup)
     if cgroup_limit is not None:
         limits.append(cgroup_limit)
     slurm_limit = _slurm_memory_limit_bytes(os.environ if environ is None else environ)
@@ -181,18 +186,21 @@ def _slurm_memory_limit_bytes(environ):
     """The memory SLURM allocated this job on this node (bytes), or None outside SLURM.
 
     SLURM reports it in megabytes, either per node (``SLURM_MEM_PER_NODE``) or per CPU
-    (``SLURM_MEM_PER_CPU``, times the job's CPUs on this node).
+    (``SLURM_MEM_PER_CPU``, times the job's CPUs on this node). Zero means all of the node's
+    memory (``--mem=0``), so it is no limit.
     """
     megabyte = 1024 * 1024
     try:
         if environ.get("SLURM_MEM_PER_NODE"):
-            return int(environ["SLURM_MEM_PER_NODE"]) * megabyte
-        if environ.get("SLURM_MEM_PER_CPU") and environ.get("SLURM_CPUS_ON_NODE"):
-            return (
+            limit = int(environ["SLURM_MEM_PER_NODE"]) * megabyte
+        elif environ.get("SLURM_MEM_PER_CPU") and environ.get("SLURM_CPUS_ON_NODE"):
+            limit = (
                 int(environ["SLURM_MEM_PER_CPU"])
                 * int(environ["SLURM_CPUS_ON_NODE"])
                 * megabyte
             )
+        else:
+            return None
     except ValueError:
         return None
-    return None
+    return limit if limit > 0 else None

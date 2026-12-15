@@ -41,7 +41,7 @@ dependencies = [
     "rioxarray",
     "pygplates>=1.1.0",
     "packaging",
-    "joblib>=1.3",
+    "joblib>=1.4",
     "psutil",
     "tomli; python_version < '3.11'",
 ]

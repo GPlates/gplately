@@ -1367,6 +1367,95 @@ def test_task_memory_is_measured_where_it_is_built(
     assert math.isfinite(held) and math.isfinite(step)
 
 
+def test_worker_processes_are_given_absolute_age_grid_paths(
+    monkeypatch,
+    tmp_path,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    """Workers keep the working directory they started in, which can since have changed."""
+    import shutil
+
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+
+    shutil.copy(synthetic_age_grid_filename, tmp_path / "age.nc")
+    monkeypatch.chdir(tmp_path)
+    given = []
+
+    def fake_task(setup, age_grids):
+        given.extend(filename for filename, _ in age_grids)
+        num_points = generate_input_points_grid(setup["point_spacing"])[2].size
+        return [(f, t, np.full(num_points, np.nan)) for f, t in age_grids]
+
+    monkeypatch.setattr(sediment_thickness_module, "_distance_task", fake_task)
+    kwargs = _distance_grids_kwargs(
+        gplately_muller_reconstruction_files,
+        gplately_muller_static_geometries,
+        nprocs=1,
+    )
+    generate_distance_grids(age_grid_filenames_and_times=[("age.nc", 0.0)], **kwargs)
+    assert given == [str(tmp_path / "age.nc")]
+
+
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        ({"point_spacing_degrees": 0.0}, "point_spacing_degrees"),
+        ({"buffer_and_gap_distance_kms": -1.0}, "buffer_and_gap_distance_kms"),
+        ({"separation_distance_threshold_radians": -0.1}, "separation_distance"),
+        ({"max_memory_usage_in_gb": -1}, "max_memory_usage_in_gb"),
+        ({"nprocs": 0}, "nprocs must not be zero"),
+    ],
+)
+def test_passive_margin_parameters_are_checked_before_any_contouring(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    bad,
+    message,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    with pytest.raises(ValueError, match=message):
+        generate_passive_margins(
+            rotation_model=rotation_model,
+            continent_features=continental_polygons,
+            topological_features=topology_features,
+            times=[],
+            **bad,
+        )
+
+
+def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
+    monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    from gplately.grids import passive_margins as passive_margins_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    contoured_here = []
+    real_contour_times = passive_margins_module._contour_times
+
+    def recording_contour_times(setup, times):
+        contoured_here.extend(times)
+        return real_contour_times(setup, times)
+
+    monkeypatch.setattr(
+        passive_margins_module, "_contour_times", recording_contour_times
+    )
+    # Too little memory for even two contouring processes, so it runs here, in one.
+    generate_passive_margins(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 1.0],
+        point_spacing_degrees=2.0,
+        nprocs=4,
+        max_memory_usage_in_gb=0.001,
+    )
+    assert contoured_here == [0.0, 1.0]
+
+
 # -- How tasks are planned ------------------------------------------------------
 
 
@@ -1387,24 +1476,25 @@ def test_one_process_takes_every_age_grid_in_one_task():
     assert plan.fits
 
 
-def test_several_processes_get_two_tasks_each_of_at_least_ten_age_grids():
-    # 101 age grids on 4 processes: 13 per task gives 8 tasks, two per process.
+def test_several_processes_share_widely_only_when_none_is_left_idle():
+    # Enough age grids for every process to get tasks of 10 or more: two tasks each, as in
+    # the original. 101 age grids on 4 processes: 13 per task, 8 tasks.
     plan = _plan([125_000] * 101, max_workers=4, budget_gb=64)
     assert (plan.batch_size, plan.num_workers) == (13, 4)
-    # On 15 processes, two tasks each would mean 4 age grids per task: at least 10 instead,
-    # and so only 11 tasks, so only 11 processes.
+    # Not enough (101 on 15 processes would leave 4 idle at 10 per task): one task each.
     plan = _plan([125_000] * 101, max_workers=15, budget_gb=64)
-    assert (plan.batch_size, plan.num_workers) == (10, 11)
-    # Too few age grids for more than one task.
+    assert (plan.batch_size, plan.num_workers) == (7, 15)
+    # Fewer age grids than processes: one age grid each.
     plan = _plan([125_000] * 7, max_workers=15, budget_gb=64)
-    assert (plan.batch_size, plan.num_workers) == (7, 1)
+    assert (plan.batch_size, plan.num_workers) == (1, 7)
 
 
 def test_too_little_memory_runs_fewer_processes_first():
-    # Each 10-age-grid task needs 0.5 + 10 * 125,000 * 126 bytes + 125,000 * 700 bytes,
-    # about 0.75 GB; 3 GB fits four of them.
+    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. With
+    # four processes the tasks are chosen again (13 age grids, 0.79 GB, which fits three),
+    # and with three (17 age grids, 0.86 GB) they fit.
     plan = _plan([125_000] * 101, max_workers=15, budget_gb=3.0)
-    assert (plan.batch_size, plan.num_workers) == (10, 4)
+    assert (plan.batch_size, plan.num_workers) == (17, 3)
     assert plan.fits
 
 
@@ -1422,12 +1512,31 @@ def test_a_plan_that_cannot_fit_says_so():
     assert not plan.fits
 
 
-def test_each_age_grids_result_counts_against_its_task():
+def test_each_age_grids_result_counts_twice_against_its_task():
+    """Held by the process that computed it, then waiting in the main process."""
     without = _plan([100_000] * 20, max_workers=1, budget_gb=64)
     with_results = _plan(
         [100_000] * 20, max_workers=1, budget_gb=64, result_bytes_per_age_grid=52e6
     )
-    assert with_results.task_bytes == pytest.approx(without.task_bytes + 20 * 52e6)
+    assert with_results.task_bytes == pytest.approx(without.task_bytes + 2 * 20 * 52e6)
+
+
+def test_grids_kept_for_the_caller_come_out_of_the_budget(monkeypatch):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.utils import compute_resources
+
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 1000) for time in range(101)]
+    # 0.1 degree output grids: 6.5 million points, 52 MB each.
+    output_points = 3601 * 1801
+
+    def budget(kept):
+        plan, _ = sediment_thickness_module._choose_distance_tasks(
+            {}, counts, 1, 20.0, 1000, output_points, kept_output_grids=kept
+        )
+        return plan.budget_bytes
+
+    assert budget(0) - budget(101) == pytest.approx(101 * 8 * output_points)
 
 
 def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
@@ -1532,6 +1641,8 @@ def test_no_cgroups_means_no_cgroup_limit(tmp_path):
         ({"SLURM_MEM_PER_CPU": "2000", "SLURM_CPUS_ON_NODE": "8"}, 16000 * 2**20),
         ({"SLURM_MEM_PER_CPU": "2000"}, None),
         ({"SLURM_MEM_PER_NODE": "lots"}, None),
+        # --mem=0: all of the node's memory, so no limit (not none at all).
+        ({"SLURM_MEM_PER_NODE": "0"}, None),
         ({}, None),
     ],
 )
@@ -1549,11 +1660,15 @@ def test_the_memory_available_is_the_smallest_of_the_limits(tmp_path):
     physical = psutil.virtual_memory().total
     root = tmp_path / "cgroup"
     root.mkdir()
-    assert available_memory_bytes(str(root), environ={}) == physical
+    # No cgroup listing for this process: only the root of the (fake) cgroup tree is read,
+    # whatever this machine's own cgroups are.
+    no_listing = str(tmp_path / "no-proc-self-cgroup")
+    assert available_memory_bytes(str(root), {}, no_listing) == physical
     (root / "memory.max").write_text(f"{physical // 4}\n")
-    assert available_memory_bytes(str(root), environ={}) <= physical // 4
+    assert available_memory_bytes(str(root), {}, no_listing) == physical // 4
     assert (
-        available_memory_bytes(str(root), environ={"SLURM_MEM_PER_NODE": "1"}) == 2**20
+        available_memory_bytes(str(root), {"SLURM_MEM_PER_NODE": "1"}, no_listing)
+        == 2**20
     )
 
 
@@ -1930,7 +2045,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
     args.func(args)
 
     assert captured["continent_features"] == expected_continent_files
-    assert captured["nprocs"] == -2
+    assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
 
 
 def test_an_all_nan_age_grid_produces_no_output(
@@ -3498,7 +3613,7 @@ def test_generate_passive_margins_parser_defaults():
     assert args.model_name is None
     assert args.plate_model_repo == "plate-model-repo"
     assert args.nprocs == -2
-    assert not hasattr(args, "max_memory_usage_in_gb")
+    assert args.max_memory_usage_in_gb is None
     assert args.rotation_filenames == []
     assert args.topology_filenames == []
     assert args.continent_filenames == []

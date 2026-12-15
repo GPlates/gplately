@@ -54,6 +54,7 @@ margins that existed in the past but not at present day.
 """
 
 import math
+import numbers
 import os
 
 import pygplates
@@ -77,6 +78,13 @@ from ..ptt.continent_contours import ContinentContouring
 _VALID_TIME_EPSILON = 1e-4
 
 __all__ = ["passive_margin_polylines", "generate_passive_margins"]
+
+# A contouring process's memory, generously: measured with Muller et al. (2019) at 0.25 degree
+# spacing, a process peaks at about 0.6 GB -- about 0.3 GB for Python, gplately and the
+# features, and 170 bytes per point of the contouring grid. Used only to cap how many run.
+_CONTOUR_PROCESS_BYTES = int(1e9)
+_CONTOUR_BYTES_PER_GRID_POINT = 250
+_DEFAULT_MEMORY_FRACTION = 0.75
 
 
 def passive_margin_polylines(
@@ -182,6 +190,7 @@ def generate_passive_margins(
     output_directory=None,
     decimal_places_in_time=None,
     nprocs=-2,
+    max_memory_usage_in_gb=None,
 ):
     """Dynamically contour continents through time and split each contour into passive margins.
 
@@ -241,7 +250,13 @@ def generate_passive_margins(
         default, for all but one), as for :class:`gplately.TopologySeafloorGrid`. The times
         are independent, so they are split between the processes, which are started with
         loky (through joblib) and need no ``if __name__ == "__main__":`` guard in the
-        calling script. The results are the same however many run.
+        calling script. The results are the same however many run. Fewer run if there are
+        fewer times, or too little memory (see `max_memory_usage_in_gb`).
+    max_memory_usage_in_gb : float, optional
+        The most memory (GB) the contouring processes may use between them. Defaults to 75%
+        of the memory this process may use (as for :func:`gplately.generate_distance_grids`).
+        A process is reckoned at about 1 GB plus 250 bytes per point of the contouring grid,
+        which is generous: about 0.6 GB at the default spacing.
 
     Returns
     -------
@@ -286,9 +301,43 @@ def generate_passive_margins(
             exclusion_area_threshold_square_kms / (earth_radius_km * earth_radius_km)
         ),
     )
-    from ..utils.compute_resources import resolve_nprocs
+    from ..utils.compute_resources import (
+        available_memory_bytes,
+        process_memory_bytes,
+        resolve_nprocs,
+    )
 
     max_workers = resolve_nprocs(nprocs)
+    if max_memory_usage_in_gb is not None and not (
+        isinstance(max_memory_usage_in_gb, numbers.Real)
+        and math.isfinite(max_memory_usage_in_gb)
+        and max_memory_usage_in_gb > 0
+    ):
+        raise ValueError(
+            "max_memory_usage_in_gb must be positive or None, not "
+            f"{max_memory_usage_in_gb!r}."
+        )
+    # Checked here, so a bad value is reported now, rather than from inside each process
+    # after the features have been sent to it (or not at all, with no times).
+    if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
+        raise ValueError(
+            f"point_spacing_degrees must be positive, not {point_spacing_degrees!r}."
+        )
+    for name, value in (
+        ("area_threshold_square_kms", area_threshold_square_kms),
+        ("buffer_and_gap_distance_kms", buffer_and_gap_distance_kms),
+        ("exclusion_area_threshold_square_kms", exclusion_area_threshold_square_kms),
+        (
+            "max_distance_of_subduction_from_active_margin_kms",
+            max_distance_of_subduction_from_active_margin_kms,
+        ),
+        (
+            "separation_distance_threshold_radians",
+            separation_distance_threshold_radians,
+        ),
+    ):
+        if value is not None and not (math.isfinite(value) and value >= 0):
+            raise ValueError(f"{name} must not be negative, not {value!r}.")
     # Materialised because the filename check below walks it before the main loop does.
     times = [float(time) for time in times]
     decimal_places_in_time = resolve_decimal_places_in_time(
@@ -310,6 +359,21 @@ def generate_passive_margins(
             max_distance_of_subduction_from_active_margin_kms / earth_radius_km
         ),
     }
+    # As many processes as the memory allows.
+    if max_workers > 1:
+        if max_memory_usage_in_gb is not None:
+            limit_bytes = max_memory_usage_in_gb * 1e9
+        else:
+            limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+        grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
+            math.floor(180.0 / point_spacing_degrees) + 1
+        )
+        process_bytes = (
+            _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
+        )
+        budget_bytes = limit_bytes - process_memory_bytes()
+        max_workers = max(1, min(max_workers, int(budget_bytes // process_bytes)))
+
     # Chunks of consecutive times, two per process, so each process's setup (a contourer, and
     # the features sent to it) is shared by several times.
     num_workers = min(max_workers, len(times)) if times else 1

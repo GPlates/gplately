@@ -10,7 +10,7 @@ dependencies:
   - jupyter
   - pdoc3
   - rioxarray
-  - joblib>=1.3
+  - joblib>=1.4
   - psutil
   - docutils
   - sphinx>=8.0

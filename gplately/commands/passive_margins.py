@@ -90,6 +90,7 @@ def _run_generate_passive_margins(args):
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
         nprocs=args.nprocs,
+        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
     )
     _logger.info(f"Passive margins written to {args.output_dir}")
 
@@ -115,7 +116,7 @@ def add_parser(parser):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.set_defaults(func=_run_generate_passive_margins)
-    _add_parallel_arguments(cmd, memory=False)
+    _add_parallel_arguments(cmd)
     cmd.add_argument(
         metavar="output_dir",
         help="(required) output directory",

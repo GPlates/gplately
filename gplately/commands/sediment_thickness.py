@@ -79,9 +79,9 @@ def _add_parallel_arguments(cmd, memory=True):
             type=_positive_float,
             default=None,
             dest="max_memory_usage_in_gb",
-            help="most memory (GB) to compute distances with, across all processes; "
-            "default: 75%% of the memory available to this process (the machine's, or "
-            "a cgroup or SLURM allocation's, if smaller)",
+            help="most memory (GB) to use, across all processes; default: 75%% of the "
+            "memory available to this process (the machine's, or a cgroup or SLURM "
+            "allocation's, if smaller)",
         )
 
 

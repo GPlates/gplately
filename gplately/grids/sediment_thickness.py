@@ -625,7 +625,8 @@ class _DistanceTaskPlan(object):
     def __init__(self, batch_size, num_workers, task_bytes, budget_bytes):
         self.batch_size = batch_size
         self.num_workers = num_workers
-        self.task_bytes = task_bytes  # the largest task's estimated memory
+        # The largest task's estimated memory, with its results waiting in the main process.
+        self.task_bytes = task_bytes
         self.budget_bytes = budget_bytes
 
     @property
@@ -645,14 +646,21 @@ def _plan_distance_tasks(
 ):
     """Choose how many consecutive age grids each task takes, and how many processes run.
 
-    Follows ocean_basin_proximity.py's ``generate_and_write_proximity_data_parallel()``:
-    with several processes, each task takes at least `min_age_grids_per_task` age grids (so
-    the work it shares is shared widely), but no more than gives each process two tasks
-    (which balances processes whose tasks take different times). With one process there is
-    nothing to balance, so one task takes them all. Then memory: a task holds every point of
-    its age grids at once, the extra while stepping its largest age grid back, and its
-    results. If the processes would exceed `budget_bytes`, fewer run; if even one task is too
-    big, tasks take fewer age grids.
+    Sharing a pass back through time saves work, but only within a task, so bigger tasks do
+    less work in all; more processes finish sooner. Following ocean_basin_proximity.py's
+    ``generate_and_write_proximity_data_parallel()``, a task takes at least
+    `min_age_grids_per_task` age grids, and no more than gives each process two tasks (which
+    balances processes whose tasks take different times) -- but only where there are enough
+    age grids to give every process a task that size. Otherwise each process gets one task,
+    since a process left idle costs more than the sharing it would save: at the default
+    spacings a point's own work is comparable to the work each time step shares. One process
+    takes every age grid in one task.
+
+    Then memory. A process holds a task's points (every point of its age grids at once), the
+    extra while stepping its largest age grid back, and its results; and the results of a
+    finished task can wait in the main process until it gets to them, so they count twice. If
+    the processes would exceed `budget_bytes`, fewer run (and the tasks are chosen again for
+    that many); if even one is too big, its tasks take fewer age grids.
 
     Parameters
     ----------
@@ -660,16 +668,16 @@ def _plan_distance_tasks(
         Each age grid's number of ocean points, in the order the tasks take them.
     max_workers : int
         The most processes to run.
-    min_age_grids_per_task : int, optional
-        Defaults to ``_MIN_AGE_GRIDS_PER_TASK``.
     budget_bytes : float
-        The memory the processes may use between them.
+        The memory the processes, and the results waiting for the main process, may use.
     task_fixed_bytes, held_bytes_per_point, step_bytes_per_point : float
         A task's memory before any age grid, per point held, and per point extra while a
         point is stepped back.
     result_bytes_per_age_grid : float, optional
         The memory of one age grid's result (the mean distances over the whole grid of
-        points), which a task holds for each of its age grids until it returns.
+        points).
+    min_age_grids_per_task : int, optional
+        Defaults to ``_MIN_AGE_GRIDS_PER_TASK``.
     """
     if min_age_grids_per_task is None:
         min_age_grids_per_task = _MIN_AGE_GRIDS_PER_TASK
@@ -677,7 +685,8 @@ def _plan_distance_tasks(
     if num_age_grids == 0:
         return _DistanceTaskPlan(0, 1, 0, budget_bytes)
 
-    def largest_task_bytes(batch_size):
+    def bytes_per_process(batch_size):
+        """The largest task's memory, plus its results waiting in the main process."""
         largest = 0
         for start in range(0, num_age_grids, batch_size):
             counts = point_counts[start : start + batch_size]
@@ -686,29 +695,42 @@ def _plan_distance_tasks(
                 task_fixed_bytes
                 + held_bytes_per_point * sum(counts)
                 + step_bytes_per_point * max(counts)
-                + result_bytes_per_age_grid * len(counts),
+                + 2 * result_bytes_per_age_grid * len(counts),
             )
         return largest
 
-    if max_workers > 1:
-        batch_size = max(
-            min_age_grids_per_task, math.ceil(num_age_grids / (2 * max_workers))
-        )
-    else:
-        batch_size = num_age_grids
-    batch_size = min(batch_size, num_age_grids)
-    num_workers = min(max_workers, math.ceil(num_age_grids / batch_size))
+    def batch_size_for(num_workers):
+        if num_workers == 1:
+            return num_age_grids
+        if num_age_grids >= num_workers * min_age_grids_per_task:
+            return max(
+                min_age_grids_per_task, math.ceil(num_age_grids / (2 * num_workers))
+            )
+        return math.ceil(num_age_grids / num_workers)
 
-    task_bytes = largest_task_bytes(batch_size)
-    if num_workers * task_bytes > budget_bytes:
-        # Fewer processes first, keeping the sharing within each task.
-        num_workers = max(1, min(num_workers, int(budget_bytes // task_bytes)))
-        # Then, with one process, smaller tasks.
-        while num_workers * task_bytes > budget_bytes and batch_size > 1:
+    workers = max_workers
+    while True:
+        batch_size = batch_size_for(workers)
+        num_workers = min(workers, math.ceil(num_age_grids / batch_size))
+        process_bytes = bytes_per_process(batch_size)
+        if num_workers * process_bytes <= budget_bytes:
+            return _DistanceTaskPlan(
+                batch_size, num_workers, process_bytes, budget_bytes
+            )
+        fitting_workers = int(budget_bytes // process_bytes)
+        if 1 <= fitting_workers < num_workers:
+            # Fewer processes, each with the tasks chosen for that many. (Strictly fewer
+            # each time round, so this ends.)
+            workers = fitting_workers
+            continue
+        if num_workers > 1:
+            workers = 1
+            continue
+        # One process, and even its task is too big: smaller tasks.
+        while batch_size > 1 and process_bytes > budget_bytes:
             batch_size -= 1
-            task_bytes = largest_task_bytes(batch_size)
-    num_workers = min(num_workers, math.ceil(num_age_grids / batch_size))
-    return _DistanceTaskPlan(batch_size, num_workers, task_bytes, budget_bytes)
+            process_bytes = bytes_per_process(batch_size)
+        return _DistanceTaskPlan(batch_size, 1, process_bytes, budget_bytes)
 
 
 def _choose_distance_tasks(
@@ -718,12 +740,14 @@ def _choose_distance_tasks(
     max_memory_usage_in_gb,
     num_points,
     num_output_points,
+    kept_output_grids=0,
 ):
     """Plan the tasks for `_distance_grids`, measuring memory only if it might matter.
 
     `age_grid_point_counts` is a list of ``(age_grid_filename, time, num_ocean_points)``
     sorted by time; `num_points` is the size of the grid of points distances are computed at,
-    and `num_output_points` the size of the output grids. Returns ``(plan, tasks)``, where
+    and `num_output_points` the size of the output grids, of which the caller keeps
+    `kept_output_grids` (returning them) until the end. Returns ``(plan, tasks)``, where
     `tasks` is a list of lists of ``(age_grid_filename, time)``.
     """
     from ..utils.compute_resources import available_memory_bytes, process_memory_bytes
@@ -732,9 +756,10 @@ def _choose_distance_tasks(
         limit_bytes = max_memory_usage_in_gb * 1e9
     else:
         limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
-    # What the main process already uses, and what it will hold while finishing each grid.
-    parent_bytes = (
-        process_memory_bytes() + _PARENT_OUTPUT_GRIDS_HELD * 8 * num_output_points
+    # What the main process already uses, what it holds while finishing each grid, and the
+    # grids its caller keeps.
+    parent_bytes = process_memory_bytes() + 8 * num_output_points * (
+        _PARENT_OUTPUT_GRIDS_HELD + kept_output_grids
     )
     budget_bytes = max(0.0, limit_bytes - parent_bytes)
 
@@ -753,11 +778,13 @@ def _choose_distance_tasks(
         point_counts, max_workers, float("inf"), 0, 0, 0
     )
     measured = False
-    if (plan.batch_size, plan.num_workers) != (
+    measured_in_workers = False
+    if not plan.fits or (plan.batch_size, plan.num_workers) != (
         unconstrained.batch_size,
         unconstrained.num_workers,
     ):
-        # Memory might limit the plan, so measure what a task needs rather than guess.
+        # Memory might limit the plan, or the estimate says it will not fit: measure what a
+        # task needs rather than guess.
         # The age grid with the most points, so per-point costs are measured on plenty.
         largest_filename, largest_time, _ = max(
             age_grid_point_counts, key=lambda entry: entry[2]
@@ -765,13 +792,14 @@ def _choose_distance_tasks(
         if unconstrained.num_workers > 1:
             # In a worker, so that the worker's own interpreter and imports are counted. Two
             # workers rather than one: joblib runs a single job in this process. They are
-            # reused for the tasks.
+            # reused for the tasks, if the plan still has workers.
             from joblib import Parallel, delayed
 
             [measurement] = Parallel(n_jobs=2, backend="loky")(
                 [delayed(_measure_task_memory)(setup, largest_filename, largest_time)]
             )
             _, task_fixed_bytes, held, step = measurement
+            measured_in_workers = True
         else:
             memory_at_start, memory_after_setup, held, step = _measure_task_memory(
                 setup, largest_filename, largest_time
@@ -788,6 +816,12 @@ def _choose_distance_tasks(
             result_bytes_per_age_grid,
         )
         measured = True
+        if measured_in_workers and plan.num_workers == 1:
+            # The tasks will run in this process, so stop the idle workers holding the
+            # memory the measurement used, rather than leave them to loky's idle timeout.
+            from joblib.externals.loky import get_reusable_executor
+
+            get_reusable_executor().shutdown(wait=True)
 
     logger.info(
         "Step 2: %d age grid(s), %d per task, on %d process(es); %s %.1f GB per task, of "
@@ -1039,6 +1073,8 @@ def generate_distance_grids(
             "return_grids=False needs output_directory: otherwise the grids would be neither "
             "kept nor written."
         )
+    # Counted below, so a one-pass iterator is materialised first.
+    age_grid_filenames_and_times = list(age_grid_filenames_and_times)
     _, distance_grids = _distance_grids(
         rotation_model,
         proximity_features=proximity_features,
@@ -1059,11 +1095,13 @@ def generate_distance_grids(
         decimal_places_in_time=decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
     )
     results = {}
     for _, time, lon, lat, grid, output_path in distance_grids:
         results[time] = (lon, lat, grid) if return_grids else output_path
-    return results
+    # In order of time, whatever order the tasks finished in.
+    return dict(sorted(results.items()))
 
 
 def _distance_grids(
@@ -1088,23 +1126,32 @@ def _distance_grids(
     decimal_places_in_time=None,
     nprocs=-2,
     max_memory_usage_in_gb=None,
+    kept_output_grids=0,
 ):
     """The work of :func:`generate_distance_grids`, one age grid at a time.
 
     Checks its arguments, loads the features and finds which age grids have ocean points
     straight away, then returns ``(skipped, distance_grids)``: the filenames of the age grids
     with none (skipped, with a warning), and an iterator yielding
-    ``(age_grid_filename, time, lon, lat, grid, output_path)`` for the rest, in order of time.
-    Nothing is computed until the iterator is first asked for a grid. Each grid is finished
-    (filtered up to `grid_spacing`, clamped and, given `output_directory`, written) in this
-    process as its task's results arrive, while later tasks are still being computed. A caller
-    that is done with each grid before asking for the next holds only one output grid at a
-    time: about 52 MB at 0.1 degrees.
+    ``(age_grid_filename, time, lon, lat, grid, output_path)`` for the rest, in the order their
+    tasks finish. The filenames it yields are absolute (worker processes keep the working
+    directory they started in). Nothing is computed until the iterator is first asked for a
+    grid. Each grid is finished (filtered up to `grid_spacing`, clamped and, given
+    `output_directory`, written) in this process as its task's results arrive, while other
+    tasks are still being computed. A caller that is done with each grid before asking for the
+    next holds only one output grid at a time: about 52 MB at 0.1 degrees. A caller that keeps
+    them says how many in `kept_output_grids`, so the memory limit allows for them.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
-    age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+    #
+    # Absolute paths, since the age grids are also opened by worker processes, which keep the
+    # working directory they were started in (loky reuses them between calls).
+    age_grid_filenames_and_times = [
+        (os.path.abspath(os.fspath(filename)), time)
+        for filename, time in age_grid_filenames_and_times
+    ]
     if not (math.isfinite(grid_spacing) and grid_spacing > 0):
         raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
     if internal_grid_spacing is not None and not (
@@ -1297,19 +1344,20 @@ def _distance_grids(
             max_memory_usage_in_gb,
             lon_flat.size,
             output_lon_flat.size,
+            kept_output_grids,
         )
         if plan.num_workers == 1:
             task_results = (_distance_task(setup, task) for task in tasks)
         else:
             from joblib import Parallel, delayed
 
-            # In order, each as soon as it (and those before it) are done, while later
-            # tasks are still being computed.
+            # Each as soon as it is done, whatever the order, so that finished results do
+            # not wait behind a slower earlier task (holding memory) while later tasks run.
             task_results = Parallel(
                 n_jobs=plan.num_workers,
                 backend="loky",
                 batch_size=1,
-                return_as="generator",
+                return_as="generator_unordered",
             )(delayed(_distance_task)(setup, task) for task in tasks)
         for task_result in task_results:
             for age_grid_filename, age_grid_time, mean_distance_km in task_result:
