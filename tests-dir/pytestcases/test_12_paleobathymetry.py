@@ -2572,6 +2572,41 @@ def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
     assert pybacktrack.calls == []
 
 
+def test_pybacktrack_arguments_set_here_are_those_passed(monkeypatch):
+    """So that the arguments pybacktrack_kwargs cannot give are listed in one place."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    passed = []
+
+    class FakePyBacktrack:
+        @staticmethod
+        def reconstruct_paleo_bathymetry_grids(output_file_prefix, **kwargs):
+            passed.append(set(kwargs))
+
+    monkeypatch.setattr(module, "_import_pybacktrack", lambda: FakePyBacktrack)
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=10.0,
+        youngest_time=0.0,
+        oldest_time=1.0,
+        use_all_cpus=False,
+    )
+    assert passed == [set(module._PYBACKTRACK_ARGUMENTS_SET_HERE)]
+
+
+def test_pybacktrack_kwargs_cannot_set_what_merge_sets(monkeypatch):
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    with pytest.raises(
+        TypeError, match="pybacktrack_kwargs cannot set ocean_age_to_depth_model"
+    ):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=0.5,
+            youngest_time=0.0,
+            oldest_time=1.0,
+            ocean_age_to_depth_model=lambda age: -2500.0,
+        )
+    assert pybacktrack.calls == []
+
+
 def test_pybacktracks_calls_are_planned_again_with_this_process_memory(monkeypatch):
     """With one process, pyBacktrack's memory need not be returned after a call."""
     from gplately.grids import pybacktrack_paleobathymetry as module
@@ -4326,7 +4361,17 @@ def test_use_all_cpus_is_checked_before_steps_1_to_4(
 
 
 @requires_pybacktrack
-@pytest.mark.parametrize("name", ["max_memory_usage_in_gb", "grid_spacing_degrees"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        # merge_pybacktrack_paleobathymetry()'s own ...
+        "max_memory_usage_in_gb",
+        "grid_spacing_degrees",
+        # ... and pyBacktrack's, which it sets.
+        "age_grid_filename",
+        "output_file_decimal_places_in_time",
+    ],
+)
 def test_pybacktrack_kwargs_cannot_set_what_simple_paleobathymetry_sets(
     monkeypatch, synthetic_age_grid_filename, tmp_path, name
 ):

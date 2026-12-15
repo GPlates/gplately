@@ -54,6 +54,7 @@ from ._utils import (
     uniform_time_step,
 )
 from .pybacktrack_paleobathymetry import (
+    _PYBACKTRACK_ARGUMENTS_SET_HERE,
     _import_pybacktrack,
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
@@ -220,8 +221,10 @@ def simple_paleobathymetry(
         ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: for example, to override
         pyBacktrack's bundled data. ``use_all_cpus`` is the most processes Step 5 may use, if
         not `nprocs` (see `pybacktrack`). The rest of
-        :func:`gplately.merge_pybacktrack_paleobathymetry`'s arguments, Step 5's memory limit
-        among them, are set from this function's own, so giving them here is a `TypeError`.
+        :func:`gplately.merge_pybacktrack_paleobathymetry`'s arguments (Step 5's memory limit
+        among them), and the pyBacktrack arguments it sets itself (such as
+        ``age_grid_filename``), come from this function's own, so giving them here is a
+        `TypeError`.
 
     Returns
     -------
@@ -300,24 +303,28 @@ def simple_paleobathymetry(
         # the `pybacktrack` parameter keeps its value.
         _import_pybacktrack()
         # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
-        # own arguments; merge_pybacktrack_paleobathymetry()'s other than use_all_cpus are
-        # set from this function's own.
+        # own arguments, other than those Step 5 sets itself from this function's own: the
+        # rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it
+        # sets. use_all_cpus may be given, as the most processes Step 5 may use.
         set_here = sorted(
             set(pybacktrack_kwargs or {})
-            & {
-                name
-                for name, parameter in inspect.signature(
-                    merge_pybacktrack_paleobathymetry
-                ).parameters.items()
-                if parameter.kind is not inspect.Parameter.VAR_KEYWORD
-                and name != "use_all_cpus"
-            }
+            & (
+                {
+                    name
+                    for name, parameter in inspect.signature(
+                        merge_pybacktrack_paleobathymetry
+                    ).parameters.items()
+                    if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+                }
+                | _PYBACKTRACK_ARGUMENTS_SET_HERE
+            )
+            - {"use_all_cpus"}
         )
         if set_here:
             raise TypeError(
-                f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
-                "simple_paleobathymetry() sets them from its own parameters (Step 5's "
-                "memory limit is max_memory_usage_in_gb)."
+                f"pybacktrack_kwargs cannot set {', '.join(set_here)}: Step 5 sets them "
+                "itself, from simple_paleobathymetry()'s own parameters (its memory limit is "
+                "max_memory_usage_in_gb)."
             )
         if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
             _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])

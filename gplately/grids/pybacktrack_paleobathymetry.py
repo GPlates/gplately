@@ -62,6 +62,29 @@ logger = logging.getLogger("gplately")
 # in filenames) that Step 5 passes to pyBacktrack arrived in pyBacktrack 1.5.
 _MINIMUM_PYBACKTRACK_VERSION = Version("1.5")
 
+# The arguments of pybacktrack.reconstruct_paleo_bathymetry_grids() that
+# merge_pybacktrack_paleobathymetry() sets itself, so its pybacktrack_kwargs cannot. (A test
+# checks these are exactly the ones it passes.)
+_PYBACKTRACK_ARGUMENTS_SET_HERE = frozenset(
+    {
+        "grid_spacing_degrees",
+        "oldest_time",
+        "youngest_time",
+        "time_increment",
+        "age_grid_filename",
+        "rotation_filenames",
+        "static_polygon_filename",
+        "ocean_age_to_depth_model",
+        "anchor_plate_id",
+        "merge_paleo_bathymetry_filename_format",
+        "merge_paleo_bathymetry_file_decimal_places_in_time",
+        "merge_paleo_bathymetry_is_positive_below_sea_level",
+        "output_positive_bathymetry_below_sea_level",
+        "output_file_decimal_places_in_time",
+        "use_all_cpus",
+    }
+)
+
 
 # pyBacktrack's memory, measured with pyBacktrack 1.5.0 and Muller et al. (2019): pyBacktrack
 # keeps every output time's results until it has backtracked them all, so its memory grows
@@ -397,11 +420,17 @@ def merge_pybacktrack_paleobathymetry(
         (e.g. to override its bundled lithology/topography/sediment-thickness/crustal-thickness
         data -- see its docstring). By default pyBacktrack's own bundled global data is used, as
         recommended by pyBacktrack's documentation when swapping in a different plate model.
+        Not those of its arguments this sets itself from the parameters above (such as
+        ``age_grid_filename``, ``ocean_age_to_depth_model`` and
+        ``output_file_decimal_places_in_time``): those are a `TypeError`.
 
     Raises
     ------
     ImportError
         If the optional `pybacktrack` package is not installed, or is older than 1.5.
+    TypeError
+        If `pybacktrack_kwargs` gives an argument this sets itself, or `use_all_cpus` is not a
+        bool or an integer.
     ValueError
         If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` or
         `time_increment` is not positive; a time is negative, or `oldest_time` is younger than
@@ -414,6 +443,12 @@ def merge_pybacktrack_paleobathymetry(
     reconstructing paleobathymetry on oceanic and continental crust. *Geochemistry, Geophysics,
     Geosystems*, 19, 1898-1909, doi: 10.1029/2017GC007313.
     """
+    set_here = sorted(set(pybacktrack_kwargs) & _PYBACKTRACK_ARGUMENTS_SET_HERE)
+    if set_here:
+        raise TypeError(
+            f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
+            "merge_pybacktrack_paleobathymetry() sets them itself, from its own parameters."
+        )
     pybacktrack = _import_pybacktrack()
 
     decimal_places_in_time = resolve_decimal_places_in_time(
