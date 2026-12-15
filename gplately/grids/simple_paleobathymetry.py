@@ -73,9 +73,16 @@ __all__ = ["simple_paleobathymetry"]
 # memory grows with the number of times in a call, and Step 5 calls it on chunks of times to
 # stay within the memory limit. Each figure is a little above what was measured.
 #
-# The fraction of pyBacktrack's grid of points that it backtracks (where its bundled
-# sediment-thickness grid has a value): 0.66 measured at 0 Ma.
+# The fraction of pyBacktrack's grid of points that it backtracks at 0 Ma (where its bundled
+# sediment-thickness grid has a value): 0.66 measured.
 _PYBACKTRACK_POINT_FRACTION = 0.7
+# At older times there are fewer: ocean points drop out once the time passes their age, while
+# continental ones stay. Modelled as this share of continental points, plus ocean points in
+# proportion to (1 - time / 180 Myr) ** 2 (the ocean floor's roughly triangular distribution of
+# ages, to about 180 Ma). It matches what was measured: 0.9% fewer per Myr near 0 Ma, and 0.66
+# of the 0 Ma count on average over 0-100 Ma.
+_PYBACKTRACK_CONTINENTAL_POINT_SHARE = 0.2
+_OLDEST_OCEAN_FLOOR_AGE = 180.0
 # Per point of the grid, in the main process, however many times (about 200 bytes measured).
 _PYBACKTRACK_BYTES_PER_GRID_POINT = 250
 # Per worker process, however many points or times (0.25-0.27 GB measured): its own
@@ -96,54 +103,87 @@ _PYBACKTRACK_SETUP_SECONDS_PER_PROCESS = 600
 _PYBACKTRACK_SECONDS_PER_TIME = 100
 
 
-def _plan_step_5(num_times, grid_spacing, max_workers, budget_bytes):
-    """How many times each pyBacktrack call takes, and how many worker processes it uses.
+def _pybacktrack_point_share(time):
+    """pyBacktrack's points at `time`, as a share of those at 0 Ma (see the constants above)."""
+    ocean = max(0.0, 1.0 - time / _OLDEST_OCEAN_FLOOR_AGE) ** 2
+    return (
+        _PYBACKTRACK_CONTINENTAL_POINT_SHARE
+        + (1.0 - _PYBACKTRACK_CONTINENTAL_POINT_SHARE) * ocean
+    )
+
+
+def _plan_step_5(times, grid_spacing, max_workers, budget_bytes, available_cpus=None):
+    """How to split `times` between pyBacktrack calls, and how many worker processes to use.
 
     A call's memory is the grid's and each worker's (fixed), plus the results of every time in
-    it. For each number of workers up to `max_workers`, as many times per call as fit; of
-    those plans, the one estimated to finish soonest. More workers backtrack faster but leave
-    room for fewer times per call, and each call repeats pyBacktrack's setup.
+    it, which shrink with age (fewer points). For each number of workers up to `max_workers`
+    (and no more than the CPUs, which more could not speed up), the times are taken in order
+    and each call filled with as many as fit; of those plans, the one estimated to finish
+    soonest. More workers backtrack faster but leave room for fewer times per call, and each
+    call repeats pyBacktrack's setup.
 
-    Returns ``(times_per_call, num_workers, fits)``, where `fits` is false if even one time on
-    one worker is estimated to exceed `budget_bytes`.
+    Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times
+    (in order), and `fits` is false if even one time on one worker is estimated to exceed
+    `budget_bytes` (when `chunks` has one time each).
     """
+    from ..utils.compute_resources import available_cpu_count
+
+    times = sorted(times)
+    if not times:
+        return [], 1, True
     grid_points = (math.floor(360.0 / grid_spacing) + 1) * (
         math.floor(180.0 / grid_spacing) + 1
     )
-    points_per_time = _PYBACKTRACK_POINT_FRACTION * grid_points
+    points = [
+        _PYBACKTRACK_POINT_FRACTION * grid_points * _pybacktrack_point_share(time)
+        for time in times
+    ]
     # The measured run times are for 0.1 degrees; they scale with the number of points.
     seconds_scale = grid_points / ((3600 + 1) * (1800 + 1))
+    cpus = available_cpus if available_cpus is not None else available_cpu_count()
 
     def plan_for(workers):
         if workers > 1:
             # The workers, and the process hosting pyBacktrack (see
             # merge_pybacktrack_paleobathymetry), which costs about the same.
             fixed = _PYBACKTRACK_WORKER_BYTES * (workers + 1)
-            per_time = points_per_time * _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS
+            bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS
         else:
             fixed = 0
-            per_time = points_per_time * _PYBACKTRACK_BYTES_PER_POINT_TIME
+            bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME
         fixed += _PYBACKTRACK_BYTES_PER_GRID_POINT * grid_points
-        times_per_call = min(num_times, int((budget_bytes - fixed) // per_time))
-        if times_per_call < 1:
-            return None
-        num_calls = math.ceil(num_times / times_per_call)
+        chunks = []
+        chunk_bytes = fixed
+        for time, time_points in zip(times, points):
+            time_bytes = time_points * bytes_per_point
+            if fixed + time_bytes > budget_bytes:
+                return None
+            if chunks and chunk_bytes + time_bytes <= budget_bytes:
+                chunks[-1].append(time)
+                chunk_bytes += time_bytes
+            else:
+                chunks.append([time])
+                chunk_bytes = fixed + time_bytes
         seconds = seconds_scale * (
-            num_calls
+            len(chunks)
             * (
                 _PYBACKTRACK_SETUP_SECONDS
                 + _PYBACKTRACK_SETUP_SECONDS_PER_PROCESS / workers
             )
-            + num_times * _PYBACKTRACK_SECONDS_PER_TIME / workers
+            + sum(_pybacktrack_point_share(time) for time in times)
+            * _PYBACKTRACK_SECONDS_PER_TIME
+            / workers
         )
-        return seconds, times_per_call, workers
+        return seconds, workers, chunks
 
-    plans = [plan_for(workers) for workers in range(1, max(1, max_workers) + 1)]
+    plans = [
+        plan_for(workers) for workers in range(1, max(1, min(max_workers, cpus)) + 1)
+    ]
     plans = [plan for plan in plans if plan is not None]
     if not plans:
-        return 1, 1, False
-    _, times_per_call, workers = min(plans)
-    return times_per_call, workers, True
+        return [[time] for time in times], 1, False
+    _, workers, chunks = min(plans, key=lambda plan: (plan[0], plan[1]))
+    return chunks, workers, True
 
 
 def _refuse_step_5(skipped):
@@ -511,17 +551,17 @@ def simple_paleobathymetry(
         else:
             max_step_5_workers = resolve_nprocs(nprocs)
         limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
-        times_per_call, step_5_workers, fits = _plan_step_5(
-            len(times),
+        chunks, step_5_workers, fits = _plan_step_5(
+            times,
             grid_spacing,
             max_step_5_workers,
             limit_bytes - process_memory_bytes(),
         )
         if times:
             logger.info(
-                "Step 5: %d time(s), %d per pyBacktrack call, on %d process(es)",
+                "Step 5: %d time(s) in %d pyBacktrack call(s), on %d process(es)",
                 len(times),
-                times_per_call,
+                len(chunks),
                 step_5_workers,
             )
         if times and not fits:
@@ -532,8 +572,7 @@ def simple_paleobathymetry(
                 limit_bytes / 1e9,
             )
 
-        for start in range(0, len(times), times_per_call):
-            chunk = times[start : start + times_per_call]
+        for chunk in chunks:
             merge_pybacktrack_paleobathymetry(
                 output_file_prefix=os.path.join(
                     pybacktrack_output_dir, "paleobathymetry_${time}Ma.nc"

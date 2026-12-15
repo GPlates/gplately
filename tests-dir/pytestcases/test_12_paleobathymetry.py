@@ -2363,38 +2363,89 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
 # -----------------------------------------------------------------------------
 
 
+_TIMES_0_TO_100 = [float(time) for time in range(101)]
+
+
 def test_step_5_takes_every_time_in_one_call_when_memory_allows():
     from gplately.grids.simple_paleobathymetry import _plan_step_5
 
-    assert _plan_step_5(101, 0.5, 8, budget_bytes=64e9) == (101, 8, True)
+    chunks, workers, fits = _plan_step_5(
+        _TIMES_0_TO_100, 0.5, 8, budget_bytes=64e9, available_cpus=8
+    )
+    assert (chunks, workers, fits) == ([_TIMES_0_TO_100], 8, True)
 
 
 def test_step_5_trades_times_per_call_for_workers_where_that_finishes_sooner():
     from gplately.grids.simple_paleobathymetry import _plan_step_5
 
-    # 0.1 degrees, 0-100 Ma, on a machine with 15 CPUs. With room for 11 times per call on
-    # every worker, every worker.
-    assert _plan_step_5(101, 0.1, 15, budget_bytes=24e9) == (11, 15, True)
+    # 0.1 degrees, 0-100 Ma, on a machine with 15 CPUs and room for many times per call.
+    chunks, workers, fits = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 15, budget_bytes=24e9, available_cpus=15
+    )
+    assert fits and workers > 10
     # With less, still several workers on fewer times per call, rather than one process on
-    # more: each call repeats pyBacktrack's setup, but one process backtracks 15 times slower.
-    times_per_call, workers, fits = _plan_step_5(101, 0.1, 15, budget_bytes=11e9)
-    assert fits
-    assert 1 < workers < 15
-    assert 1 < times_per_call < 11
+    # more: each call repeats pyBacktrack's setup, but one process backtracks far slower.
+    fewer_chunks, fewer_workers, fewer_fits = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 15, budget_bytes=11e9, available_cpus=15
+    )
+    assert fewer_fits
+    assert 1 < fewer_workers
+    assert len(fewer_chunks) > len(chunks)
+
+
+def test_step_5_chunks_take_the_times_in_order_and_more_of_the_older_ones():
+    from gplately.grids.simple_paleobathymetry import _plan_step_5
+
+    chunks, _, _ = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 15, budget_bytes=24e9, available_cpus=15
+    )
+    assert [time for chunk in chunks for time in chunk] == _TIMES_0_TO_100
+    # Fewer points at older times (ocean floor younger than the time is gone), so a call
+    # holds more of them; the last may be a remainder.
+    sizes = [len(chunk) for chunk in chunks[:-1]]
+    assert sizes == sorted(sizes) and sizes[0] < sizes[-1]
+
+
+def test_pybacktracks_points_drop_with_time_as_measured():
+    from gplately.grids.simple_paleobathymetry import _pybacktrack_point_share
+
+    # Measured with pyBacktrack 1.5.0 and Muller et al. (2019): 0.9% fewer per Myr near
+    # 0 Ma, and 0.64 of the 0 Ma count on average over 0-100 Ma.
+    assert _pybacktrack_point_share(0.0) == 1.0
+    assert 1 - _pybacktrack_point_share(1.0) == pytest.approx(0.009, abs=0.002)
+    average = sum(map(_pybacktrack_point_share, _TIMES_0_TO_100)) / 101
+    assert average == pytest.approx(0.64, abs=0.02)
+    # Only continental points remain once the time is older than all ocean floor.
+    assert _pybacktrack_point_share(300.0) == pytest.approx(0.2)
+
+
+def test_step_5_uses_no_more_workers_than_there_are_cpus():
+    from gplately.grids.simple_paleobathymetry import _plan_step_5
+
+    _, workers, _ = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 32, budget_bytes=24e9, available_cpus=8
+    )
+    assert workers <= 8
 
 
 def test_step_5_uses_one_process_when_workers_leave_no_room():
     from gplately.grids.simple_paleobathymetry import _plan_step_5
 
-    times_per_call, workers, fits = _plan_step_5(101, 0.1, 8, budget_bytes=4e9)
+    chunks, workers, fits = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 8, budget_bytes=4e9, available_cpus=8
+    )
     assert (workers, fits) == (1, True)
-    assert 1 <= times_per_call < 10
+    assert max(len(chunk) for chunk in chunks) < 10
 
 
 def test_step_5_says_when_not_even_one_time_fits():
     from gplately.grids.simple_paleobathymetry import _plan_step_5
 
-    assert _plan_step_5(101, 0.1, 30, budget_bytes=1e9) == (1, 1, False)
+    chunks, workers, fits = _plan_step_5(
+        _TIMES_0_TO_100, 0.1, 30, budget_bytes=1e9, available_cpus=30
+    )
+    assert (workers, fits) == (1, False)
+    assert chunks == [[time] for time in _TIMES_0_TO_100]
 
 
 @requires_pybacktrack
@@ -2432,7 +2483,11 @@ def test_step_5_calls_pybacktrack_on_consecutive_chunks_of_the_times(
     monkeypatch.setattr(
         simple_paleobathymetry_module,
         "_plan_step_5",
-        lambda num_times, grid_spacing, max_workers, budget_bytes: (2, 3, True),
+        lambda times, grid_spacing, max_workers, budget_bytes: (
+            [times[0:2], times[2:4], times[4:]],
+            3,
+            True,
+        ),
     )
 
     simple_paleobathymetry(
@@ -4059,6 +4114,36 @@ def test_a_result_is_released_once_it_has_been_handled(helper):
         assert sum(future() is None for future in futures) >= 1
         handled.extend(results)
     assert sorted(handled) == [1, 2, 4, 8]
+
+
+@pytest.mark.parametrize("helper", ["results_as_completed", "results_in_order"])
+def test_no_more_calls_than_allowed_wait_to_be_handed_over(helper):
+    """If the caller is slower than the workers, finished results wait in bounded numbers."""
+    import concurrent.futures
+
+    from gplately.utils import compute_resources
+
+    submitted = []
+
+    class CountingExecutor(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            submitted.append(args)
+            return super().submit(*args, **kwargs)
+
+    handed_over = []
+    most_outstanding = 0
+    with CountingExecutor(max_workers=4) as executor:
+        for result in getattr(compute_resources, helper)(
+            executor, pow, [(2, exponent) for exponent in range(10)], max_in_flight=3
+        ):
+            handed_over.append(result)
+            # Submitted and not yet handed over, besides this one. (Its replacement is
+            # submitted before it is handed over, so that its worker stays busy.)
+            most_outstanding = max(most_outstanding, len(submitted) - len(handed_over))
+    assert most_outstanding <= 3
+    assert sorted(handed_over) == [2**exponent for exponent in range(10)]
+    if helper == "results_in_order":
+        assert handed_over == [2**exponent for exponent in range(10)]
 
 
 def test_workers_numerical_threads_are_limited_to_their_share(monkeypatch):

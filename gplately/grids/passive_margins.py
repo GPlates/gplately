@@ -413,9 +413,13 @@ def generate_passive_margins(
         # Workers of this call's own, stopped when it is done (or fails).
         with worker_processes(num_workers) as executor:
             for chunk_result in results_in_order(
-                executor, _contour_times, [(setup, chunk) for chunk in chunks]
+                executor,
+                _contour_times,
+                [(setup, chunk) for chunk in chunks],
+                max_in_flight=num_workers,
             ):
                 add(chunk_result)
+                del chunk_result
     contour_feature_collection = pygplates.FeatureCollection(contour_features)
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features

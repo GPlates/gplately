@@ -288,32 +288,66 @@ def _slurm_memory_limit_bytes(environ):
     return limit if limit > 0 else None
 
 
-def results_as_completed(executor, function, argument_tuples):
+def results_as_completed(executor, function, argument_tuples, max_in_flight=None):
     """Run ``function(*arguments)`` on `executor` for each of `argument_tuples`, and yield each
     result as soon as it is done, in whatever order.
 
-    Keeps no reference to a result once it has been yielded and the caller has moved on:
-    `concurrent.futures.as_completed` drops its own reference to each future as it yields it,
-    and no list of the futures is kept here. (Keeping one would keep every result in memory
-    until the last is done.)
+    Besides the result being handed over, at most `max_in_flight` calls are submitted and not
+    yet handed over at a time (all of them, if None): each is replaced as its result is handed
+    over (just before, so its worker stays busy), so if the caller is slower than the workers,
+    finished results wait for it in bounded numbers rather than piling up. A result is not
+    kept here once it has been handed over and the caller has moved on.
     """
-    from concurrent.futures import as_completed
+    from concurrent.futures import FIRST_COMPLETED, wait
 
-    for future in as_completed(
-        [executor.submit(function, *arguments) for arguments in argument_tuples]
-    ):
+    remaining = iter(argument_tuples)
+    limit = max_in_flight or float("inf")
+    pending = set()
+
+    def submit_next():
+        for arguments in remaining:
+            pending.add(executor.submit(function, *arguments))
+            return
+
+    while len(pending) < limit and _submitted_another(pending, submit_next):
+        pass
+    while pending:
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        pending.difference_update(done)
+        while done:
+            future = done.pop()
+            # Replace it before handing its result over, so its worker stays busy.
+            submit_next()
+            result = future.result()
+            del future
+            yield result
+            del result
+
+
+def results_in_order(executor, function, argument_tuples, max_in_flight=None):
+    """As `results_as_completed`, but yielding the results in the order of `argument_tuples`."""
+    remaining = iter(argument_tuples)
+    limit = max_in_flight or float("inf")
+    pending = collections.deque()
+
+    def submit_next():
+        for arguments in remaining:
+            pending.append(executor.submit(function, *arguments))
+            return
+
+    while len(pending) < limit and _submitted_another(pending, submit_next):
+        pass
+    while pending:
+        future = pending.popleft()
+        submit_next()
         result = future.result()
         del future
         yield result
         del result
 
 
-def results_in_order(executor, function, argument_tuples):
-    """As `results_as_completed`, but yielding the results in the order of `argument_tuples`."""
-    pending = collections.deque(
-        executor.submit(function, *arguments) for arguments in argument_tuples
-    )
-    while pending:
-        result = pending.popleft().result()
-        yield result
-        del result
+def _submitted_another(pending, submit_next):
+    """Submit the next call, if there is one; return whether there was."""
+    before = len(pending)
+    submit_next()
+    return len(pending) > before

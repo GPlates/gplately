@@ -786,8 +786,9 @@ def _choose_distance_tasks(
             age_grid_point_counts, key=lambda entry: entry[2]
         )
         if unconstrained.num_workers > 1:
-            # In a worker, so that the worker's own interpreter and imports are counted.
-            with worker_processes(1) as executor:
+            # In a worker, so that the worker's own interpreter and imports are counted, and
+            # with the thread limits the tasks' workers will have.
+            with worker_processes(1, unconstrained.num_workers) as executor:
                 _, task_fixed_bytes, held, step = executor.submit(
                     _measure_task_memory, setup, largest_filename, largest_time
                 ).result()
@@ -1337,12 +1338,19 @@ def _distance_grids(
         with worker_processes(plan.num_workers) as executor:
             # Each as soon as it is done, whatever the order, so that finished results do
             # not wait behind a slower earlier task (holding memory) while later tasks run;
-            # and each released once handled, rather than all kept to the end.
+            # each released once handled; and no more than one task per worker submitted
+            # and not yet handled, so results cannot pile up here if this process falls
+            # behind (the plan allows for one waiting per worker).
             for task_result in results_as_completed(
-                executor, _distance_task, [(setup, task) for task in tasks]
+                executor,
+                _distance_task,
+                [(setup, task) for task in tasks],
+                max_in_flight=plan.num_workers,
             ):
                 for entry in task_result:
                     yield finish(*entry)
+                # Not held while waiting for the next.
+                entry = task_result = None
 
     return skipped, iterate()
 
