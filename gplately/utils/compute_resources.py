@@ -23,11 +23,64 @@ of the machine, enforced by CPU affinity and Linux cgroups (SLURM uses both), an
 to the whole machine would oversubscribe it.
 """
 
+import contextlib
+import math
 import numbers
 import os
 
 # Linux cgroup v1 reports "no limit" as a huge number rather than a word.
 _CGROUP_V1_UNLIMITED = 1 << 60
+
+#: The default memory limit for parallel work, as a fraction of the memory this process may
+#: use (see `available_memory_bytes`).
+DEFAULT_MEMORY_FRACTION = 0.75
+
+
+def check_max_memory_usage_in_gb(max_memory_usage_in_gb):
+    """Raise ValueError unless `max_memory_usage_in_gb` is None or a positive number."""
+    if max_memory_usage_in_gb is not None and not (
+        isinstance(max_memory_usage_in_gb, numbers.Real)
+        and math.isfinite(max_memory_usage_in_gb)
+        and max_memory_usage_in_gb > 0
+    ):
+        raise ValueError(
+            "max_memory_usage_in_gb must be positive or None, not "
+            f"{max_memory_usage_in_gb!r}."
+        )
+
+
+def memory_limit_bytes(max_memory_usage_in_gb=None):
+    """The memory limit (bytes) for parallel work.
+
+    `max_memory_usage_in_gb` if given, otherwise `DEFAULT_MEMORY_FRACTION` of the memory this
+    process may use.
+    """
+    if max_memory_usage_in_gb is not None:
+        return max_memory_usage_in_gb * 1e9
+    return DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+
+
+@contextlib.contextmanager
+def worker_processes(num_workers):
+    """A loky process pool of its own, stopped when the ``with`` block is left.
+
+    loky's workers do not re-run the calling script (so it needs no
+    ``if __name__ == "__main__":`` guard), take closures (cloudpickle), and are not daemonic
+    (so they may start processes of their own). This pool is not joblib's shared, reusable one:
+    its workers do not outlive the work (where idle reusable workers would hold their memory
+    until loky's timeout), they start in the caller's current working directory, and stopping
+    them stops nothing of anyone else's. Leaving the block by an exception (or by closing a
+    generator that holds it) kills the workers rather than waiting for their work.
+    """
+    from joblib.externals.loky import ProcessPoolExecutor
+
+    executor = ProcessPoolExecutor(max_workers=num_workers)
+    try:
+        yield executor
+    except BaseException:
+        executor.shutdown(wait=True, kill_workers=True)
+        raise
+    executor.shutdown(wait=True)
 
 
 def available_cpu_count():

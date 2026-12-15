@@ -54,7 +54,6 @@ margins that existed in the past but not at present day.
 """
 
 import math
-import numbers
 import os
 
 import pygplates
@@ -84,7 +83,6 @@ __all__ = ["passive_margin_polylines", "generate_passive_margins"]
 # features, and 170 bytes per point of the contouring grid. Used only to cap how many run.
 _CONTOUR_PROCESS_BYTES = int(1e9)
 _CONTOUR_BYTES_PER_GRID_POINT = 250
-_DEFAULT_MEMORY_FRACTION = 0.75
 
 
 def passive_margin_polylines(
@@ -302,21 +300,15 @@ def generate_passive_margins(
         ),
     )
     from ..utils.compute_resources import (
-        available_memory_bytes,
+        check_max_memory_usage_in_gb,
+        memory_limit_bytes,
         process_memory_bytes,
         resolve_nprocs,
+        worker_processes,
     )
 
     max_workers = resolve_nprocs(nprocs)
-    if max_memory_usage_in_gb is not None and not (
-        isinstance(max_memory_usage_in_gb, numbers.Real)
-        and math.isfinite(max_memory_usage_in_gb)
-        and max_memory_usage_in_gb > 0
-    ):
-        raise ValueError(
-            "max_memory_usage_in_gb must be positive or None, not "
-            f"{max_memory_usage_in_gb!r}."
-        )
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
     # Checked here, so a bad value is reported now, rather than from inside each process
     # after the features have been sent to it (or not at all, with no times).
     if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
@@ -361,10 +353,7 @@ def generate_passive_margins(
     }
     # As many processes as the memory allows.
     if max_workers > 1:
-        if max_memory_usage_in_gb is not None:
-            limit_bytes = max_memory_usage_in_gb * 1e9
-        else:
-            limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+        limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
         grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
             math.floor(180.0 / point_spacing_degrees) + 1
         )
@@ -382,21 +371,13 @@ def generate_passive_margins(
         times[start : start + chunk_size] for start in range(0, len(times), chunk_size)
     ]
     num_workers = min(num_workers, len(chunks)) if chunks else 1
-    if num_workers == 1:
-        chunk_results = (_contour_times(setup, chunk) for chunk in chunks)
-    else:
-        from joblib import Parallel, delayed
-
-        chunk_results = Parallel(
-            n_jobs=num_workers, backend="loky", batch_size=1, return_as="generator"
-        )(delayed(_contour_times)(setup, chunk) for chunk in chunks)
-
     # Features are built here, in order of time, so the output is the same however many
     # processes contoured it.
     contour_features = []
     passive_margin_features = []
     continent_masks = {}
-    for chunk_result in chunk_results:
+
+    def add(chunk_result):
         for time, continent_mask, contours_and_margins in chunk_result:
             continent_masks[time] = continent_mask
             for contour, margins in contours_and_margins:
@@ -423,6 +404,18 @@ def generate_passive_margins(
                     ),
                 )
                 write_netcdf_grid(mask_path, continent_mask.astype("float64"))
+
+    if num_workers == 1:
+        for chunk in chunks:
+            add(_contour_times(setup, chunk))
+    else:
+        # Workers of this call's own, stopped when it is done (or fails).
+        with worker_processes(num_workers) as executor:
+            futures = [
+                executor.submit(_contour_times, setup, chunk) for chunk in chunks
+            ]
+            for future in futures:  # in order of time
+                add(future.result())
     contour_feature_collection = pygplates.FeatureCollection(contour_features)
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features

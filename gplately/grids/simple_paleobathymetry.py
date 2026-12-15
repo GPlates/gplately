@@ -54,6 +54,7 @@ from ._utils import (
 )
 from .pybacktrack_paleobathymetry import (
     _import_pybacktrack,
+    _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
 from .sediment_thickness import (
@@ -92,7 +93,6 @@ _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS = 350
 _PYBACKTRACK_SETUP_SECONDS = 150
 _PYBACKTRACK_SETUP_SECONDS_PER_PROCESS = 600
 _PYBACKTRACK_SECONDS_PER_TIME = 100
-_DEFAULT_MEMORY_FRACTION = 0.75
 
 
 def _plan_step_5(num_times, grid_spacing, max_workers, budget_bytes):
@@ -486,48 +486,35 @@ def simple_paleobathymetry(
 
         # pyBacktrack keeps every time's results in memory until it has done them all, which
         # at 0.1 degrees over 101 times is about 50 GB, so it is called on chunks of times
-        # sized to the memory limit (see _plan_step_5).
-        from joblib.externals.loky import get_reusable_executor
-
+        # sized to the memory limit (see _plan_step_5). (Step 2's workers are gone by now:
+        # they were its own, stopped when it finished.)
         from ..utils.compute_resources import (
-            available_cpu_count,
-            available_memory_bytes,
+            memory_limit_bytes,
             process_memory_bytes,
             resolve_nprocs,
         )
 
-        # Step 2's workers stay alive for a while after their last task (loky's idle
-        # timeout), each holding the features it was sent, so they are stopped before Step 5
-        # plans its memory.
-        get_reusable_executor().shutdown(wait=True)
-
         # As many processes as Step 2, unless pybacktrack_kwargs says otherwise.
         step_5_kwargs = dict(pybacktrack_kwargs or {})
         if "use_all_cpus" in step_5_kwargs:
-            use_all_cpus = step_5_kwargs.pop("use_all_cpus")
-            if use_all_cpus is True:
-                max_step_5_workers = available_cpu_count()
-            else:
-                max_step_5_workers = int(use_all_cpus) if use_all_cpus else 1
+            max_step_5_workers = _pybacktrack_cpus(step_5_kwargs.pop("use_all_cpus"))
         else:
             max_step_5_workers = resolve_nprocs(nprocs)
-        if max_memory_usage_in_gb is not None:
-            limit_bytes = max_memory_usage_in_gb * 1e9
-        else:
-            limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+        limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
         times_per_call, step_5_workers, fits = _plan_step_5(
             len(times),
             grid_spacing,
             max_step_5_workers,
             limit_bytes - process_memory_bytes(),
         )
-        logger.info(
-            "Step 5: %d time(s), %d per pyBacktrack call, on %d process(es)",
-            len(times),
-            times_per_call,
-            step_5_workers,
-        )
-        if not fits:
+        if times:
+            logger.info(
+                "Step 5: %d time(s), %d per pyBacktrack call, on %d process(es)",
+                len(times),
+                times_per_call,
+                step_5_workers,
+            )
+        if times and not fits:
             logger.warning(
                 "Step 5 may exceed the memory limit (%.1f GB) even one time at a time, on one "
                 "process. Raise max_memory_usage_in_gb (--max-memory-gb), or use a coarser "
@@ -563,7 +550,5 @@ def simple_paleobathymetry(
                 use_all_cpus=step_5_workers if step_5_workers > 1 else False,
                 **step_5_kwargs,
             )
-        # Stop the process that hosted pyBacktrack, rather than leave it holding memory.
-        get_reusable_executor().shutdown(wait=True)
 
     return results

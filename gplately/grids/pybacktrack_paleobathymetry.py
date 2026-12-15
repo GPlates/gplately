@@ -40,8 +40,10 @@ or ``conda install -c conda-forge "pybacktrack>=1.5"``), imported lazily inside
 """
 
 import functools
+import numbers
 from importlib.metadata import PackageNotFoundError, version
 
+import numpy as np
 from packaging.version import Version
 
 from ._utils import (
@@ -225,10 +227,10 @@ def merge_pybacktrack_paleobathymetry(
     anchor_plate_id : int, default: 0
         Should match the `anchor_plate_id` used for Steps 1-4.
     use_all_cpus : bool or int, default: False
-        Passed to pyBacktrack: ``True`` to use all CPUs, or a specific number of CPUs to use.
-        With more than one, pyBacktrack runs in a separate (loky) process, so that the
-        processes it starts need no ``if __name__ == "__main__":`` guard in the calling
-        script.
+        Passed to pyBacktrack: ``True`` to use all CPUs, or a number of CPUs (a negative
+        number counting back from all of them, as for `nprocs` elsewhere in GPlately). With
+        more than one, pyBacktrack runs in a separate (loky) process, so that the processes it
+        starts need no ``if __name__ == "__main__":`` guard in the calling script.
     decimal_places_in_time : int, optional
         Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,
         reproducing the filenames of the workflow this was ported from. Times that are not
@@ -265,12 +267,7 @@ def merge_pybacktrack_paleobathymetry(
         age_depth_model, richards_table_filename
     )
 
-    if use_all_cpus is True:
-        from ..utils.compute_resources import available_cpu_count
-
-        num_cpus = available_cpu_count()
-    else:
-        num_cpus = int(use_all_cpus) if use_all_cpus else 1
+    num_cpus = _pybacktrack_cpus(use_all_cpus)
 
     pybacktrack_call_kwargs = dict(
         grid_spacing_degrees=grid_spacing_degrees,
@@ -322,11 +319,29 @@ def _call_in_worker_process(function, *args, **kwargs):
     pyBacktrack 1.5 does: those processes import the __main__ module of the process starting
     them, and a loky worker's is loky's own rather than the caller's script, so the script
     needs no ``if __name__ == "__main__":`` guard. loky's workers are not daemonic, so they
-    may start processes. (One worker, reused between calls until loky's idle timeout or a
-    shutdown of its reusable executor.)
+    may start processes. The worker is started for this call, in the caller's current working
+    directory (so relative paths mean what they mean to the caller), and stopped after it,
+    even if it fails.
     """
-    from joblib.externals.loky import get_reusable_executor
+    from ..utils.compute_resources import worker_processes
 
-    return (
-        get_reusable_executor(max_workers=1).submit(function, *args, **kwargs).result()
+    with worker_processes(1) as executor:
+        return executor.submit(function, *args, **kwargs).result()
+
+
+def _pybacktrack_cpus(use_all_cpus):
+    """The number of CPUs `use_all_cpus` asks pyBacktrack for.
+
+    ``True`` (numpy's too) means all the CPUs this process may use; ``False``, ``None`` or 0
+    means one. An integer is a count, and a negative one counts back from all of them, as
+    `nprocs` does elsewhere in GPlately (``-1`` for all, ``-2`` for all but one).
+    """
+    from ..utils.compute_resources import available_cpu_count, resolve_nprocs
+
+    if use_all_cpus is None or isinstance(use_all_cpus, (bool, np.bool_)):
+        return available_cpu_count() if use_all_cpus else 1
+    if isinstance(use_all_cpus, numbers.Integral):
+        return resolve_nprocs(int(use_all_cpus)) if use_all_cpus else 1
+    raise TypeError(
+        f"use_all_cpus must be a bool or an integer, not {type(use_all_cpus).__name__}"
     )

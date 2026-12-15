@@ -53,7 +53,6 @@ segments, or the ``passive_margin_features`` from
 
 import logging
 import math
-import numbers
 import os
 
 import numpy as np
@@ -222,10 +221,6 @@ def _upscale_mean_distances(
 # building the obstacle grid and its distance grid -- is shared widely. From
 # ocean_basin_proximity.py's min_num_age_grids_per_task.
 _MIN_AGE_GRIDS_PER_TASK = 10
-
-# The default memory limit is this fraction of the memory the process may use (see
-# gplately.utils.compute_resources.available_memory_bytes).
-_DEFAULT_MEMORY_FRACTION = 0.75
 
 # A task's memory is estimated from these until it is measured, and is measured only when
 # these say memory might limit the plan. They are deliberately generous: the original
@@ -750,12 +745,13 @@ def _choose_distance_tasks(
     `kept_output_grids` (returning them) until the end. Returns ``(plan, tasks)``, where
     `tasks` is a list of lists of ``(age_grid_filename, time)``.
     """
-    from ..utils.compute_resources import available_memory_bytes, process_memory_bytes
+    from ..utils.compute_resources import (
+        memory_limit_bytes,
+        process_memory_bytes,
+        worker_processes,
+    )
 
-    if max_memory_usage_in_gb is not None:
-        limit_bytes = max_memory_usage_in_gb * 1e9
-    else:
-        limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
     # What the main process already uses, what it holds while finishing each grid, and the
     # grids its caller keeps.
     parent_bytes = process_memory_bytes() + 8 * num_output_points * (
@@ -778,7 +774,6 @@ def _choose_distance_tasks(
         point_counts, max_workers, float("inf"), 0, 0, 0
     )
     measured = False
-    measured_in_workers = False
     if not plan.fits or (plan.batch_size, plan.num_workers) != (
         unconstrained.batch_size,
         unconstrained.num_workers,
@@ -790,16 +785,11 @@ def _choose_distance_tasks(
             age_grid_point_counts, key=lambda entry: entry[2]
         )
         if unconstrained.num_workers > 1:
-            # In a worker, so that the worker's own interpreter and imports are counted. Two
-            # workers rather than one: joblib runs a single job in this process. They are
-            # reused for the tasks, if the plan still has workers.
-            from joblib import Parallel, delayed
-
-            [measurement] = Parallel(n_jobs=2, backend="loky")(
-                [delayed(_measure_task_memory)(setup, largest_filename, largest_time)]
-            )
-            _, task_fixed_bytes, held, step = measurement
-            measured_in_workers = True
+            # In a worker, so that the worker's own interpreter and imports are counted.
+            with worker_processes(1) as executor:
+                _, task_fixed_bytes, held, step = executor.submit(
+                    _measure_task_memory, setup, largest_filename, largest_time
+                ).result()
         else:
             memory_at_start, memory_after_setup, held, step = _measure_task_memory(
                 setup, largest_filename, largest_time
@@ -816,12 +806,6 @@ def _choose_distance_tasks(
             result_bytes_per_age_grid,
         )
         measured = True
-        if measured_in_workers and plan.num_workers == 1:
-            # The tasks will run in this process, so stop the idle workers holding the
-            # memory the measurement used, rather than leave them to loky's idle timeout.
-            from joblib.externals.loky import get_reusable_executor
-
-            get_reusable_executor().shutdown(wait=True)
 
     logger.info(
         "Step 2: %d age grid(s), %d per task, on %d process(es); %s %.1f GB per task, of "
@@ -1161,18 +1145,10 @@ def _distance_grids(
             f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
         )
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
-    from ..utils.compute_resources import resolve_nprocs
+    from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 
     max_workers = resolve_nprocs(nprocs)
-    if max_memory_usage_in_gb is not None and not (
-        isinstance(max_memory_usage_in_gb, numbers.Real)
-        and math.isfinite(max_memory_usage_in_gb)
-        and max_memory_usage_in_gb > 0
-    ):
-        raise ValueError(
-            "max_memory_usage_in_gb must be positive or None, not "
-            f"{max_memory_usage_in_gb!r}."
-        )
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
 
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
     check_time_increment_covers_times(age_grid_times, time_increment)
@@ -1347,21 +1323,23 @@ def _distance_grids(
             kept_output_grids,
         )
         if plan.num_workers == 1:
-            task_results = (_distance_task(setup, task) for task in tasks)
-        else:
-            from joblib import Parallel, delayed
+            for task in tasks:
+                for entry in _distance_task(setup, task):
+                    yield finish(*entry)
+            return
 
+        from concurrent.futures import as_completed
+
+        from ..utils.compute_resources import worker_processes
+
+        # Workers of this run's own, stopped when Step 2 is done (or abandoned).
+        with worker_processes(plan.num_workers) as executor:
+            futures = [executor.submit(_distance_task, setup, task) for task in tasks]
             # Each as soon as it is done, whatever the order, so that finished results do
             # not wait behind a slower earlier task (holding memory) while later tasks run.
-            task_results = Parallel(
-                n_jobs=plan.num_workers,
-                backend="loky",
-                batch_size=1,
-                return_as="generator_unordered",
-            )(delayed(_distance_task)(setup, task) for task in tasks)
-        for task_result in task_results:
-            for age_grid_filename, age_grid_time, mean_distance_km in task_result:
-                yield finish(age_grid_filename, age_grid_time, mean_distance_km)
+            for future in as_completed(futures):
+                for entry in future.result():
+                    yield finish(*entry)
 
     return skipped, iterate()
 
