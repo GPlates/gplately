@@ -21,7 +21,7 @@ import logging
 from plate_model_manager import PlateModelManager
 
 from ..grids.passive_margins import generate_passive_margins
-from .sediment_thickness import _time_range
+from .sediment_thickness import _add_parallel_arguments, _time_range
 
 _logger = logging.getLogger("gplately")
 
@@ -89,6 +89,7 @@ def _run_generate_passive_margins(args):
         time_step=args.time_step,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
+        nprocs=args.nprocs,
     )
     _logger.info(f"Passive margins written to {args.output_dir}")
 
@@ -114,6 +115,7 @@ def add_parser(parser):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.set_defaults(func=_run_generate_passive_margins)
+    _add_parallel_arguments(cmd, memory=False)
     cmd.add_argument(
         metavar="output_dir",
         help="(required) output directory",

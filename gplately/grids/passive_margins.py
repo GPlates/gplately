@@ -53,6 +53,7 @@ margins that existed in the past but not at present day.
   split each contour, using :class:`gplately.ptt.continent_contours.ContinentContouring`.
 """
 
+import math
 import os
 
 import pygplates
@@ -180,6 +181,7 @@ def generate_passive_margins(
     time_step=1.0,
     output_directory=None,
     decimal_places_in_time=None,
+    nprocs=-2,
 ):
     """Dynamically contour continents through time and split each contour into passive margins.
 
@@ -233,6 +235,13 @@ def generate_passive_margins(
         `ValueError` rather than silently discarding grids -- raise this value when using a
         fractional time step. It is the same rule as pyBacktrack's
         ``output_file_decimal_places_in_time``.
+    nprocs : int, default: -2
+        The most processes to contour in: a positive number, or a negative number counting
+        back from all the CPUs this process may use (``-1`` for all of them, ``-2``, the
+        default, for all but one), as for :class:`gplately.TopologySeafloorGrid`. The times
+        are independent, so they are split between the processes, which are started with
+        loky (through joblib) and need no ``if __name__ == "__main__":`` guard in the
+        calling script. The results are the same however many run.
 
     Returns
     -------
@@ -265,10 +274,7 @@ def generate_passive_margins(
         contourer_kwargs["continent_separation_distance_threshold_radians"] = (
             separation_distance_threshold_radians
         )
-
-    contourer = ContinentContouring(
-        rotation_model,
-        continent_feature_list,
+    contourer_kwargs.update(
         continent_contouring_point_spacing_degrees=point_spacing_degrees,
         continent_contouring_area_threshold_steradians=(
             area_threshold_square_kms / (earth_radius_km * earth_radius_km)
@@ -279,15 +285,12 @@ def generate_passive_margins(
         continent_exclusion_area_threshold_steradians=(
             exclusion_area_threshold_square_kms / (earth_radius_km * earth_radius_km)
         ),
-        **contourer_kwargs,
     )
-    max_distance_radians = (
-        max_distance_of_subduction_from_active_margin_kms / earth_radius_km
-    )
+    from ..utils.compute_resources import resolve_nprocs
 
+    max_workers = resolve_nprocs(nprocs)
     # Materialised because the filename check below walks it before the main loop does.
-    times = list(times)
-
+    times = [float(time) for time in times]
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
     )
@@ -297,42 +300,42 @@ def generate_passive_margins(
         )
         os.makedirs(output_directory, exist_ok=True)
 
+    # Everything a worker needs, in a form that pickles.
+    setup = {
+        "rotation_model": rotation_model,
+        "continent_features": continent_feature_list,
+        "topological_features": topological_feature_list,
+        "contourer_kwargs": contourer_kwargs,
+        "max_distance_radians": (
+            max_distance_of_subduction_from_active_margin_kms / earth_radius_km
+        ),
+    }
+    # Chunks of consecutive times, two per process, so each process's setup (a contourer, and
+    # the features sent to it) is shared by several times.
+    num_workers = min(max_workers, len(times)) if times else 1
+    chunk_size = max(1, math.ceil(len(times) / (2 * num_workers)))
+    chunks = [
+        times[start : start + chunk_size] for start in range(0, len(times), chunk_size)
+    ]
+    num_workers = min(num_workers, len(chunks)) if chunks else 1
+    if num_workers == 1:
+        chunk_results = (_contour_times(setup, chunk) for chunk in chunks)
+    else:
+        from joblib import Parallel, delayed
+
+        chunk_results = Parallel(
+            n_jobs=num_workers, backend="loky", batch_size=1, return_as="generator"
+        )(delayed(_contour_times)(setup, chunk) for chunk in chunks)
+
+    # Features are built here, in order of time, so the output is the same however many
+    # processes contoured it.
     contour_features = []
     passive_margin_features = []
     continent_masks = {}
-
-    for time in times:
-        time = float(time)
-
-        subduction_zone_lines = []
-        resolved_topologies = []
-        shared_boundary_sections = []
-        pygplates.resolve_topologies(
-            topological_feature_list,
-            rotation_model,
-            resolved_topologies,
-            time,
-            shared_boundary_sections,
-        )
-        for shared_boundary_section in shared_boundary_sections:
-            if (
-                shared_boundary_section.get_feature().get_feature_type()
-                == pygplates.FeatureType.gpml_subduction_zone
-            ):
-                for (
-                    shared_sub_segment
-                ) in shared_boundary_section.get_shared_sub_segments():
-                    subduction_zone_lines.append(
-                        shared_sub_segment.get_resolved_geometry()
-                    )
-
-        continent_mask, contoured_continents = (
-            contourer.get_continent_mask_and_contoured_continents(time)
-        )
-        continent_masks[time] = continent_mask
-
-        for contoured_continent in contoured_continents:
-            for contour in contoured_continent.get_contours():
+    for chunk_result in chunk_results:
+        for time, continent_mask, contours_and_margins in chunk_result:
+            continent_masks[time] = continent_mask
+            for contour, margins in contours_and_margins:
                 contour_feature = pygplates.Feature()
                 contour_feature.set_geometry(contour)
                 contour_feature.set_valid_time(
@@ -340,10 +343,7 @@ def generate_passive_margins(
                     time - 0.5 * time_step,
                 )
                 contour_features.append(contour_feature)
-
-                for margin in passive_margin_polylines(
-                    contour, subduction_zone_lines, max_distance_radians
-                ):
+                for margin in margins:
                     margin_feature = pygplates.Feature()
                     margin_feature.set_geometry(margin)
                     margin_feature.set_valid_time(
@@ -351,16 +351,14 @@ def generate_passive_margins(
                         time - 0.5 * time_step,
                     )
                     passive_margin_features.append(margin_feature)
-
-        if output_directory:
-            mask_path = os.path.join(
-                output_directory,
-                "continent_mask_{}.nc".format(
-                    format_time_in_filename(time, decimal_places_in_time)
-                ),
-            )
-            write_netcdf_grid(mask_path, continent_mask.astype("float64"))
-
+            if output_directory:
+                mask_path = os.path.join(
+                    output_directory,
+                    "continent_mask_{}.nc".format(
+                        format_time_in_filename(time, decimal_places_in_time)
+                    ),
+                )
+                write_netcdf_grid(mask_path, continent_mask.astype("float64"))
     contour_feature_collection = pygplates.FeatureCollection(contour_features)
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features
@@ -379,3 +377,58 @@ def generate_passive_margins(
         "passive_margin_features": passive_margin_feature_collection,
         "continent_masks": continent_masks,
     }
+
+
+def _contour_times(setup, times):
+    """Contour the continents at each of `times`, and split each contour into passive margins.
+
+    Runs in the main process or a worker, so it takes only what pickles (see
+    `generate_passive_margins`). Returns a list of
+    ``(time, continent_mask, [(contour, passive_margins), ...])``, in the order of `times`.
+    """
+    contourer = ContinentContouring(
+        setup["rotation_model"],
+        setup["continent_features"],
+        **setup["contourer_kwargs"],
+    )
+    results = []
+    for time in times:
+        subduction_zone_lines = []
+        resolved_topologies = []
+        shared_boundary_sections = []
+        pygplates.resolve_topologies(
+            setup["topological_features"],
+            setup["rotation_model"],
+            resolved_topologies,
+            time,
+            shared_boundary_sections,
+        )
+        for shared_boundary_section in shared_boundary_sections:
+            if (
+                shared_boundary_section.get_feature().get_feature_type()
+                == pygplates.FeatureType.gpml_subduction_zone
+            ):
+                for (
+                    shared_sub_segment
+                ) in shared_boundary_section.get_shared_sub_segments():
+                    subduction_zone_lines.append(
+                        shared_sub_segment.get_resolved_geometry()
+                    )
+        continent_mask, contoured_continents = (
+            contourer.get_continent_mask_and_contoured_continents(time)
+        )
+        contours_and_margins = []
+        for contoured_continent in contoured_continents:
+            for contour in contoured_continent.get_contours():
+                contours_and_margins.append(
+                    (
+                        contour,
+                        passive_margin_polylines(
+                            contour,
+                            subduction_zone_lines,
+                            setup["max_distance_radians"],
+                        ),
+                    )
+                )
+        results.append((time, continent_mask, contours_and_margins))
+    return results

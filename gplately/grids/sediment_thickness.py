@@ -53,6 +53,7 @@ segments, or the ``passive_margin_features`` from
 
 import logging
 import math
+import numbers
 import os
 
 import numpy as np
@@ -216,136 +217,90 @@ def _upscale_mean_distances(
     return upscaled
 
 
-def _accumulate_mean_distance_for_age_grid(
-    flat_indices,
-    point_lons,
-    point_lats,
-    point_ages,
-    age_grid_time,
-    num_output_points,
-    rotation_model,
-    proximity_features,
-    topological_features,
-    time_increment,
-    max_reconstruction_time,
-    distance_threshold_radians,
-    shortest_path_grid=None,
-    continent_obstacle_features=None,
-    plate_boundary_obstacle_feature_types=None,
-):
-    """Reconstruct one age grid's ocean points backward through time, accumulating each
-    point's mean distance (km) to the nearest proximity feature over its lifetime.
+# Each task processes at least this many consecutive age grids, so that the work done once per
+# time step for all of them -- resolving topologies, reconstructing the proximity features,
+# building the obstacle grid and its distance grid -- is shared widely. From
+# ocean_basin_proximity.py's min_num_age_grids_per_task.
+_MIN_AGE_GRIDS_PER_TASK = 10
 
-    Returns a 1-D array of length `num_output_points` (mean distance, NaN where a point never
-    contributed a sample -- e.g. it had no defined age).
+# The default memory limit is this fraction of the memory the process may use (see
+# gplately.utils.compute_resources.available_memory_bytes).
+_DEFAULT_MEMORY_FRACTION = 0.75
+
+# A task's memory is estimated from these until it is measured, and is measured only when
+# these say memory might limit the plan. They are deliberately generous: the original
+# workflow's figure for a task's fixed cost (2.3 GB), and about 1.5 times the per-point costs
+# measured with pyGPlates 1.1 (126 bytes per point held, 600-700 more while stepping).
+_GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
+_GENEROUS_HELD_BYTES_PER_POINT = 200
+_GENEROUS_STEP_BYTES_PER_POINT = 1000
+
+# Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier
+# and the measured increase comes out near zero.
+_MIN_HELD_BYTES_PER_POINT = 100
+_MIN_STEP_BYTES_PER_POINT = 400
+
+# Measured memory figures go into the plan multiplied by this, for what measuring at one time
+# misses (topologies differ through time) and for the noise in measuring at all.
+_MEMORY_SAFETY_FACTOR = 1.25
+
+# The main process holds about this many output-sized grids at once while it finishes each
+# age grid (filtering up, writing, and in simple_paleobathymetry() Steps 3, 1 and 4).
+_PARENT_OUTPUT_GRIDS_HELD = 16
+
+
+class _OceanBasinReconstruction(object):
+    """One age grid's ocean points, reconstructed backward through time one step at a time.
+
+    Ported from the ``OceanBasinReconstruction`` class in ``proximity()`` of
+    predicting-sediment-thickness's ``ocean_basin_proximity.py``. Each point's distance to the
+    nearest proximity feature is summed over the time steps it exists in; a point is retired
+    when the topological model deactivates it, or when stepping back would go past the time
+    its crust formed at the ridge.
     """
-    # Absolute time (Ma) at which each output grid point's crust formed at the ridge,
-    # indexed by its position in the full output grid (so it stays valid however the set of
-    # "currently active" points shrinks below).
-    formation_time = np.full(num_output_points, np.nan, dtype="float64")
-    formation_time[flat_indices] = age_grid_time + np.asarray(
-        point_ages, dtype="float64"
-    )
 
-    sum_distance_km = np.zeros(num_output_points, dtype="float64")
-    num_distance = np.zeros(num_output_points, dtype="int64")
-
-    current_points = [
-        pygplates.PointOnSphere(float(lat), float(lon))
-        for lon, lat in zip(point_lons, point_lats)
-    ]
-    current_indices = np.asarray(flat_indices, dtype="int64")
-
-    time_index = time_index_at_or_after(age_grid_time, time_increment)
-    while current_points:
-        time = time_index * time_increment
-        if max_reconstruction_time is not None and time > max_reconstruction_time:
-            break
-
-        # Built once per time step; used below for point-stepping, and (if routing around
-        # continents) to also resolve plate-boundary obstacles at this time.
-        topological_model = pygplates.TopologicalModel(
-            topological_features, rotation_model
-        )
-
-        # Reconstruct the (non-topological) proximity features to the current time.
-        reconstructed_feature_geometries = []
-        pygplates.reconstruct(
-            proximity_features, rotation_model, reconstructed_feature_geometries, time
-        )
-        proximity_geometries = [
-            reconstructed_feature_geometry.get_reconstructed_geometry()
-            for reconstructed_feature_geometry in reconstructed_feature_geometries
+    def __init__(
+        self,
+        age_grid_filename,
+        age_grid_time,
+        flat_indices,
+        lons,
+        lats,
+        ages,
+        position=0,
+    ):
+        self.age_grid_filename = age_grid_filename
+        self.age_grid_time = age_grid_time
+        # Where this age grid is in its task's list of them.
+        self.position = position
+        # Each point's position in the full (flattened) grid of points.
+        self.flat_indices = np.asarray(flat_indices, dtype="int64")
+        # When each point's crust formed at the ridge (Ma).
+        self.formation_time = age_grid_time + np.asarray(ages, dtype="float64")
+        self.sum_distance_km = np.zeros(self.flat_indices.size, dtype="float64")
+        self.num_distances = np.zeros(self.flat_indices.size, dtype="int64")
+        # The still-active points, and their positions in the arrays above.
+        self.current_points = [
+            pygplates.PointOnSphere(float(lat), float(lon))
+            for lon, lat in zip(lons, lats)
         ]
+        self.current_positions = np.arange(self.flat_indices.size, dtype="int64")
 
-        if shortest_path_grid is not None:
-            # Distance routed *around* continent obstacles, at this reconstruction time.
-            obstacle_geometries = []
-            reconstructed_obstacle_feature_geometries = []
-            pygplates.reconstruct(
-                continent_obstacle_features,
-                rotation_model,
-                reconstructed_obstacle_feature_geometries,
-                time,
-            )
-            obstacle_geometries.extend(
-                reconstructed_obstacle_feature_geometry.get_reconstructed_geometry()
-                for reconstructed_obstacle_feature_geometry in reconstructed_obstacle_feature_geometries
-            )
-            if plate_boundary_obstacle_feature_types:
-                for (
-                    resolved_topological_section
-                ) in topological_model.topological_snapshot(
-                    time
-                ).get_resolved_topological_sections():
-                    if (
-                        resolved_topological_section.get_feature().get_feature_type()
-                        not in plate_boundary_obstacle_feature_types
-                    ):
-                        continue
-                    for (
-                        shared_sub_segment
-                    ) in resolved_topological_section.get_shared_sub_segments():
-                        obstacle_geometries.append(
-                            shared_sub_segment.get_resolved_geometry()
-                        )
+    def is_active(self):
+        return bool(self.current_points)
 
-            obstacle_grid = shortest_path_grid.create_obstacle_grid(obstacle_geometries)
-            shortest_path_distance_grid = obstacle_grid.create_distance_grid(
-                proximity_geometries, distance_threshold_radians
-            )
+    def add_distances(self, distances_radians):
+        """Add one distance per current point (radians, in the order of `current_points`)."""
+        self.sum_distance_km[self.current_positions] += (
+            np.asarray(distances_radians, dtype="float64")
+            * pygplates.Earth.mean_radius_in_kms
+        )
+        self.num_distances[self.current_positions] += 1
 
-            for point_index, point in enumerate(current_points):
-                distance_radians = shortest_path_distance_grid.shortest_distance(point)
-                if distance_radians is None:
-                    distance_radians = math.pi
-                flat_index = current_indices[point_index]
-                sum_distance_km[flat_index] += (
-                    distance_radians * pygplates.Earth.mean_radius_in_kms
-                )
-                num_distance[flat_index] += 1
-        else:
-            # Distance (great circle) from each currently-active point to the nearest proximity
-            # geometry, at this reconstruction time.
-            closest_geometries = find_closest_geometries_to_points(
-                current_points,
-                proximity_geometries,
-                distance_threshold_radians=distance_threshold_radians,
-            )
-            for point_index, closest_geometry in enumerate(closest_geometries):
-                distance_radians = (
-                    closest_geometry[0] if closest_geometry is not None else math.pi
-                )
-                flat_index = current_indices[point_index]
-                sum_distance_km[flat_index] += (
-                    distance_radians * pygplates.Earth.mean_radius_in_kms
-                )
-                num_distance[flat_index] += 1
-
-        # Step the still-active points back one time increment (younger to older); drop any
-        # that the topological model deactivates, or that reach their formation time.
+    def reconstruct_time_step(self, topological_model, time, time_increment):
+        """Reconstruct the current points from `time` back to ``time + time_increment``."""
         reconstructed_time_span = topological_model.reconstruct_geometry(
-            current_points,
+            self.current_points,
             initial_time=time,
             oldest_time=time + time_increment,
             youngest_time=time,
@@ -357,26 +312,509 @@ def _accumulate_mean_distance_for_age_grid(
         )
 
         next_points = []
-        next_indices = []
-        if reconstructed_points:
-            for point_index, point in enumerate(reconstructed_points):
+        next_positions = []
+        if reconstructed_points:  # None if every point was deactivated
+            for point, position in zip(reconstructed_points, self.current_positions):
                 if point is None:
                     continue
-                flat_index = current_indices[point_index]
-                if time + time_increment > formation_time[flat_index]:
+                if time + time_increment > self.formation_time[position]:
                     continue
                 next_points.append(point)
-                next_indices.append(flat_index)
+                next_positions.append(position)
+        self.current_points = next_points
+        self.current_positions = np.asarray(next_positions, dtype="int64")
 
-        current_points = next_points
-        current_indices = np.asarray(next_indices, dtype="int64")
+    def mean_distances(self, num_points):
+        """Each point's mean distance (km) in the full grid of points; NaN where none."""
+        means = np.full(num_points, np.nan, dtype="float64")
+        with np.errstate(invalid="ignore"):
+            means[self.flat_indices] = np.where(
+                self.num_distances > 0,
+                self.sum_distance_km / np.maximum(self.num_distances, 1),
+                np.nan,
+            )
+        return means
+
+
+def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
+    """The points (indices into the flattened grid) where an age grid has an age, and the ages."""
+    age_grid, grid_lon, grid_lat = read_netcdf_grid(
+        age_grid_filename, return_grids=True
+    )
+    ages = sample_grid(
+        lon_flat,
+        lat_flat,
+        age_grid,
+        method="linear",
+        # First/last coordinates, not min/max: a descending latitude axis must keep its
+        # sign, since that is how sample_grid() knows the row order of the grid.
+        extent=(
+            float(grid_lon[0]),
+            float(grid_lon[-1]),
+            float(grid_lat[0]),
+            float(grid_lat[-1]),
+        ),
+    )
+    flat_indices = np.flatnonzero(np.isfinite(ages))
+    return flat_indices, ages[flat_indices]
+
+
+def _resolve_proximity_geometries(setup, time):
+    reconstructed_feature_geometries = []
+    pygplates.reconstruct(
+        setup["proximity_features"],
+        setup["rotation_model"],
+        reconstructed_feature_geometries,
+        time,
+    )
+    return [
+        reconstructed_feature_geometry.get_reconstructed_geometry()
+        for reconstructed_feature_geometry in reconstructed_feature_geometries
+    ]
+
+
+def _create_shortest_path_distance_grid(
+    setup, shortest_path_grid, topological_model, proximity_geometries, time
+):
+    """Distances to the proximity geometries routed around obstacles, at one time.
+
+    The obstacles are the continents, reconstructed, plus the plate boundary sections of the
+    requested feature types.
+    """
+    reconstructed_obstacle_feature_geometries = []
+    pygplates.reconstruct(
+        setup["continent_obstacle_features"],
+        setup["rotation_model"],
+        reconstructed_obstacle_feature_geometries,
+        time,
+    )
+    obstacle_geometries = [
+        reconstructed_obstacle_feature_geometry.get_reconstructed_geometry()
+        for reconstructed_obstacle_feature_geometry in reconstructed_obstacle_feature_geometries
+    ]
+    plate_boundary_obstacle_feature_types = setup[
+        "plate_boundary_obstacle_feature_types"
+    ]
+    if plate_boundary_obstacle_feature_types:
+        for resolved_topological_section in topological_model.topological_snapshot(
+            time
+        ).get_resolved_topological_sections():
+            if (
+                resolved_topological_section.get_feature().get_feature_type()
+                not in plate_boundary_obstacle_feature_types
+            ):
+                continue
+            for (
+                shared_sub_segment
+            ) in resolved_topological_section.get_shared_sub_segments():
+                obstacle_geometries.append(shared_sub_segment.get_resolved_geometry())
+
+    obstacle_grid = shortest_path_grid.create_obstacle_grid(obstacle_geometries)
+    return obstacle_grid.create_distance_grid(
+        proximity_geometries, setup["distance_threshold_radians"]
+    )
+
+
+def _distance_task(setup, age_grids):
+    """Mean distances for a batch of age grids, sharing one pass back through time.
+
+    Ported from ``proximity()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.
+    Age grids join as the pass reaches their time, and leave when all their points have
+    retired. At each time step the work that does not depend on the points -- building the
+    topological model, reconstructing the proximity features, and (when routing around
+    continents) building the obstacle grid and its distance grid -- is done once and shared by
+    every age grid then active. That is the point of batching: the age grids of nearby times
+    overlap for most of their pass.
+
+    Runs in the main process or in a worker process, so it takes only what pickles: `setup`, a
+    dict of the loaded features and parameters (see `_distance_grids`), and `age_grids`, a list
+    of ``(age_grid_filename, time)`` sorted by time.
+
+    Returns a list of ``(age_grid_filename, time, mean_distances)``, in the order of
+    `age_grids`, where `mean_distances` is each point's lifetime-mean distance (km) in the
+    flattened grid of points at ``setup["point_spacing"]``, NaN where there is none.
+    """
+    _, _, lon_flat, lat_flat = generate_input_points_grid(setup["point_spacing"])
+    num_points = lon_flat.size
+    time_increment = setup["time_increment"]
+    max_reconstruction_time = setup["max_reconstruction_time"]
+    shortest_path_grid = (
+        shortest_path.Grid(setup["shortest_path_grid_subdivision_depth"])
+        if setup["continent_obstacle_features"] is not None
+        else None
+    )
+
+    # Each age grid joins at the first time step at or after its time, as when it ran alone.
+    # (Results are kept by position in `age_grids`, which stays distinct even if two age
+    # grids were given the same time.)
+    pending = [
+        (time_index_at_or_after(time, time_increment), position, filename, time)
+        for position, (filename, time) in enumerate(age_grids)
+    ]
+    pending.sort(key=lambda entry: entry[0])
+    active = []
+    mean_distances = {}
+
+    time_index = pending[0][0] if pending else 0
+    while pending or active:
+        time = time_index * time_increment
+        if max_reconstruction_time is not None and time > max_reconstruction_time:
+            break
+
+        while pending and pending[0][0] <= time_index:
+            _, position, filename, age_grid_time = pending.pop(0)
+            flat_indices, ages = _age_grid_ocean_points(filename, lon_flat, lat_flat)
+            reconstruction = _OceanBasinReconstruction(
+                filename,
+                age_grid_time,
+                flat_indices,
+                lon_flat[flat_indices],
+                lat_flat[flat_indices],
+                ages,
+                position,
+            )
+            active.append(reconstruction)
+        active_now = [
+            reconstruction for reconstruction in active if reconstruction.is_active()
+        ]
+        if active_now:
+            # Built each time step rather than once, as the original does: a topological
+            # model caches every snapshot it resolves, about 1 GB over a full time range.
+            topological_model = pygplates.TopologicalModel(
+                setup["topological_features"], setup["rotation_model"]
+            )
+            proximity_geometries = _resolve_proximity_geometries(setup, time)
+
+            if shortest_path_grid is not None:
+                distance_grid = _create_shortest_path_distance_grid(
+                    setup,
+                    shortest_path_grid,
+                    topological_model,
+                    proximity_geometries,
+                    time,
+                )
+                for reconstruction in active_now:
+                    distances = [
+                        distance_grid.shortest_distance(point)
+                        for point in reconstruction.current_points
+                    ]
+                    # None: unreachable around the obstacles, or beyond the threshold.
+                    reconstruction.add_distances(
+                        [math.pi if d is None else d for d in distances]
+                    )
+                del distance_grid
+            else:
+                for reconstruction in active_now:
+                    closest_geometries = find_closest_geometries_to_points(
+                        reconstruction.current_points,
+                        proximity_geometries,
+                        distance_threshold_radians=setup["distance_threshold_radians"],
+                    )
+                    # None: beyond the threshold.
+                    reconstruction.add_distances(
+                        [
+                            math.pi if closest is None else closest[0]
+                            for closest in closest_geometries
+                        ]
+                    )
+
+            for reconstruction in active_now:
+                reconstruction.reconstruct_time_step(
+                    topological_model, time, time_increment
+                )
+            del topological_model, proximity_geometries
+
+        for reconstruction in [r for r in active if not r.is_active()]:
+            mean_distances[reconstruction.position] = reconstruction.mean_distances(
+                num_points
+            )
+            active.remove(reconstruction)
         time_index += 1
 
-    with np.errstate(invalid="ignore"):
-        mean_distance_km = np.where(
-            num_distance > 0, sum_distance_km / np.maximum(num_distance, 1), np.nan
+    # Stopped at max_reconstruction_time: what is still active keeps what it has, and an age
+    # grid whose time is beyond it got no distances at all.
+    for reconstruction in active:
+        mean_distances[reconstruction.position] = reconstruction.mean_distances(
+            num_points
         )
-    return mean_distance_km
+    for _, position, _, _ in pending:
+        mean_distances[position] = np.full(num_points, np.nan, dtype="float64")
+
+    return [
+        (filename, age_grid_time, mean_distances[position])
+        for position, (filename, age_grid_time) in enumerate(age_grids)
+    ]
+
+
+def _measure_task_memory(setup, age_grid_filename, age_grid_time):
+    """Measure what a task needs, where tasks run (a worker process or the main process).
+
+    Builds what a task builds for one time step -- the topological model and a snapshot, the
+    reconstructed proximity features and, when routing around continents, the obstacle grid
+    and its distance grid -- then one age grid's points, then steps them back one time step,
+    measuring the process's memory after each.
+
+    Returns ``(memory_at_start, memory_after_setup, held_bytes_per_point,
+    step_bytes_per_point)``. In a worker, `memory_after_setup` is a task's whole fixed cost
+    (the worker's interpreter and imports included); in the main process, the fixed cost is
+    the difference from `memory_at_start`.
+    """
+    from ..utils.compute_resources import process_memory_bytes
+
+    memory_at_start = process_memory_bytes()
+    time_increment = setup["time_increment"]
+    time = time_index_at_or_after(age_grid_time, time_increment) * time_increment
+
+    topological_model = pygplates.TopologicalModel(
+        setup["topological_features"], setup["rotation_model"]
+    )
+    topological_model.topological_snapshot(time)
+    proximity_geometries = _resolve_proximity_geometries(setup, time)
+    distance_grid = None
+    if setup["continent_obstacle_features"] is not None:
+        distance_grid = _create_shortest_path_distance_grid(
+            setup,
+            shortest_path.Grid(setup["shortest_path_grid_subdivision_depth"]),
+            topological_model,
+            proximity_geometries,
+            time,
+        )
+    memory_after_setup = process_memory_bytes()
+
+    _, _, lon_flat, lat_flat = generate_input_points_grid(setup["point_spacing"])
+    flat_indices, ages = _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat)
+    # A sample is enough to measure per-point costs, and keeps this quick at fine spacings.
+    flat_indices, ages = flat_indices[:200_000], ages[:200_000]
+    num_points = max(1, flat_indices.size)
+    memory_before_points = process_memory_bytes()
+    reconstruction = _OceanBasinReconstruction(
+        age_grid_filename,
+        age_grid_time,
+        flat_indices,
+        lon_flat[flat_indices],
+        lat_flat[flat_indices],
+        ages,
+    )
+    memory_after_points = process_memory_bytes()
+    # Kept alive, as they are while a time step is in progress.
+    reconstructed_time_span = topological_model.reconstruct_geometry(
+        reconstruction.current_points,
+        initial_time=time,
+        oldest_time=time + time_increment,
+        youngest_time=time,
+        time_increment=time_increment,
+        deactivate_points=None,
+    )
+    reconstructed_points = reconstructed_time_span.get_geometry_points(
+        time + time_increment, return_inactive_points=True
+    )
+    memory_after_step = process_memory_bytes()
+    del reconstructed_time_span, reconstructed_points, reconstruction, distance_grid
+
+    return (
+        memory_at_start,
+        memory_after_setup,
+        (memory_after_points - memory_before_points) / num_points,
+        (memory_after_step - memory_after_points) / num_points,
+    )
+
+
+class _DistanceTaskPlan(object):
+    """How to split age grids into tasks, and how many processes to run them on."""
+
+    def __init__(self, batch_size, num_workers, task_bytes, budget_bytes):
+        self.batch_size = batch_size
+        self.num_workers = num_workers
+        self.task_bytes = task_bytes  # the largest task's estimated memory
+        self.budget_bytes = budget_bytes
+
+    @property
+    def fits(self):
+        return self.num_workers * self.task_bytes <= self.budget_bytes
+
+
+def _plan_distance_tasks(
+    point_counts,
+    max_workers,
+    budget_bytes,
+    task_fixed_bytes,
+    held_bytes_per_point,
+    step_bytes_per_point,
+    result_bytes_per_age_grid=0,
+    min_age_grids_per_task=None,
+):
+    """Choose how many consecutive age grids each task takes, and how many processes run.
+
+    Follows ocean_basin_proximity.py's ``generate_and_write_proximity_data_parallel()``:
+    with several processes, each task takes at least `min_age_grids_per_task` age grids (so
+    the work it shares is shared widely), but no more than gives each process two tasks
+    (which balances processes whose tasks take different times). With one process there is
+    nothing to balance, so one task takes them all. Then memory: a task holds every point of
+    its age grids at once, the extra while stepping its largest age grid back, and its
+    results. If the processes would exceed `budget_bytes`, fewer run; if even one task is too
+    big, tasks take fewer age grids.
+
+    Parameters
+    ----------
+    point_counts : sequence of int
+        Each age grid's number of ocean points, in the order the tasks take them.
+    max_workers : int
+        The most processes to run.
+    min_age_grids_per_task : int, optional
+        Defaults to ``_MIN_AGE_GRIDS_PER_TASK``.
+    budget_bytes : float
+        The memory the processes may use between them.
+    task_fixed_bytes, held_bytes_per_point, step_bytes_per_point : float
+        A task's memory before any age grid, per point held, and per point extra while a
+        point is stepped back.
+    result_bytes_per_age_grid : float, optional
+        The memory of one age grid's result (the mean distances over the whole grid of
+        points), which a task holds for each of its age grids until it returns.
+    """
+    if min_age_grids_per_task is None:
+        min_age_grids_per_task = _MIN_AGE_GRIDS_PER_TASK
+    num_age_grids = len(point_counts)
+    if num_age_grids == 0:
+        return _DistanceTaskPlan(0, 1, 0, budget_bytes)
+
+    def largest_task_bytes(batch_size):
+        largest = 0
+        for start in range(0, num_age_grids, batch_size):
+            counts = point_counts[start : start + batch_size]
+            largest = max(
+                largest,
+                task_fixed_bytes
+                + held_bytes_per_point * sum(counts)
+                + step_bytes_per_point * max(counts)
+                + result_bytes_per_age_grid * len(counts),
+            )
+        return largest
+
+    if max_workers > 1:
+        batch_size = max(
+            min_age_grids_per_task, math.ceil(num_age_grids / (2 * max_workers))
+        )
+    else:
+        batch_size = num_age_grids
+    batch_size = min(batch_size, num_age_grids)
+    num_workers = min(max_workers, math.ceil(num_age_grids / batch_size))
+
+    task_bytes = largest_task_bytes(batch_size)
+    if num_workers * task_bytes > budget_bytes:
+        # Fewer processes first, keeping the sharing within each task.
+        num_workers = max(1, min(num_workers, int(budget_bytes // task_bytes)))
+        # Then, with one process, smaller tasks.
+        while num_workers * task_bytes > budget_bytes and batch_size > 1:
+            batch_size -= 1
+            task_bytes = largest_task_bytes(batch_size)
+    num_workers = min(num_workers, math.ceil(num_age_grids / batch_size))
+    return _DistanceTaskPlan(batch_size, num_workers, task_bytes, budget_bytes)
+
+
+def _choose_distance_tasks(
+    setup,
+    age_grid_point_counts,
+    max_workers,
+    max_memory_usage_in_gb,
+    num_points,
+    num_output_points,
+):
+    """Plan the tasks for `_distance_grids`, measuring memory only if it might matter.
+
+    `age_grid_point_counts` is a list of ``(age_grid_filename, time, num_ocean_points)``
+    sorted by time; `num_points` is the size of the grid of points distances are computed at,
+    and `num_output_points` the size of the output grids. Returns ``(plan, tasks)``, where
+    `tasks` is a list of lists of ``(age_grid_filename, time)``.
+    """
+    from ..utils.compute_resources import available_memory_bytes, process_memory_bytes
+
+    if max_memory_usage_in_gb is not None:
+        limit_bytes = max_memory_usage_in_gb * 1e9
+    else:
+        limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+    # What the main process already uses, and what it will hold while finishing each grid.
+    parent_bytes = (
+        process_memory_bytes() + _PARENT_OUTPUT_GRIDS_HELD * 8 * num_output_points
+    )
+    budget_bytes = max(0.0, limit_bytes - parent_bytes)
+
+    point_counts = [count for _, _, count in age_grid_point_counts]
+    result_bytes_per_age_grid = 8 * num_points
+    plan = _plan_distance_tasks(
+        point_counts,
+        max_workers,
+        budget_bytes,
+        _GENEROUS_TASK_FIXED_BYTES,
+        _GENEROUS_HELD_BYTES_PER_POINT,
+        _GENEROUS_STEP_BYTES_PER_POINT,
+        result_bytes_per_age_grid,
+    )
+    unconstrained = _plan_distance_tasks(
+        point_counts, max_workers, float("inf"), 0, 0, 0
+    )
+    measured = False
+    if (plan.batch_size, plan.num_workers) != (
+        unconstrained.batch_size,
+        unconstrained.num_workers,
+    ):
+        # Memory might limit the plan, so measure what a task needs rather than guess.
+        # The age grid with the most points, so per-point costs are measured on plenty.
+        largest_filename, largest_time, _ = max(
+            age_grid_point_counts, key=lambda entry: entry[2]
+        )
+        if unconstrained.num_workers > 1:
+            # In a worker, so that the worker's own interpreter and imports are counted. Two
+            # workers rather than one: joblib runs a single job in this process. They are
+            # reused for the tasks.
+            from joblib import Parallel, delayed
+
+            [measurement] = Parallel(n_jobs=2, backend="loky")(
+                [delayed(_measure_task_memory)(setup, largest_filename, largest_time)]
+            )
+            _, task_fixed_bytes, held, step = measurement
+        else:
+            memory_at_start, memory_after_setup, held, step = _measure_task_memory(
+                setup, largest_filename, largest_time
+            )
+            # The features are already loaded here, so this is what a task adds.
+            task_fixed_bytes = max(0, memory_after_setup - memory_at_start)
+        plan = _plan_distance_tasks(
+            point_counts,
+            max_workers,
+            budget_bytes,
+            _MEMORY_SAFETY_FACTOR * task_fixed_bytes,
+            _MEMORY_SAFETY_FACTOR * max(held, _MIN_HELD_BYTES_PER_POINT),
+            _MEMORY_SAFETY_FACTOR * max(step, _MIN_STEP_BYTES_PER_POINT),
+            result_bytes_per_age_grid,
+        )
+        measured = True
+
+    logger.info(
+        "Step 2: %d age grid(s), %d per task, on %d process(es); %s %.1f GB per task, of "
+        "%.1f GB available to them",
+        len(point_counts),
+        plan.batch_size,
+        plan.num_workers,
+        # Unmeasured, it is the generous estimate, which did not limit the plan.
+        "about" if measured else "at most about",
+        plan.task_bytes / 1e9,
+        budget_bytes / 1e9,
+    )
+    if not plan.fits:
+        logger.warning(
+            "Step 2 may exceed the memory limit (%.1f GB): even one age grid per task, on one "
+            "process, needs about %.1f GB. Raise max_memory_usage_in_gb (--max-memory-gb), "
+            "or use a coarser internal_grid_spacing.",
+            limit_bytes / 1e9,
+            (plan.task_bytes + parent_bytes) / 1e9,
+        )
+
+    entries = [(filename, time) for filename, time, _ in age_grid_point_counts]
+    tasks = [
+        entries[start : start + plan.batch_size]
+        for start in range(0, len(entries), max(1, plan.batch_size))
+    ]
+    return plan, tasks
 
 
 def _check_proximity_features(proximity_features, proximity_feature_types=None):
@@ -442,6 +880,8 @@ def generate_distance_grids(
     output_directory=None,
     decimal_places_in_time=None,
     return_grids=True,
+    nprocs=-2,
+    max_memory_usage_in_gb=None,
 ):
     """For each ocean point in each age grid, compute its lifetime-mean distance (km) to the
     nearest proximity feature (typically passive continental margins).
@@ -554,6 +994,22 @@ def generate_distance_grids(
         keeps no grid once it is written, so it needs `output_directory`. Use it for long
         runs at fine spacings: at 0.1 degrees each grid is about 52 MB, so 101 times hold
         over 5 GB.
+    nprocs : int, default: -2
+        The most processes to compute distances in: a positive number, or a negative number
+        counting back from all the CPUs this process may use (``-1`` for all of them, ``-2``,
+        the default, for all but one), as for :class:`gplately.TopologySeafloorGrid`. Fewer
+        run if there are too few age grids to share between them, or too little memory (see
+        `max_memory_usage_in_gb`). The age grids are split into tasks of consecutive times,
+        each processed in one pass back through time that shares the work of each time step
+        between them -- at least 10 age grids per task where there are enough, as in the
+        original workflow. Workers are started with loky (through joblib), so a script that
+        uses them needs no ``if __name__ == "__main__":`` guard.
+    max_memory_usage_in_gb : float, optional
+        The most memory (GB) to use, between the processes and this one. Defaults to 75% of
+        the memory this process may use: the machine's, or less where a Linux cgroup or SLURM
+        allocation limits it (as on HPC systems and in containers). When it might limit the
+        plan, what a task needs is measured before any task starts, and fewer processes, or
+        smaller tasks, are used to stay within it.
 
     Returns
     -------
@@ -583,8 +1039,7 @@ def generate_distance_grids(
             "return_grids=False needs output_directory: otherwise the grids would be neither "
             "kept nor written."
         )
-    results = {}
-    for _, time, lon, lat, grid, output_path in _distance_grids(
+    _, distance_grids = _distance_grids(
         rotation_model,
         proximity_features=proximity_features,
         topological_features=topological_features,
@@ -602,7 +1057,11 @@ def generate_distance_grids(
         shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
         output_directory=output_directory,
         decimal_places_in_time=decimal_places_in_time,
-    ):
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
+    )
+    results = {}
+    for _, time, lon, lat, grid, output_path in distance_grids:
         results[time] = (lon, lat, grid) if return_grids else output_path
     return results
 
@@ -627,15 +1086,20 @@ def _distance_grids(
     shortest_path_grid_subdivision_depth=6,
     output_directory=None,
     decimal_places_in_time=None,
+    nprocs=-2,
+    max_memory_usage_in_gb=None,
 ):
     """The work of :func:`generate_distance_grids`, one age grid at a time.
 
-    Checks its arguments and loads the features straight away, then returns an iterator that
-    computes (and, given `output_directory`, writes) each age grid's mean-distance grid only
-    when asked for the next one, yielding
-    ``(age_grid_filename, time, lon, lat, grid, output_path)``. A caller that is done with
-    each grid before asking for the next holds only one at a time: about 52 MB at 0.1
-    degrees, rather than that for every age grid at once.
+    Checks its arguments, loads the features and finds which age grids have ocean points
+    straight away, then returns ``(skipped, distance_grids)``: the filenames of the age grids
+    with none (skipped, with a warning), and an iterator yielding
+    ``(age_grid_filename, time, lon, lat, grid, output_path)`` for the rest, in order of time.
+    Nothing is computed until the iterator is first asked for a grid. Each grid is finished
+    (filtered up to `grid_spacing`, clamped and, given `output_directory`, written) in this
+    process as its task's results arrive, while later tasks are still being computed. A caller
+    that is done with each grid before asking for the next holds only one output grid at a
+    time: about 52 MB at 0.1 degrees.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
@@ -650,6 +1114,18 @@ def _distance_grids(
             f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
         )
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+    from ..utils.compute_resources import resolve_nprocs
+
+    max_workers = resolve_nprocs(nprocs)
+    if max_memory_usage_in_gb is not None and not (
+        isinstance(max_memory_usage_in_gb, numbers.Real)
+        and math.isfinite(max_memory_usage_in_gb)
+        and max_memory_usage_in_gb > 0
+    ):
+        raise ValueError(
+            "max_memory_usage_in_gb must be positive or None, not "
+            f"{max_memory_usage_in_gb!r}."
+        )
 
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
     check_time_increment_covers_times(age_grid_times, time_increment)
@@ -690,10 +1166,8 @@ def _distance_grids(
         topological_features
     ).get_features()
 
-    shortest_path_grid = None
     continent_obstacle_feature_list = None
     if continent_obstacle_features is not None:
-        shortest_path_grid = shortest_path.Grid(shortest_path_grid_subdivision_depth)
         continent_obstacle_feature_list = pygplates.FeaturesFunctionArgument(
             continent_obstacle_features
         ).get_features()
@@ -708,74 +1182,62 @@ def _distance_grids(
 
     # The points distances are computed at, and the points of the output grids. They are the
     # same points unless the mean distances are filtered up to a finer output grid.
-    lon_1d, lat_1d, lon_flat, lat_flat = generate_input_points_grid(
-        internal_grid_spacing if upscale else grid_spacing
+    point_spacing = internal_grid_spacing if upscale else grid_spacing
+    _, _, lon_flat, lat_flat = generate_input_points_grid(point_spacing)
+    output_lon_1d, output_lat_1d, output_lon_flat, output_lat_flat = (
+        generate_input_points_grid(grid_spacing)
     )
-    num_points = lon_flat.size
-    if upscale:
-        output_lon_1d, output_lat_1d, output_lon_flat, output_lat_flat = (
-            generate_input_points_grid(grid_spacing)
-        )
-    else:
-        output_lon_1d, output_lat_1d = lon_1d, lat_1d
 
-    if output_directory:
-        os.makedirs(output_directory, exist_ok=True)
-
-    # The work for one age grid is a function of its own, so that its intermediate arrays
-    # (the full-resolution age grid among them) are freed when it returns, rather than kept
-    # by the paused iterator while the caller works on the grid it was handed.
-    def distance_grid_for(age_grid_filename, age_grid_time):
-        age_grid, grid_lon, grid_lat = read_netcdf_grid(
-            age_grid_filename, return_grids=True
-        )
-        # First/last coordinates, not min/max: a descending latitude axis must keep its
-        # sign, since that is how sample_grid() knows the row order of the grid.
-        age_grid_extent = (
-            float(grid_lon[0]),
-            float(grid_lon[-1]),
-            float(grid_lat[0]),
-            float(grid_lat[-1]),
-        )
-        ages = sample_grid(
-            lon_flat, lat_flat, age_grid, method="linear", extent=age_grid_extent
-        )
-        valid = np.isfinite(ages)
-
-        if not np.any(valid):
+    # Which age grids have ocean points, and how many: an age grid with none is skipped, and
+    # the counts size the tasks. (Sampled again by the task when it gets there, rather than
+    # held: at fine spacings every age grid's points at once would not fit.)
+    skipped = []
+    age_grid_point_counts = []
+    for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
+        flat_indices, _ = _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat)
+        if flat_indices.size == 0:
             # No output for this age grid at all, rather than a grid of NaN: a file full of
             # NaN is indistinguishable from a real result until something reads it.
             logger.warning(
                 "Skipping %s: all input points are outside the age grid",
                 age_grid_filename,
             )
-            return None
+            skipped.append(age_grid_filename)
+        else:
+            age_grid_point_counts.append(
+                (age_grid_filename, age_grid_time, flat_indices.size)
+            )
+    age_grid_point_counts.sort(key=lambda entry: entry[1])
 
-        mean_distance_km = _accumulate_mean_distance_for_age_grid(
-            flat_indices=np.flatnonzero(valid),
-            point_lons=lon_flat[valid],
-            point_lats=lat_flat[valid],
-            point_ages=ages[valid],
-            age_grid_time=age_grid_time,
-            num_output_points=num_points,
-            rotation_model=rotation_model,
-            proximity_features=proximity_feature_list,
-            topological_features=topological_feature_list,
-            time_increment=time_increment,
-            max_reconstruction_time=max_reconstruction_time,
-            distance_threshold_radians=distance_threshold_radians,
-            shortest_path_grid=shortest_path_grid,
-            continent_obstacle_features=continent_obstacle_feature_list,
-            plate_boundary_obstacle_feature_types=plate_boundary_obstacle_feature_types,
-        )
+    # Everything a task needs, in a form that pickles (for worker processes).
+    setup = {
+        "rotation_model": rotation_model,
+        "proximity_features": proximity_feature_list,
+        "topological_features": topological_feature_list,
+        "continent_obstacle_features": continent_obstacle_feature_list,
+        "plate_boundary_obstacle_feature_types": plate_boundary_obstacle_feature_types,
+        "shortest_path_grid_subdivision_depth": shortest_path_grid_subdivision_depth,
+        "distance_threshold_radians": distance_threshold_radians,
+        "time_increment": time_increment,
+        "max_reconstruction_time": max_reconstruction_time,
+        "point_spacing": point_spacing,
+    }
+
+    if output_directory:
+        os.makedirs(output_directory, exist_ok=True)
+
+    def finish(age_grid_filename, age_grid_time, mean_distance_km):
+        """Clamp, filter up to the output spacing, write; return what the iterator yields."""
         if clamp_distance_km is not None:
             mean_distance_km = np.where(
                 mean_distance_km > clamp_distance_km,
                 clamp_distance_km,
                 mean_distance_km,
             )
-
         if upscale:
+            age_grid, grid_lon, grid_lat = read_netcdf_grid(
+                age_grid_filename, return_grids=True
+            )
             # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
             # around it. On an age grid at the output spacing the output points are its own
             # nodes, so this is exactly the age grid's ocean.
@@ -785,9 +1247,15 @@ def _distance_grids(
                     output_lat_flat,
                     age_grid,
                     method="nearest",
-                    extent=age_grid_extent,
+                    extent=(
+                        float(grid_lon[0]),
+                        float(grid_lon[-1]),
+                        float(grid_lat[0]),
+                        float(grid_lat[-1]),
+                    ),
                 )
             )
+            del age_grid
             mean_distance_km = _upscale_mean_distances(
                 mean_distance_km,
                 lon_flat,
@@ -820,12 +1288,34 @@ def _distance_grids(
         )
 
     def iterate():
-        for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
-            distance_grid = distance_grid_for(age_grid_filename, age_grid_time)
-            if distance_grid is not None:
-                yield distance_grid
+        if not age_grid_point_counts:
+            return
+        plan, tasks = _choose_distance_tasks(
+            setup,
+            age_grid_point_counts,
+            max_workers,
+            max_memory_usage_in_gb,
+            lon_flat.size,
+            output_lon_flat.size,
+        )
+        if plan.num_workers == 1:
+            task_results = (_distance_task(setup, task) for task in tasks)
+        else:
+            from joblib import Parallel, delayed
 
-    return iterate()
+            # In order, each as soon as it (and those before it) are done, while later
+            # tasks are still being computed.
+            task_results = Parallel(
+                n_jobs=plan.num_workers,
+                backend="loky",
+                batch_size=1,
+                return_as="generator",
+            )(delayed(_distance_task)(setup, task) for task in tasks)
+        for task_result in task_results:
+            for age_grid_filename, age_grid_time, mean_distance_km in task_result:
+                yield finish(age_grid_filename, age_grid_time, mean_distance_km)
+
+    return skipped, iterate()
 
 
 def generate_sediment_thickness_grids(

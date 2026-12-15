@@ -46,6 +46,45 @@ def _positive_float(value):
     return number
 
 
+def _nonzero_int(value):
+    """argparse type for a number of processes: positive, or negative counting back from all."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a whole number, not {value!r}")
+    if number == 0:
+        raise argparse.ArgumentTypeError(
+            "must not be 0: use a positive number, or -1 for all CPUs, -2 for all but one"
+        )
+    return number
+
+
+def _add_parallel_arguments(cmd, memory=True):
+    """-j/--n-jobs, as for 'gplately agegrid', and (for Step 2) --max-memory-gb."""
+    cmd.add_argument(
+        "-j",
+        "--n-jobs",
+        metavar="n_jobs",
+        type=_nonzero_int,
+        default=-2,
+        dest="nprocs",
+        help="number of processes: a positive number, or -1 for all CPUs, -2 for all but "
+        "one, and so on; default: -2. Fewer run if there is too little work"
+        + (" or memory (see --max-memory-gb)" if memory else ""),
+    )
+    if memory:
+        cmd.add_argument(
+            "--max-memory-gb",
+            metavar="max_memory_gb",
+            type=_positive_float,
+            default=None,
+            dest="max_memory_usage_in_gb",
+            help="most memory (GB) to compute distances with, across all processes; "
+            "default: 75%% of the memory available to this process (the machine's, or "
+            "a cgroup or SLURM allocation's, if smaller)",
+        )
+
+
 def _time_range(min_time, max_time, time_step):
     """min_time, max_time, time_step -> a list of times, min_time to max_time inclusive.
 
@@ -206,6 +245,8 @@ def _run_generate_distance_grids(args):
         decimal_places_in_time=args.decimal_places_in_time,
         # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
         return_grids=False,
+        nprocs=args.nprocs,
+        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
         **distance_grid_kwargs,
     )
     _logger.info(f"Distance grids written to {args.output_dir}")
@@ -370,6 +411,7 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
 
 
 def _add_distance_arguments(cmd):
+    _add_parallel_arguments(cmd)
     cmd.add_argument(
         "--internal-grid-spacing",
         metavar="internal_grid_spacing",

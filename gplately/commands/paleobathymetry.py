@@ -119,6 +119,8 @@ def _run_paleobathymetry_in(args, scratch_dir):
         decimal_places_in_time=args.decimal_places_in_time,
         # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
         return_grids=False,
+        nprocs=args.nprocs,
+        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
         **kwargs,
     )
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")

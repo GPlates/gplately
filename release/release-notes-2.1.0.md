@@ -73,6 +73,7 @@
 
 ### Other Changes
 
+* Adds joblib and psutil as dependencies, used by the paleobathymetry workflow to run in parallel within a memory limit.
 * Requires pyGPlates 1.1.0 or later. With conda, GPlately now needs Python 3.12 or later (conda-forge's rasterio can't be installed with pyGPlates 1.1 on earlier Pythons); with pip, Python 3.10 or later, as before.
 
 See [all changes](https://github.com/GPlates/gplately/compare/v2.0.0...v2.1.0) since GPlately 2.0.0.
