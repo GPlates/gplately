@@ -2437,6 +2437,37 @@ def test_missing_pybacktrack_reported_before_steps_1_to_4_run(
     assert list(tmp_path.iterdir()) == []
 
 
+@requires_pybacktrack
+def test_too_old_pybacktrack_reported_before_steps_1_to_4_run(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """Step 5 passes options pyBacktrack added in 1.5; with 1.4 it failed only at Step 5."""
+    from gplately.grids import pybacktrack_paleobathymetry as pybacktrack_module
+
+    monkeypatch.setattr(pybacktrack_module, "version", lambda name: "1.4.0")
+
+    with pytest.raises(ImportError, match="1.5 or later, but 1.4.0 is installed"):
+        simple_paleobathymetry(
+            rotation_model="does-not-exist.rot",
+            proximity_features="does-not-exist.gpml",
+            topological_features="does-not-exist.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            output_directory=str(tmp_path),
+            pybacktrack=True,
+            static_polygon_filename="does-not-exist.gpml",
+            present_day_age_grid_filename=synthetic_age_grid_filename,
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@requires_pybacktrack
+def test_the_installed_pybacktrack_is_new_enough():
+    """CI installs pybacktrack>=1.5 (tests-dir/test-env.yml); this is what Step 5 checks."""
+    from gplately.grids.pybacktrack_paleobathymetry import _import_pybacktrack
+
+    assert _import_pybacktrack() is not None
+
+
 @pytest.mark.parametrize("pybacktrack_enabled", [False, True])
 def test_unusable_age_depth_model_reported_before_steps_1_to_4_run(
     pybacktrack_enabled, synthetic_age_grid_filename, tmp_path

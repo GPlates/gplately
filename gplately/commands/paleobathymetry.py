@@ -174,7 +174,7 @@ def add_parser(parser):
         dest="pybacktrack",
         help="also run Step 5: merge in pyBacktrack's present-day paleobathymetry, to also "
         "cover submerged continental crust and crust that has since subducted. Requires the "
-        "optional 'pybacktrack' package (pip install pybacktrack, or "
+        "optional 'pybacktrack' package, 1.5 or later (pip install 'pybacktrack>=1.5', or "
         "gplately[paleobathymetry]). Uses every CPU.",
     )
     cmd.add_argument(

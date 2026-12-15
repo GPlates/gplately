@@ -51,7 +51,10 @@ from ._utils import (
     resolve_decimal_places_in_time,
     uniform_time_step,
 )
-from .pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
+from .pybacktrack_paleobathymetry import (
+    _import_pybacktrack,
+    merge_pybacktrack_paleobathymetry,
+)
 from .sediment_thickness import (
     _distance_grids,
     _sample_ages_on_grid,
@@ -165,8 +168,9 @@ def simple_paleobathymetry(
         from the plate model. This function takes features rather than a model, so it has no
         way to do that, and a straight line is all it can default to.
     pybacktrack : bool, default: False
-        If true, additionally run Step 5 (requires the optional `pybacktrack` package, plus
-        `output_directory`, `static_polygon_filename` and `present_day_age_grid_filename`).
+        If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5
+        or later, plus `output_directory`, `static_polygon_filename` and
+        `present_day_age_grid_filename`).
         pyBacktrack generates its output at a single increment rather than at a list of
         times, so that increment is taken from the spacing of the times in
         `age_grid_filenames_and_times`, which must therefore be evenly spaced.
@@ -271,10 +275,10 @@ def simple_paleobathymetry(
                 "rotation model internally and needs the raw file path(s)."
             )
         # Imported here, not at module level, because pybacktrack is an optional dependency.
-        # Importing it now is also the check -- finding out it is missing after Steps 1-4
-        # have run is finding out too late. It is imported under another name so that the
-        # `pybacktrack` parameter keeps its value.
-        import pybacktrack as _pybacktrack  # noqa: F401
+        # Importing it now is also the check -- finding out it is missing, or too old, after
+        # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
+        # the `pybacktrack` parameter keeps its value.
+        _import_pybacktrack()
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
