@@ -24,7 +24,6 @@ import pygplates
 
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
-from ..utils.compute_resources import resolve_nprocs
 from .sediment_thickness import (
     _add_common_arguments,
     _add_distance_arguments,
@@ -97,11 +96,6 @@ def _run_paleobathymetry_in(args, scratch_dir):
             pybacktrack=True,
             static_polygon_filename=static_polygon_filename,
             present_day_age_grid_filename=present_day_age_grid_filename,
-            # The processes -j allows, as for Step 2: at 0.1 degrees pyBacktrack backtracks
-            # millions of points per time. (The library defaults to one, because worker
-            # processes re-import the calling script on Windows and macOS; this entry point
-            # is guarded against that.)
-            pybacktrack_kwargs={"use_all_cpus": resolve_nprocs(args.nprocs)},
         )
 
     simple_paleobathymetry(

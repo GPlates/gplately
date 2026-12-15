@@ -226,6 +226,9 @@ def merge_pybacktrack_paleobathymetry(
         Should match the `anchor_plate_id` used for Steps 1-4.
     use_all_cpus : bool or int, default: False
         Passed to pyBacktrack: ``True`` to use all CPUs, or a specific number of CPUs to use.
+        With more than one, pyBacktrack runs in a separate (loky) process, so that the
+        processes it starts need no ``if __name__ == "__main__":`` guard in the calling
+        script.
     decimal_places_in_time : int, optional
         Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,
         reproducing the filenames of the workflow this was ported from. Times that are not
@@ -262,8 +265,14 @@ def merge_pybacktrack_paleobathymetry(
         age_depth_model, richards_table_filename
     )
 
-    pybacktrack.reconstruct_paleo_bathymetry_grids(
-        output_file_prefix,
+    if use_all_cpus is True:
+        from ..utils.compute_resources import available_cpu_count
+
+        num_cpus = available_cpu_count()
+    else:
+        num_cpus = int(use_all_cpus) if use_all_cpus else 1
+
+    pybacktrack_call_kwargs = dict(
         grid_spacing_degrees=grid_spacing_degrees,
         oldest_time=oldest_time,
         youngest_time=youngest_time,
@@ -278,6 +287,46 @@ def merge_pybacktrack_paleobathymetry(
         merge_paleo_bathymetry_is_positive_below_sea_level=False,
         output_positive_bathymetry_below_sea_level=False,
         output_file_decimal_places_in_time=decimal_places_in_time,
-        use_all_cpus=use_all_cpus,
+        use_all_cpus=num_cpus if num_cpus > 1 else False,
         **pybacktrack_kwargs,
+    )
+    if num_cpus > 1:
+        # pyBacktrack 1.5 starts its processes with the standard library's multiprocessing,
+        # whose processes (with the 'spawn' and 'forkserver' start methods: on Windows and
+        # macOS, and on Linux from Python 3.14) re-import the __main__ module of the process
+        # that starts them. Run from here, that would be the caller's script, which would
+        # then need an `if __name__ == "__main__":` guard. Run from a loky worker, it is
+        # loky's own module instead.
+        _call_in_worker_process(
+            _reconstruct_paleo_bathymetry_grids,
+            output_file_prefix,
+            **pybacktrack_call_kwargs,
+        )
+    else:
+        pybacktrack.reconstruct_paleo_bathymetry_grids(
+            output_file_prefix, **pybacktrack_call_kwargs
+        )
+
+
+def _reconstruct_paleo_bathymetry_grids(*args, **kwargs):
+    """``pybacktrack.reconstruct_paleo_bathymetry_grids``, at module level so it pickles."""
+    import pybacktrack
+
+    return pybacktrack.reconstruct_paleo_bathymetry_grids(*args, **kwargs)
+
+
+def _call_in_worker_process(function, *args, **kwargs):
+    """Call `function` in a loky worker process, and return what it returns.
+
+    For code that starts processes with the standard library's multiprocessing, as
+    pyBacktrack 1.5 does: those processes import the __main__ module of the process starting
+    them, and a loky worker's is loky's own rather than the caller's script, so the script
+    needs no ``if __name__ == "__main__":`` guard. loky's workers are not daemonic, so they
+    may start processes. (One worker, reused between calls until loky's idle timeout or a
+    shutdown of its reusable executor.)
+    """
+    from joblib.externals.loky import get_reusable_executor
+
+    return (
+        get_reusable_executor(max_workers=1).submit(function, *args, **kwargs).result()
     )

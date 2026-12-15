@@ -115,7 +115,9 @@ def _plan_step_5(num_times, grid_spacing, max_workers, budget_bytes):
 
     def plan_for(workers):
         if workers > 1:
-            fixed = _PYBACKTRACK_WORKER_BYTES * workers
+            # The workers, and the process hosting pyBacktrack (see
+            # merge_pybacktrack_paleobathymetry), which costs about the same.
+            fixed = _PYBACKTRACK_WORKER_BYTES * (workers + 1)
             per_time = points_per_time * _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS
         else:
             fixed = 0
@@ -262,12 +264,10 @@ def simple_paleobathymetry(
         decimal place than the step needs and the question does not arise. The failure is
         loud, not silent: Step 5 stops on the missing file.
 
-        Step 5 runs on one CPU unless `pybacktrack_kwargs` sets ``use_all_cpus`` (``True``
-        for every CPU, or a number), as ``gplately paleobathymetry --pybacktrack`` does. At
-        0.1 degrees pyBacktrack backtracks millions of points per time, so it is worth it,
-        but pyBacktrack then starts worker processes, which on Windows and macOS re-import
-        the calling script: a script doing this needs an ``if __name__ == "__main__":``
-        guard.
+        Step 5 uses as many processes as `nprocs` allows, as Step 2 does, unless
+        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number). With
+        more than one, pyBacktrack runs in a separate process, so the processes it starts need
+        no ``if __name__ == "__main__":`` guard in the calling script.
 
         pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1
         degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so Step 5 calls it on chunks of
@@ -286,12 +286,11 @@ def simple_paleobathymetry(
         instead, and keeps no grid once it is written, so it needs `output_directory`. Use
         it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.
     nprocs, max_memory_usage_in_gb
-        Passed to :func:`gplately.generate_distance_grids` (Step 2): the most processes to
-        compute distances in (default all CPUs but one), and the most memory to use (default
-        75% of what this process may use). Steps 1, 3 and 4 run in this process, on each age
-        grid as Step 2 finishes it, while later age grids are still being computed. Step 5
-        uses one CPU unless `pybacktrack_kwargs` says otherwise, and keeps to
-        `max_memory_usage_in_gb` too (see `pybacktrack`).
+        The most processes to use (default all CPUs but one), and the most memory (default
+        75% of what this process may use), in Step 2 (see
+        :func:`gplately.generate_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3
+        and 4 run in this process, on each age grid as Step 2 finishes it, while later age
+        grids are still being computed.
     pybacktrack_kwargs : dict, optional
         Extra keyword arguments passed to
         :func:`gplately.merge_pybacktrack_paleobathymetry`.
@@ -488,18 +487,30 @@ def simple_paleobathymetry(
         # pyBacktrack keeps every time's results in memory until it has done them all, which
         # at 0.1 degrees over 101 times is about 50 GB, so it is called on chunks of times
         # sized to the memory limit (see _plan_step_5).
+        from joblib.externals.loky import get_reusable_executor
+
         from ..utils.compute_resources import (
             available_cpu_count,
             available_memory_bytes,
             process_memory_bytes,
+            resolve_nprocs,
         )
 
+        # Step 2's workers stay alive for a while after their last task (loky's idle
+        # timeout), each holding the features it was sent, so they are stopped before Step 5
+        # plans its memory.
+        get_reusable_executor().shutdown(wait=True)
+
+        # As many processes as Step 2, unless pybacktrack_kwargs says otherwise.
         step_5_kwargs = dict(pybacktrack_kwargs or {})
-        use_all_cpus = step_5_kwargs.pop("use_all_cpus", False)
-        if use_all_cpus is True:
-            max_step_5_workers = available_cpu_count()
+        if "use_all_cpus" in step_5_kwargs:
+            use_all_cpus = step_5_kwargs.pop("use_all_cpus")
+            if use_all_cpus is True:
+                max_step_5_workers = available_cpu_count()
+            else:
+                max_step_5_workers = int(use_all_cpus) if use_all_cpus else 1
         else:
-            max_step_5_workers = int(use_all_cpus) if use_all_cpus else 1
+            max_step_5_workers = resolve_nprocs(nprocs)
         if max_memory_usage_in_gb is not None:
             limit_bytes = max_memory_usage_in_gb * 1e9
         else:
@@ -552,5 +563,7 @@ def simple_paleobathymetry(
                 use_all_cpus=step_5_workers if step_5_workers > 1 else False,
                 **step_5_kwargs,
             )
+        # Stop the process that hosted pyBacktrack, rather than leave it holding memory.
+        get_reusable_executor().shutdown(wait=True)
 
     return results

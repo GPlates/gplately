@@ -1009,9 +1009,8 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
             ]
         )
     )
-    from gplately.utils.compute_resources import resolve_nprocs
-
-    assert captured["pybacktrack_kwargs"] == {"use_all_cpus": resolve_nprocs(-2)}
+    # Step 5 follows nprocs, as Step 2 does, so nothing more is passed for it.
+    assert "pybacktrack_kwargs" not in captured
 
     # -j limits Step 5's processes as well as Step 2's.
     paleobathymetry_cmd._run_paleobathymetry(
@@ -1029,7 +1028,8 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
             ]
         )
     )
-    assert captured["pybacktrack_kwargs"] == {"use_all_cpus": 3}
+    assert captured["nprocs"] == 3
+    assert "pybacktrack_kwargs" not in captured
 
 
 # -----------------------------------------------------------------------------
@@ -2297,16 +2297,20 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         pybacktrack=True,
         static_polygon_filename="static_polygons.gpml",
         present_day_age_grid_filename=synthetic_age_grid_filename,
+        # Plenty, so this machine's memory cannot reduce the processes.
+        max_memory_usage_in_gb=10_000,
     )
 
     assert captured["time_increment"] == 10.0
     assert captured["oldest_time"] == 20.0
     assert captured["youngest_time"] == 0.0
-    # pyBacktrack's own default, one CPU: more starts worker processes, which on Windows and
-    # macOS re-import the calling script, so a library caller has to opt in ...
-    assert captured["use_all_cpus"] is False
+    # As many processes as nprocs allows (all CPUs but one, by default), as in Step 2 ...
+    from gplately.utils.compute_resources import resolve_nprocs
 
-    # ... through pybacktrack_kwargs (the command line does, with every CPU).
+    expected = resolve_nprocs(-2)
+    assert captured["use_all_cpus"] == (expected if expected > 1 else False)
+
+    # ... unless pybacktrack_kwargs says otherwise.
     simple_paleobathymetry(
         rotation_model="rotations.rot",
         proximity_features="cobs.gpml",
@@ -3816,3 +3820,134 @@ def test_generate_passive_margins_requires_output_dir():
     parser = _build_subparser(passive_margins_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["generate-passive-margins"])
+
+
+def test_step_5_stops_step_2s_idle_workers_first_and_its_own_after(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """Idle loky workers hold memory until their timeout; Step 5 plans as if they were gone."""
+    import joblib.externals.loky
+
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    events = []
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        for filename, time in age_grid_filenames_and_times:
+            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
+
+    class FakeExecutor:
+        def shutdown(self, wait=True):
+            events.append("shutdown")
+
+    monkeypatch.setattr(
+        joblib.externals.loky, "get_reusable_executor", lambda **kwargs: FakeExecutor()
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], fake_distance_grids(*args, **kwargs)),
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module,
+        "merge_pybacktrack_paleobathymetry",
+        lambda **kwargs: events.append("pybacktrack"),
+    )
+    simple_paleobathymetry(
+        rotation_model="rotations.rot",
+        proximity_features="cobs.gpml",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        output_directory=str(tmp_path),
+        pybacktrack=True,
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename=synthetic_age_grid_filename,
+    )
+    assert events == ["shutdown", "pybacktrack", "shutdown"]
+
+
+@requires_pybacktrack
+@pytest.mark.parametrize(
+    "use_all_cpus, in_a_worker, passed_on",
+    [(2, True, 2), (True, None, None), (1, False, False), (False, False, False)],
+)
+def test_pybacktrack_runs_in_a_separate_process_when_it_starts_processes(
+    monkeypatch, tmp_path, use_all_cpus, in_a_worker, passed_on
+):
+    import pybacktrack
+
+    from gplately.grids import pybacktrack_paleobathymetry as pybacktrack_module
+    from gplately.utils.compute_resources import available_cpu_count
+
+    if use_all_cpus is True:
+        in_a_worker = available_cpu_count() > 1
+        passed_on = available_cpu_count() if in_a_worker else False
+    calls = []
+    monkeypatch.setattr(
+        pybacktrack_module,
+        "_call_in_worker_process",
+        lambda function, *args, **kwargs: calls.append(("worker", kwargs)),
+    )
+    monkeypatch.setattr(
+        pybacktrack,
+        "reconstruct_paleo_bathymetry_grids",
+        lambda *args, **kwargs: calls.append(("here", kwargs)),
+    )
+    merge_pybacktrack_paleobathymetry(
+        output_file_prefix=str(tmp_path / "paleobathymetry_${time}Ma.nc"),
+        merge_paleobathymetry_filename_format=str(tmp_path / "p_${time}Ma.nc"),
+        rotation_filenames="rotations.rot",
+        static_polygon_filename="static.gpml",
+        present_day_age_grid_filename="age_0Ma.nc",
+        grid_spacing_degrees=1.0,
+        oldest_time=10.0,
+        use_all_cpus=use_all_cpus,
+    )
+    [(where, kwargs)] = calls
+    assert where == ("worker" if in_a_worker else "here")
+    assert kwargs["use_all_cpus"] == passed_on
+
+
+def test_processes_started_in_a_worker_process_need_no_main_guard(tmp_path):
+    """The reason for `_call_in_worker_process`, checked on every OS CI runs on.
+
+    A script with no ``if __name__ == "__main__":`` guard starts a standard-library pool (as
+    pyBacktrack 1.5 does) through `_call_in_worker_process`. Started directly, the pool's
+    processes would re-run the script and fail (with 'spawn' and 'forkserver').
+    """
+    import subprocess
+    import textwrap
+
+    (tmp_path / "pool_module.py").write_text(textwrap.dedent("""
+            import multiprocessing
+
+
+            def square(x):
+                return x * x
+
+
+            def squares_in_a_pool():
+                with multiprocessing.Pool(2) as pool:
+                    return pool.map(square, range(5))
+            """))
+    (tmp_path / "unguarded.py").write_text(textwrap.dedent("""
+            import os, sys
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            print("script body ran", flush=True)
+            from gplately.grids.pybacktrack_paleobathymetry import _call_in_worker_process
+            from pool_module import squares_in_a_pool
+            print("squares", _call_in_worker_process(squares_in_a_pool), flush=True)
+            """))
+    result = subprocess.run(
+        [sys.executable, str(tmp_path / "unguarded.py")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "GPLATELY_DISABLE_DEV_WARNING": "true"},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.count("script body ran") == 1
+    assert "squares [0, 1, 4, 9, 16]" in result.stdout
