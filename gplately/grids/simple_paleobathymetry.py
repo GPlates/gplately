@@ -36,11 +36,14 @@ optionally Step 5, over a series of seafloor-age grids:
 import logging
 import os
 
-import numpy as np
 import pygplates
 
-from ..lib.paleobathymetry import age_to_basement_depth, paleobathymetry
-from ._grids import read_netcdf_grid, sample_grid, write_netcdf_grid
+from ..lib.paleobathymetry import (
+    age_to_basement_depth,
+    dutkiewicz_2017_sediment_thickness,
+    paleobathymetry,
+)
+from ._grids import write_netcdf_grid
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -48,15 +51,28 @@ from ._utils import (
     resolve_decimal_places_in_time,
     uniform_time_step,
 )
-from .pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
+from .pybacktrack_paleobathymetry import (
+    _import_pybacktrack,
+    merge_pybacktrack_paleobathymetry,
+)
 from .sediment_thickness import (
-    generate_distance_grids,
-    generate_sediment_thickness_grids,
+    _distance_grids,
+    _sample_ages_on_grid,
+    _sediment_thickness_filename,
 )
 
 logger = logging.getLogger("gplately")
 
 __all__ = ["simple_paleobathymetry"]
+
+
+def _refuse_step_5(skipped):
+    raise ValueError(
+        "Step 5 cannot run because Step 2 skipped "
+        f"{len(skipped)} age grid(s) with no usable data ({skipped}): it merges the "
+        "Step 4 grids by filename, and those times have no grid. Remove those "
+        "age grids from age_grid_filenames_and_times, or set pybacktrack=False."
+    )
 
 
 def simple_paleobathymetry(
@@ -70,7 +86,8 @@ def simple_paleobathymetry(
     topological_features,
     age_grid_filenames_and_times,
     age_depth_model="gdh1",
-    grid_spacing=0.5,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
     time_increment=1,
     max_reconstruction_time=None,
     anchor_plate_id=0,
@@ -86,6 +103,7 @@ def simple_paleobathymetry(
     present_day_age_grid_filename=None,
     pybacktrack_kwargs=None,
     decimal_places_in_time=None,
+    return_grids=True,
 ):
     """Run the full *simple_paleobathymetry* workflow (Steps 1-4, optionally 5) end to end.
 
@@ -93,8 +111,8 @@ def simple_paleobathymetry(
     their lifetime-mean distance to the nearest passive continental margin
     (:func:`gplately.generate_distance_grids`); Step 3 predicts sediment
     thickness from that distance and seafloor age
-    (:func:`gplately.generate_sediment_thickness_grids`, which calls
-    :func:`gplately.dutkiewicz_2017_sediment_thickness`); Step 1 converts seafloor age to
+    (:func:`gplately.dutkiewicz_2017_sediment_thickness`, as
+    :func:`gplately.generate_sediment_thickness_grids` does); Step 1 converts seafloor age to
     basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into
     paleobathymetry (:func:`gplately.paleobathymetry`). If `pybacktrack` is true, Step 5 additionally merges in
     pyBacktrack's present-day paleobathymetry (see
@@ -103,10 +121,18 @@ def simple_paleobathymetry(
 
     Parameters
     ----------
-    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, grid_spacing, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km
+    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km
         Passed to :func:`gplately.generate_distance_grids`; see its
         docstring. `proximity_features` should be passive-margin continent-ocean-boundary line
         segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why).
+    grid_spacing : float, default: 0.1
+        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The
+        default matches the original workflow's output spacing, and the age grids that
+        GPlately generates and that its plate models provide.
+    internal_grid_spacing : float or None, default: 0.5
+        Spacing (degrees) that Step 2 computes distances at, before filtering them up to
+        `grid_spacing`, as the original workflow does; ``None`` computes them directly at
+        `grid_spacing`. See :func:`gplately.generate_distance_grids`.
     age_depth_model : str, default: "gdh1"
         Passed to :func:`gplately.age_to_basement_depth` as `model`.
     richards_table_filename : str, optional
@@ -129,9 +155,9 @@ def simple_paleobathymetry(
         fractional time step. It is the same rule as pyBacktrack's
         ``output_file_decimal_places_in_time``.
     sediment_thickness_kwargs : dict, optional
-        Extra keyword arguments passed to :func:`gplately.dutkiewicz_2017_sediment_thickness` (via
-        :func:`gplately.generate_sediment_thickness_grids`), e.g. to
-        override the default Dutkiewicz et al. (2017) constants.
+        Extra keyword arguments passed to
+        :func:`gplately.dutkiewicz_2017_sediment_thickness` in Step 3, e.g. to override the
+        default Dutkiewicz et al. (2017) constants.
     continent_obstacle_features, plate_boundary_obstacle_feature_types, shortest_path_grid_subdivision_depth
         Passed to :func:`gplately.generate_distance_grids` (Step 2). If
         `continent_obstacle_features` is given, distances are routed *around* continents
@@ -142,8 +168,9 @@ def simple_paleobathymetry(
         from the plate model. This function takes features rather than a model, so it has no
         way to do that, and a straight line is all it can default to.
     pybacktrack : bool, default: False
-        If true, additionally run Step 5 (requires the optional `pybacktrack` package, plus
-        `output_directory`, `static_polygon_filename` and `present_day_age_grid_filename`).
+        If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5
+        or later, plus `output_directory`, `static_polygon_filename` and
+        `present_day_age_grid_filename`).
         pyBacktrack generates its output at a single increment rather than at a list of
         times, so that increment is taken from the spacing of the times in
         `age_grid_filenames_and_times`, which must therefore be evenly spaced.
@@ -155,12 +182,23 @@ def simple_paleobathymetry(
         ``_0.5Ma.nc`` and pyBacktrack looks for ``_0.4Ma.nc``. Give the times one more
         decimal place than the step needs and the question does not arise. The failure is
         loud, not silent: Step 5 stops on the missing file.
+
+        Step 5 runs on one CPU unless `pybacktrack_kwargs` sets ``use_all_cpus`` (``True``
+        for every CPU, or a number), as ``gplately paleobathymetry --pybacktrack`` does. At
+        0.1 degrees pyBacktrack backtracks millions of points per time, so it is worth it,
+        but pyBacktrack then starts worker processes, which on Windows and macOS re-import
+        the calling script: a script doing this needs an ``if __name__ == "__main__":``
+        guard.
     static_polygon_filename : str, optional
         Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if
         `pybacktrack` is true.
     present_day_age_grid_filename : str, optional
         The seafloor-age grid at 0 Ma, for Step 5 (regardless of the times being computed --
         pyBacktrack backtracks from the present day); required if `pybacktrack` is true.
+    return_grids : bool, default: True
+        Whether to return the paleobathymetry grids. ``False`` returns each grid's filename
+        instead, and keeps no grid once it is written, so it needs `output_directory`. Use
+        it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.
     pybacktrack_kwargs : dict, optional
         Extra keyword arguments passed to
         :func:`gplately.merge_pybacktrack_paleobathymetry`.
@@ -169,8 +207,10 @@ def simple_paleobathymetry(
     -------
     dict
         Maps each time (as given in `age_grid_filenames_and_times`) to a ``(lon, lat, grid)``
-        tuple: 1-D longitude/latitude coordinate arrays and a 2-D ``(lat, lon)`` array of
-        paleobathymetry in metres, negative downwards. Reflects Step 4's output even when
+        tuple (or, if `return_grids` is false, to the filename written): 1-D
+        longitude/latitude coordinate arrays and a 2-D ``(lat, lon)`` array of
+        paleobathymetry in metres, negative downwards. It is NaN wherever Step 2's distance
+        grid is (see :func:`gplately.generate_distance_grids`). Reflects Step 4's output even when
         `pybacktrack` is true (Step 5's merged grids are written to
         ``<output_directory>/PaleobathymetryPyBacktrack/`` but not re-loaded into the returned
         dict, to avoid a second, potentially large, disk read).
@@ -198,6 +238,12 @@ def simple_paleobathymetry(
             )
 
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+
+    if not return_grids and not output_directory:
+        raise ValueError(
+            "return_grids=False needs output_directory: otherwise the grids would be neither "
+            "kept nor written."
+        )
 
     # Probed now, and the result thrown away, so that an unusable model name or an
     # unreadable lookup table is reported before Step 2 runs rather than from Step 4 at the
@@ -229,10 +275,10 @@ def simple_paleobathymetry(
                 "rotation model internally and needs the raw file path(s)."
             )
         # Imported here, not at module level, because pybacktrack is an optional dependency.
-        # Importing it now is also the check -- finding out it is missing after Steps 1-4
-        # have run is finding out too late. It is imported under another name so that the
-        # `pybacktrack` parameter keeps its value.
-        import pybacktrack as _pybacktrack  # noqa: F401
+        # Importing it now is also the check -- finding out it is missing, or too old, after
+        # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
+        # the `pybacktrack` parameter keeps its value.
+        _import_pybacktrack()
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
@@ -256,12 +302,14 @@ def simple_paleobathymetry(
             "paleobathymetry_{}Ma.nc",
         )
 
-    distance_grids = generate_distance_grids(
-        rotation_model=rotation_model,
+    # A lazy iterator: Step 2 computes each age grid's distances only when asked for the next.
+    distance_grids = _distance_grids(
+        rotation_model,
         proximity_features=proximity_features,
         topological_features=topological_features,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         grid_spacing=grid_spacing,
+        internal_grid_spacing=internal_grid_spacing,
         time_increment=time_increment,
         max_reconstruction_time=max_reconstruction_time,
         anchor_plate_id=anchor_plate_id,
@@ -270,70 +318,50 @@ def simple_paleobathymetry(
         decimal_places_in_time=requested_decimal_places_in_time,
         **distance_grid_kwargs,
     )
-    # generate_distance_grids() skips an age grid it found nothing usable in, so the later
-    # steps work from what it actually produced rather than from what was asked for.
-    skipped = [
-        filename
-        for filename, time in age_grid_filenames_and_times
-        if time not in distance_grids
-    ]
-    if skipped:
-        if pybacktrack:
-            raise ValueError(
-                "Step 5 cannot run because Step 2 skipped "
-                f"{len(skipped)} age grid(s) with no usable data ({skipped}): it merges the "
-                "Step 4 grids by filename, and those times will have no grid. Remove those "
-                "age grids from age_grid_filenames_and_times, or set pybacktrack=False."
-            )
-        logger.warning(
-            "Continuing without %d age grid(s) that Step 2 skipped: %s",
-            len(skipped),
-            skipped,
-        )
-        age_grid_filenames_and_times = [
-            (filename, time)
-            for filename, time in age_grid_filenames_and_times
-            if time in distance_grids
-        ]
 
     # clamp_distance_km is the default for max_distance_km, but an explicit
     # sediment_thickness_kwargs["max_distance_km"] (a documented override) must win rather
     # than colliding with it as a duplicate keyword argument.
     sediment_thickness_grid_kwargs = {"max_distance_km": clamp_distance_km}
     sediment_thickness_grid_kwargs.update(sediment_thickness_kwargs or {})
-    sediment_thickness_grids = generate_sediment_thickness_grids(
-        age_grid_filenames_and_times,
-        distance_grids,
-        output_directory=sediment_thickness_output_dir,
-        decimal_places_in_time=requested_decimal_places_in_time,
-        **sediment_thickness_grid_kwargs,
-    )
 
+    if sediment_thickness_output_dir:
+        os.makedirs(sediment_thickness_output_dir, exist_ok=True)
     if output_directory:
         os.makedirs(output_directory, exist_ok=True)
 
+    # Steps 3 and 4 run on each age grid as soon as Step 2 hands it over, and keep nothing of
+    # it but the result. At 0.1 degrees each grid is about 52 MB, so holding every time's
+    # distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB
+    # for 101 times.
     results = {}
-    for age_grid_filename, time in age_grid_filenames_and_times:
-        lon, lat, sediment_thickness_m = sediment_thickness_grids[time]
+    skipped = []
+    next_requested = 0  # index of the next age grid Step 2 is due to hand over
+    for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
+        # Step 2 hands the age grids over in order, leaving out any it found nothing usable
+        # in, so a skip is known as soon as a later age grid arrives. One that rules out
+        # Step 5 stops the run then, not after Steps 3 and 4 have run on all the others.
+        while age_grid_filenames_and_times[next_requested][1] != time:
+            skipped.append(age_grid_filenames_and_times[next_requested][0])
+            next_requested += 1
+        next_requested += 1
+        if skipped and pybacktrack:
+            _refuse_step_5(skipped)
 
-        age_grid, grid_lon, grid_lat = read_netcdf_grid(
-            age_grid_filename, return_grids=True
+        # Steps 1 and 3 both need the ages at the output grid's nodes.
+        ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
+
+        sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
+            ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
         )
-        lon_2d, lat_2d = np.meshgrid(lon, lat)
-        ages_on_output_grid = sample_grid(
-            lon_2d,
-            lat_2d,
-            age_grid,
-            method="linear",
-            # First/last coordinates, not min/max: a descending latitude axis must keep
-            # its sign, since that is how sample_grid() knows the row order of the grid.
-            extent=(
-                float(grid_lon[0]),
-                float(grid_lon[-1]),
-                float(grid_lat[0]),
-                float(grid_lat[-1]),
-            ),
-        )
+        if sediment_thickness_output_dir:
+            write_netcdf_grid(
+                os.path.join(
+                    sediment_thickness_output_dir,
+                    _sediment_thickness_filename(time, decimal_places_in_time),
+                ),
+                sediment_thickness_m,
+            )
 
         basement_depth_m = age_to_basement_depth(
             ages_on_output_grid,
@@ -341,8 +369,8 @@ def simple_paleobathymetry(
             richards_table_filename=richards_table_filename,
         )
         paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
-        results[time] = (lon, lat, paleobathymetry_m)
 
+        output_path = None
         if output_directory:
             output_path = os.path.join(
                 output_directory,
@@ -351,6 +379,26 @@ def simple_paleobathymetry(
                 ),
             )
             write_netcdf_grid(output_path, paleobathymetry_m)
+        results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
+
+    # Skipped age grids after the last one Step 2 handed over. Step 5 works from what was
+    # actually produced rather than from what was asked for.
+    skipped.extend(
+        filename for filename, _ in age_grid_filenames_and_times[next_requested:]
+    )
+    if skipped:
+        if pybacktrack:
+            _refuse_step_5(skipped)
+        logger.warning(
+            "Continued without %d age grid(s) that Step 2 skipped: %s",
+            len(skipped),
+            skipped,
+        )
+        age_grid_filenames_and_times = [
+            (filename, time)
+            for filename, time in age_grid_filenames_and_times
+            if time in results
+        ]
 
     if pybacktrack:
         times = [time for _, time in age_grid_filenames_and_times]

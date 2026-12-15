@@ -17,6 +17,7 @@
 
 import argparse
 import logging
+import math
 import os
 
 from plate_model_manager import PlateModelManager
@@ -35,6 +36,14 @@ from ..grids.sediment_thickness import (
 )
 
 _logger = logging.getLogger("gplately")
+
+
+def _positive_float(value):
+    """argparse type for a spacing: checked as it is parsed, before anything is downloaded."""
+    number = float(value)
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError(f"must be a positive number, not {value!r}")
+    return number
 
 
 def _time_range(min_time, max_time, time_step):
@@ -188,12 +197,15 @@ def _run_generate_distance_grids(args):
         topological_features=topology_files,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         grid_spacing=args.grid_spacing,
+        internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
         max_reconstruction_time=args.max_reconstruction_time,
         anchor_plate_id=args.anchor_plate_id or 0,
         clamp_distance_km=args.clamp_distance_km,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
+        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+        return_grids=False,
         **distance_grid_kwargs,
     )
     _logger.info(f"Distance grids written to {args.output_dir}")
@@ -202,8 +214,8 @@ def _run_generate_distance_grids(args):
 def _run_generate_sediment_grids(args):
     age_grid_filenames_and_times, _ = _resolve_age_grid_filenames_and_times(args)
 
-    # Check the output names before reading anything: the library raises on a collision,
-    # but only after this function has already read every distance grid off disk.
+    # Check the output names before reading anything. This is the only check: the library is
+    # called one time at a time below, so it never sees two times that would collide.
     check_times_are_distinct_in_filenames(
         [time for _, time in age_grid_filenames_and_times],
         resolve_decimal_places_in_time(
@@ -217,23 +229,22 @@ def _run_generate_sediment_grids(args):
     distance_grid_decimal_places = resolve_decimal_places_in_time(
         args.decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
     )
-    distance_grids = {}
+    distance_paths = {}
     missing = []
     for _, t in age_grid_filenames_and_times:
         distance_path = os.path.join(
             args.distance_grids_dir,
             distance_grid_filename(args.grid_spacing, t, distance_grid_decimal_places),
         )
-        if not os.path.isfile(distance_path):
+        if os.path.isfile(distance_path):
+            distance_paths[t] = distance_path
+        else:
             # 'generate-distance-grids' writes nothing for an age grid it found no usable
             # data in, so one absent file is a skip rather than a mistake. All of them
             # absent is a mistake.
             missing.append(distance_path)
-            continue
-        grid, lon, lat = read_netcdf_grid(distance_path, return_grids=True)
-        distance_grids[t] = (lon, lat, grid)
 
-    if not distance_grids:
+    if not distance_paths:
         raise Exception(
             f"No distance grids found in {args.distance_grids_dir!r} for times "
             f"{[t for _, t in age_grid_filenames_and_times]}. Check --distance-grids-dir, "
@@ -247,19 +258,24 @@ def _run_generate_sediment_grids(args):
         age_grid_filenames_and_times = [
             (filename, t)
             for filename, t in age_grid_filenames_and_times
-            if t in distance_grids
+            if t in distance_paths
         ]
 
-    generate_sediment_thickness_grids(
-        age_grid_filenames_and_times,
-        distance_grids,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-    )
+    # One time at a time, so only one distance grid is in memory: at 0.1 degrees each is
+    # about 52 MB.
+    for filename, t in age_grid_filenames_and_times:
+        grid, lon, lat = read_netcdf_grid(distance_paths[t], return_grids=True)
+        generate_sediment_thickness_grids(
+            [(filename, t)],
+            {t: (lon, lat, grid)},
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            return_grids=False,
+        )
     _logger.info(f"Sediment thickness grids written to {args.output_dir}")
 
 
-def _add_common_arguments(cmd):
+def _add_common_arguments(cmd, grid_spacing_help=None):
     cmd.add_argument(
         metavar="output_dir",
         help="(required) output directory",
@@ -335,10 +351,12 @@ def _add_common_arguments(cmd):
         "-r",
         "--grid-spacing",
         metavar="grid_spacing",
-        type=float,
-        default=0.5,
+        type=_positive_float,
+        default=0.1,
         dest="grid_spacing",
-        help="grid spacing (degrees); default: 0.5",
+        help=grid_spacing_help
+        or "spacing (degrees) of the output grids; default: 0.1, the original workflow's "
+        "output spacing",
     )
     cmd.add_argument(
         "-a",
@@ -352,6 +370,17 @@ def _add_common_arguments(cmd):
 
 
 def _add_distance_arguments(cmd):
+    cmd.add_argument(
+        "--internal-grid-spacing",
+        metavar="internal_grid_spacing",
+        type=_positive_float,
+        default=0.5,
+        dest="internal_grid_spacing",
+        help="spacing (degrees) that distances are computed at, before being filtered up to "
+        "--grid-spacing, as the original workflow does; default: 0.5. A spacing no coarser "
+        "than --grid-spacing computes distances directly at --grid-spacing, without the "
+        "filter, which is much slower at fine spacings",
+    )
     cmd.add_argument(
         "--time-increment",
         metavar="time_increment",
@@ -473,7 +502,12 @@ def add_parser(parser):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(sediment_cmd)
+    _add_common_arguments(
+        sediment_cmd,
+        grid_spacing_help="spacing (degrees) of the distance grids to read, as it appears "
+        "in their filenames, which is also the spacing of the output grids; default: 0.1, "
+        "what 'generate-distance-grids' writes by default",
+    )
     sediment_cmd.add_argument(
         "--distance-grids-dir",
         metavar="distance_grids_dir",

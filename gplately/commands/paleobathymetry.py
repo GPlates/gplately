@@ -96,6 +96,10 @@ def _run_paleobathymetry_in(args, scratch_dir):
             pybacktrack=True,
             static_polygon_filename=static_polygon_filename,
             present_day_age_grid_filename=present_day_age_grid_filename,
+            # Every CPU: at 0.1 degrees pyBacktrack backtracks millions of points per time.
+            # (The library defaults to one, because worker processes re-import the calling
+            # script on Windows and macOS; this entry point is guarded against that.)
+            pybacktrack_kwargs={"use_all_cpus": True},
         )
 
     simple_paleobathymetry(
@@ -105,6 +109,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         age_depth_model=args.age_depth_model,
         grid_spacing=args.grid_spacing,
+        internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
         max_reconstruction_time=args.max_reconstruction_time,
         anchor_plate_id=args.anchor_plate_id or 0,
@@ -112,6 +117,8 @@ def _run_paleobathymetry_in(args, scratch_dir):
         richards_table_filename=args.richards_table,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
+        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+        return_grids=False,
         **kwargs,
     )
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")
@@ -167,8 +174,8 @@ def add_parser(parser):
         dest="pybacktrack",
         help="also run Step 5: merge in pyBacktrack's present-day paleobathymetry, to also "
         "cover submerged continental crust and crust that has since subducted. Requires the "
-        "optional 'pybacktrack' package (pip install pybacktrack, or "
-        "gplately[paleobathymetry]).",
+        "optional 'pybacktrack' package, 1.5 or later (pip install 'pybacktrack>=1.5', or "
+        "gplately[paleobathymetry]). Uses every CPU.",
     )
     cmd.add_argument(
         "--static-polygons",

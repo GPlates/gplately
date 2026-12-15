@@ -8,4 +8,4 @@ dependencies:
   - pytest
   - pyyaml
   - pygmt
-  - pybacktrack
+  - pybacktrack>=1.5

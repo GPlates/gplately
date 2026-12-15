@@ -143,14 +143,28 @@ def uniform_time_step(times, default=1.0):
     return steps[0]
 
 
+def format_spacing_in_filename(grid_spacing):
+    """The grid spacing as it appears in a mean-distance grid's filename.
+
+    One decimal place, as the original workflow writes it (``0.1``, ``0.5``, ``10.0``), and
+    more only where one would lose digits: with one decimal place, 0.05 would be written as
+    ``0.1`` and overwrite a 0.1 degree run, and 0.25 would be written as ``0.2``.
+    """
+    text = f"{grid_spacing:.10g}"
+    if "." not in text and "e" not in text:
+        text += ".0"
+    return text
+
+
 def distance_grid_filename(grid_spacing, time, decimal_places_in_time):
     """Name of the mean-distance grid for one age grid.
 
     Written by :func:`gplately.generate_distance_grids` and read back by the
     ``generate-sediment-grids`` CLI subcommand, so the two must agree.
     """
-    return "mean_distance_{:.1f}d_{}.nc".format(
-        grid_spacing, format_time_in_filename(time, decimal_places_in_time)
+    return "mean_distance_{}d_{}.nc".format(
+        format_spacing_in_filename(grid_spacing),
+        format_time_in_filename(time, decimal_places_in_time),
     )
 
 

@@ -66,6 +66,7 @@ from ._utils import (
     check_times_are_distinct_in_filenames,
     time_index_at_or_after,
     distance_grid_filename,
+    format_spacing_in_filename,
     format_time_in_filename,
     resolve_decimal_places_in_time,
 )
@@ -114,6 +115,105 @@ def generate_input_points_grid(grid_spacing_degrees):
 
     lon_grid, lat_grid = np.meshgrid(lon_1d, lat_1d)  # each shaped (num_lat, num_lon)
     return lon_1d, lat_1d, lon_grid.ravel(), lat_grid.ravel()
+
+
+# Upscaled points are queried this many at a time, to bound the memory of the neighbour
+# arrays (6 distances and 6 indices per point) at fine output spacings.
+_UPSCALE_POINTS_PER_QUERY = 500_000
+
+
+def _upscale_mean_distances(
+    mean_distance_km,
+    internal_lon_flat,
+    internal_lat_flat,
+    internal_grid_spacing,
+    output_lon_flat,
+    output_lat_flat,
+    output_is_ocean,
+):
+    """Filter mean distances from a coarse internal grid up to a finer output grid.
+
+    A port of ``calculate_upscaled_mask_interpolation_params()`` and
+    ``write_upscaled_grd_file()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.
+    Each output point the age grid marks as ocean takes a weighted average of the internal
+    points within ``1.2 * internal_grid_spacing`` of it (at most 6, for a uniform grid), with a
+    weight that falls from its maximum at zero distance to nearly zero at that radius. Distances
+    are measured in longitude/latitude degrees, as in the original, not along the sphere. An
+    output point that is not ocean, or that has no internal point with a mean distance within
+    the radius, is NaN.
+
+    Parameters
+    ----------
+    mean_distance_km : numpy.ndarray
+        Mean distance at each internal point (NaN where there is none), flattened to match
+        `internal_lon_flat` and `internal_lat_flat`.
+    internal_lon_flat, internal_lat_flat : numpy.ndarray
+        Coordinates (degrees) of the internal points.
+    internal_grid_spacing : float
+        Spacing (degrees) of the internal points.
+    output_lon_flat, output_lat_flat : numpy.ndarray
+        Coordinates (degrees) of the output points.
+    output_is_ocean : numpy.ndarray of bool
+        Whether the age grid has a value at each output point.
+
+    Returns
+    -------
+    numpy.ndarray
+        The filtered mean distance at each output point.
+    """
+    from scipy.spatial import cKDTree
+
+    upscaled = np.full(output_lon_flat.shape, np.nan)
+
+    has_mean = np.isfinite(mean_distance_km)
+    source_lon_lats = np.column_stack(
+        (internal_lon_flat[has_mean], internal_lat_flat[has_mean])
+    )
+    source_means = mean_distance_km[has_mean]
+    num_sources = source_means.size
+    if num_sources == 0:
+        return upscaled
+
+    # Between sqrt(1^2 + 0.5^2) = 1.118 and sqrt(1^2 + 1^2) = 1.414 grid spacings, so it
+    # captures at most the 6 nearest internal points.
+    search_radius = 1.2 * internal_grid_spacing
+    source_kdtree = cKDTree(source_lon_lats)
+
+    ocean_indices = np.flatnonzero(output_is_ocean)
+    for start in range(0, ocean_indices.size, _UPSCALE_POINTS_PER_QUERY):
+        indices = ocean_indices[start : start + _UPSCALE_POINTS_PER_QUERY]
+        distances, neighbours = source_kdtree.query(
+            np.column_stack((output_lon_flat[indices], output_lat_flat[indices])),
+            k=6,
+            # The original includes a point exactly at the search radius (it uses
+            # query_ball_tree), whereas this bound is exclusive.
+            distance_upper_bound=np.nextafter(search_radius, np.inf),
+        )
+        found = np.isfinite(distances)
+        # A missing neighbour's distance is infinite; its weight is zeroed below.
+        distances = np.where(found, distances, 0.0)
+
+        # Linear from 'search_radius' at the centre to ~0 at the radius, divided by a term
+        # linear from 1 at the centre to 3 at the radius for a steeper drop-off. The 1.0001
+        # keeps the weight non-zero at the radius itself, so the normalisation below never
+        # divides by zero for a point with at least one neighbour.
+        weights = np.where(
+            found,
+            (1.0001 * search_radius - distances) / (1 + 2 * distances / search_radius),
+            0.0,
+        )
+        has_neighbour = found.any(axis=1)
+        weights = weights[has_neighbour]
+        weights *= (1.0 / weights.sum(axis=1))[:, np.newaxis]
+
+        # Missing neighbours are indexed `num_sources`; their weight is zero, so any valid
+        # index will do in their place.
+        neighbours = np.where(found, neighbours, 0)[has_neighbour]
+        upscaled[indices[has_neighbour]] = np.sum(
+            source_means[neighbours] * weights, axis=1
+        )
+
+    return upscaled
 
 
 def _accumulate_mean_distance_for_age_grid(
@@ -328,7 +428,8 @@ def generate_distance_grids(
     proximity_features,
     topological_features,
     age_grid_filenames_and_times,
-    grid_spacing=0.5,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
     time_increment=1,
     max_reconstruction_time=None,
     anchor_plate_id=0,
@@ -340,6 +441,7 @@ def generate_distance_grids(
     shortest_path_grid_subdivision_depth=6,
     output_directory=None,
     decimal_places_in_time=None,
+    return_grids=True,
 ):
     """For each ocean point in each age grid, compute its lifetime-mean distance (km) to the
     nearest proximity feature (typically passive continental margins).
@@ -367,8 +469,20 @@ def generate_distance_grids(
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
         non-ocean and excluded.
-    grid_spacing : float, default: 0.5
-        Spacing (degrees) of the point grid that distances are computed/output on.
+    grid_spacing : float, default: 0.1
+        Spacing (degrees) of the returned (and written) mean-distance grids.
+    internal_grid_spacing : float or None, default: 0.5
+        Spacing (degrees) that distances are computed at, when it is coarser than
+        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the
+        original workflow does: each output point the age grid marks as ocean takes a
+        weighted average of the computed points within 1.2 internal spacings of it. Computing
+        distances is the expensive part, and much of its cost grows with the number of
+        points, of which a 0.1 degree grid has about 25 times as many as a 0.5 degree one.
+
+        ``None``, or a spacing no coarser than `grid_spacing`, computes distances directly at
+        `grid_spacing` instead, with no filter. The two paths do not give identical grids: the
+        filter smooths. The original workflow's published grids used the filter (0.5 degrees
+        internal, 0.1 output), so anything compared against them should too.
     time_increment : float, default: 1
         Time increment (Myr) used both for stepping the backward reconstruction and for
         sampling distance along each point's lifetime. This is independent of the spacing of
@@ -435,28 +549,108 @@ def generate_distance_grids(
         `ValueError` rather than silently discarding grids -- raise this value when using a
         fractional time step. It is the same rule as pyBacktrack's
         ``output_file_decimal_places_in_time``.
+    return_grids : bool, default: True
+        Whether to return the grids. ``False`` returns each grid's filename instead, and
+        keeps no grid once it is written, so it needs `output_directory`. Use it for long
+        runs at fine spacings: at 0.1 degrees each grid is about 52 MB, so 101 times hold
+        over 5 GB.
 
     Returns
     -------
     dict
-        Maps reconstruction time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude
-        coordinate arrays and a 2-D ``(lat, lon)`` array of lifetime-mean distance in
-        kilometres (NaN where the age grid has no data). An age grid with no input points
-        inside it at all is warned about and skipped, so it has no entry here and no output
-        file -- callers should not assume every time in `age_grid_filenames_and_times` is
-        present.
+        Maps reconstruction time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is
+        false, to the filename written): 1-D longitude/latitude coordinate arrays and a 2-D
+        ``(lat, lon)`` array of lifetime-mean distance in kilometres. It is NaN where the
+        age grid has no data and, when filtering up from `internal_grid_spacing`, at the
+        few ocean points with no computed point within 1.2 internal spacings -- narrow seas
+        the coarser grid misses -- as in the original workflow (about 0.1% of the ocean at
+        the defaults). An age grid with no input points inside it at all is warned about and
+        skipped, so it has no entry here and no output file -- callers should not assume
+        every time in `age_grid_filenames_and_times` is present.
 
     Raises
     ------
     ValueError
-        If `time_increment` is not positive, if some time in `age_grid_filenames_and_times`
-        is not a multiple of it, if two of those times would be written to the same file, or
-        if `proximity_features` is empty or contains polygons.
+        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``
+        nor positive, if `return_grids` is false without `output_directory`, if
+        `time_increment` is not positive, if some time in
+        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
+        be written to the same file, or if `proximity_features` is empty or contains
+        polygons.
+    """
+    if not return_grids and not output_directory:
+        raise ValueError(
+            "return_grids=False needs output_directory: otherwise the grids would be neither "
+            "kept nor written."
+        )
+    results = {}
+    for _, time, lon, lat, grid, output_path in _distance_grids(
+        rotation_model,
+        proximity_features=proximity_features,
+        topological_features=topological_features,
+        age_grid_filenames_and_times=age_grid_filenames_and_times,
+        grid_spacing=grid_spacing,
+        internal_grid_spacing=internal_grid_spacing,
+        time_increment=time_increment,
+        max_reconstruction_time=max_reconstruction_time,
+        anchor_plate_id=anchor_plate_id,
+        clamp_distance_km=clamp_distance_km,
+        proximity_feature_types=proximity_feature_types,
+        distance_threshold_radians=distance_threshold_radians,
+        continent_obstacle_features=continent_obstacle_features,
+        plate_boundary_obstacle_feature_types=plate_boundary_obstacle_feature_types,
+        shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+    ):
+        results[time] = (lon, lat, grid) if return_grids else output_path
+    return results
+
+
+def _distance_grids(
+    rotation_model,
+    # Keyword-only, as in generate_distance_grids().
+    *,
+    proximity_features,
+    topological_features,
+    age_grid_filenames_and_times,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
+    time_increment=1,
+    max_reconstruction_time=None,
+    anchor_plate_id=0,
+    clamp_distance_km=None,
+    proximity_feature_types=None,
+    distance_threshold_radians=None,
+    continent_obstacle_features=None,
+    plate_boundary_obstacle_feature_types=_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES,
+    shortest_path_grid_subdivision_depth=6,
+    output_directory=None,
+    decimal_places_in_time=None,
+):
+    """The work of :func:`generate_distance_grids`, one age grid at a time.
+
+    Checks its arguments and loads the features straight away, then returns an iterator that
+    computes (and, given `output_directory`, writes) each age grid's mean-distance grid only
+    when asked for the next one, yielding
+    ``(age_grid_filename, time, lon, lat, grid, output_path)``. A caller that is done with
+    each grid before asking for the next holds only one at a time: about 52 MB at 0.1
+    degrees, rather than that for every age grid at once.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
+        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
+    if internal_grid_spacing is not None and not (
+        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
+    ):
+        raise ValueError(
+            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
+        )
+    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
     check_time_increment_covers_times(age_grid_times, time_increment)
     decimal_places_in_time = resolve_decimal_places_in_time(
@@ -466,7 +660,9 @@ def generate_distance_grids(
         check_times_are_distinct_in_filenames(
             age_grid_times,
             decimal_places_in_time,
-            "mean_distance_{:.1f}d_{{}}.nc".format(grid_spacing),
+            "mean_distance_{}d_{{}}.nc".format(
+                format_spacing_in_filename(grid_spacing)
+            ),
         )
 
     rotation_model = pygplates.RotationModel(
@@ -510,30 +706,39 @@ def generate_distance_grids(
             for feature_type in (plate_boundary_obstacle_feature_types or [])
         ]
 
-    lon_1d, lat_1d, lon_flat, lat_flat = generate_input_points_grid(grid_spacing)
-    num_output_points = lon_flat.size
+    # The points distances are computed at, and the points of the output grids. They are the
+    # same points unless the mean distances are filtered up to a finer output grid.
+    lon_1d, lat_1d, lon_flat, lat_flat = generate_input_points_grid(
+        internal_grid_spacing if upscale else grid_spacing
+    )
+    num_points = lon_flat.size
+    if upscale:
+        output_lon_1d, output_lat_1d, output_lon_flat, output_lat_flat = (
+            generate_input_points_grid(grid_spacing)
+        )
+    else:
+        output_lon_1d, output_lat_1d = lon_1d, lat_1d
 
     if output_directory:
         os.makedirs(output_directory, exist_ok=True)
 
-    results = {}
-    for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
+    # The work for one age grid is a function of its own, so that its intermediate arrays
+    # (the full-resolution age grid among them) are freed when it returns, rather than kept
+    # by the paused iterator while the caller works on the grid it was handed.
+    def distance_grid_for(age_grid_filename, age_grid_time):
         age_grid, grid_lon, grid_lat = read_netcdf_grid(
             age_grid_filename, return_grids=True
         )
+        # First/last coordinates, not min/max: a descending latitude axis must keep its
+        # sign, since that is how sample_grid() knows the row order of the grid.
+        age_grid_extent = (
+            float(grid_lon[0]),
+            float(grid_lon[-1]),
+            float(grid_lat[0]),
+            float(grid_lat[-1]),
+        )
         ages = sample_grid(
-            lon_flat,
-            lat_flat,
-            age_grid,
-            method="linear",
-            # First/last coordinates, not min/max: a descending latitude axis must keep
-            # its sign, since that is how sample_grid() knows the row order of the grid.
-            extent=(
-                float(grid_lon[0]),
-                float(grid_lon[-1]),
-                float(grid_lat[0]),
-                float(grid_lat[-1]),
-            ),
+            lon_flat, lat_flat, age_grid, method="linear", extent=age_grid_extent
         )
         valid = np.isfinite(ages)
 
@@ -544,7 +749,7 @@ def generate_distance_grids(
                 "Skipping %s: all input points are outside the age grid",
                 age_grid_filename,
             )
-            continue
+            return None
 
         mean_distance_km = _accumulate_mean_distance_for_age_grid(
             flat_indices=np.flatnonzero(valid),
@@ -552,7 +757,7 @@ def generate_distance_grids(
             point_lats=lat_flat[valid],
             point_ages=ages[valid],
             age_grid_time=age_grid_time,
-            num_output_points=num_output_points,
+            num_output_points=num_points,
             rotation_model=rotation_model,
             proximity_features=proximity_feature_list,
             topological_features=topological_feature_list,
@@ -570,9 +775,32 @@ def generate_distance_grids(
                 mean_distance_km,
             )
 
-        grid = mean_distance_km.reshape(lat_1d.size, lon_1d.size)
-        results[age_grid_time] = (lon_1d, lat_1d, grid)
+        if upscale:
+            # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
+            # around it. On an age grid at the output spacing the output points are its own
+            # nodes, so this is exactly the age grid's ocean.
+            output_is_ocean = np.isfinite(
+                sample_grid(
+                    output_lon_flat,
+                    output_lat_flat,
+                    age_grid,
+                    method="nearest",
+                    extent=age_grid_extent,
+                )
+            )
+            mean_distance_km = _upscale_mean_distances(
+                mean_distance_km,
+                lon_flat,
+                lat_flat,
+                internal_grid_spacing,
+                output_lon_flat,
+                output_lat_flat,
+                output_is_ocean,
+            )
 
+        grid = mean_distance_km.reshape(output_lat_1d.size, output_lon_1d.size)
+
+        output_path = None
         if output_directory:
             output_path = os.path.join(
                 output_directory,
@@ -582,7 +810,22 @@ def generate_distance_grids(
             )
             write_netcdf_grid(output_path, grid)
 
-    return results
+        return (
+            age_grid_filename,
+            age_grid_time,
+            output_lon_1d,
+            output_lat_1d,
+            grid,
+            output_path,
+        )
+
+    def iterate():
+        for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
+            distance_grid = distance_grid_for(age_grid_filename, age_grid_time)
+            if distance_grid is not None:
+                yield distance_grid
+
+    return iterate()
 
 
 def generate_sediment_thickness_grids(
@@ -595,6 +838,7 @@ def generate_sediment_thickness_grids(
     *,
     output_directory=None,
     decimal_places_in_time=None,
+    return_grids=True,
     **sediment_thickness_kwargs,
 ):
     """Predict compacted sediment thickness by combining seafloor-age and distance-to-margin grids.
@@ -607,9 +851,9 @@ def generate_sediment_thickness_grids(
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.
     distance_grids : dict
-        The return value of :func:`generate_distance_grids`: maps time to a
-        ``(lon, lat, distance_km)`` tuple, on the grid that the output sediment-thickness grid
-        will also be on.
+        The return value of :func:`generate_distance_grids` with ``return_grids=True`` (its
+        default): maps time to a ``(lon, lat, distance_km)`` tuple, on the grid that the
+        output sediment-thickness grid will also be on.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/sediment_thickness_<time>Ma.nc``.
@@ -620,6 +864,9 @@ def generate_sediment_thickness_grids(
         `ValueError` rather than silently discarding grids -- raise this value when using a
         fractional time step. It is the same rule as pyBacktrack's
         ``output_file_decimal_places_in_time``.
+    return_grids : bool, default: True
+        Whether to return the grids. ``False`` returns each grid's filename instead, and
+        keeps no grid once it is written, so it needs `output_directory`.
     **sediment_thickness_kwargs
         Passed through to
         :func:`gplately.dutkiewicz_2017_sediment_thickness` (e.g. to override
@@ -628,9 +875,15 @@ def generate_sediment_thickness_grids(
     Returns
     -------
     dict
-        Maps each time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude coordinate
-        arrays and a 2-D ``(lat, lon)`` array of predicted sediment thickness in metres.
+        Maps each time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is false, to
+        the filename written): 1-D longitude/latitude coordinate arrays and a 2-D
+        ``(lat, lon)`` array of predicted sediment thickness in metres.
     """
+    if not return_grids and not output_directory:
+        raise ValueError(
+            "return_grids=False needs output_directory: otherwise the grids would be neither "
+            "kept nor written."
+        )
     # Materialised because the filename check below walks it before the main loop does.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
 
@@ -654,39 +907,57 @@ def generate_sediment_thickness_grids(
                 "generate_distance_grids, or it skipped this age grid because none of the "
                 "input points fell inside it (check the log for a warning)."
             )
+        if isinstance(distance_grids[time], (str, os.PathLike)):
+            raise TypeError(
+                f"distance_grids holds a filename for time {time} ({distance_grids[time]!r}), "
+                "not a grid: generate_distance_grids() returns filenames when return_grids is "
+                "false. Pass its grids, or read the file with gplately.read_netcdf_grid()."
+            )
         lon, lat, distance_km = distance_grids[time]
-
-        age_grid, grid_lon, grid_lat = read_netcdf_grid(
-            age_grid_filename, return_grids=True
-        )
-        lon_2d, lat_2d = np.meshgrid(lon, lat)
-        ages = sample_grid(
-            lon_2d,
-            lat_2d,
-            age_grid,
-            method="linear",
-            # First/last coordinates, not min/max: a descending latitude axis must keep
-            # its sign, since that is how sample_grid() knows the row order of the grid.
-            extent=(
-                float(grid_lon[0]),
-                float(grid_lon[-1]),
-                float(grid_lat[0]),
-                float(grid_lat[-1]),
-            ),
-        )
-
         sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
-            ages, distance_km, **sediment_thickness_kwargs
+            _sample_ages_on_grid(age_grid_filename, lon, lat),
+            distance_km,
+            **sediment_thickness_kwargs,
         )
-        results[time] = (lon, lat, sediment_thickness_m)
 
+        output_path = None
         if output_directory:
             output_path = os.path.join(
                 output_directory,
-                "sediment_thickness_{}Ma.nc".format(
-                    format_time_in_filename(time, decimal_places_in_time)
-                ),
+                _sediment_thickness_filename(time, decimal_places_in_time),
             )
             write_netcdf_grid(output_path, sediment_thickness_m)
+        results[time] = (
+            (lon, lat, sediment_thickness_m) if return_grids else output_path
+        )
 
     return results
+
+
+def _sample_ages_on_grid(age_grid_filename, lon, lat):
+    """Sample an age grid (linearly) at every node of the grid with 1-D axes `lon`, `lat`."""
+    age_grid, grid_lon, grid_lat = read_netcdf_grid(
+        age_grid_filename, return_grids=True
+    )
+    lon_2d, lat_2d = np.meshgrid(lon, lat)
+    return sample_grid(
+        lon_2d,
+        lat_2d,
+        age_grid,
+        method="linear",
+        # First/last coordinates, not min/max: a descending latitude axis must keep its
+        # sign, since that is how sample_grid() knows the row order of the grid.
+        extent=(
+            float(grid_lon[0]),
+            float(grid_lon[-1]),
+            float(grid_lat[0]),
+            float(grid_lat[-1]),
+        ),
+    )
+
+
+def _sediment_thickness_filename(time, decimal_places_in_time):
+    """Name of the sediment-thickness grid for one time (decimal places already resolved)."""
+    return "sediment_thickness_{}Ma.nc".format(
+        format_time_in_filename(time, decimal_places_in_time)
+    )
