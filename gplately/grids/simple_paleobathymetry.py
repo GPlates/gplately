@@ -104,6 +104,8 @@ def simple_paleobathymetry(
     pybacktrack_kwargs=None,
     decimal_places_in_time=None,
     return_grids=True,
+    nprocs=-2,
+    max_memory_usage_in_gb=None,
 ):
     """Run the full *simple_paleobathymetry* workflow (Steps 1-4, optionally 5) end to end.
 
@@ -199,6 +201,12 @@ def simple_paleobathymetry(
         Whether to return the paleobathymetry grids. ``False`` returns each grid's filename
         instead, and keeps no grid once it is written, so it needs `output_directory`. Use
         it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.
+    nprocs, max_memory_usage_in_gb
+        Passed to :func:`gplately.generate_distance_grids` (Step 2): the most processes to
+        compute distances in (default all CPUs but one), and the most memory to use (default
+        75% of what this process may use). Steps 1, 3 and 4 run in this process, on each age
+        grid as Step 2 finishes it, while later age grids are still being computed. Step 5
+        uses one CPU unless `pybacktrack_kwargs` says otherwise (see `pybacktrack`).
     pybacktrack_kwargs : dict, optional
         Extra keyword arguments passed to
         :func:`gplately.merge_pybacktrack_paleobathymetry`.
@@ -302,8 +310,9 @@ def simple_paleobathymetry(
             "paleobathymetry_{}Ma.nc",
         )
 
-    # A lazy iterator: Step 2 computes each age grid's distances only when asked for the next.
-    distance_grids = _distance_grids(
+    # Nothing is computed until a grid is asked for. The age grids Step 2 will skip (with no
+    # ocean points) are known now, though, so a skip that rules out Step 5 stops the run here.
+    skipped, distance_grids = _distance_grids(
         rotation_model,
         proximity_features=proximity_features,
         topological_features=topological_features,
@@ -316,8 +325,20 @@ def simple_paleobathymetry(
         clamp_distance_km=clamp_distance_km,
         output_directory=distance_output_dir,
         decimal_places_in_time=requested_decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
+        # The paleobathymetry grids returned are kept until the end.
+        kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
         **distance_grid_kwargs,
     )
+    if skipped:
+        if pybacktrack:
+            _refuse_step_5(skipped)
+        logger.warning(
+            "Continuing without %d age grid(s) that Step 2 will skip: %s",
+            len(skipped),
+            skipped,
+        )
 
     # clamp_distance_km is the default for max_distance_km, but an explicit
     # sediment_thickness_kwargs["max_distance_km"] (a documented override) must win rather
@@ -335,19 +356,7 @@ def simple_paleobathymetry(
     # distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB
     # for 101 times.
     results = {}
-    skipped = []
-    next_requested = 0  # index of the next age grid Step 2 is due to hand over
     for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
-        # Step 2 hands the age grids over in order, leaving out any it found nothing usable
-        # in, so a skip is known as soon as a later age grid arrives. One that rules out
-        # Step 5 stops the run then, not after Steps 3 and 4 have run on all the others.
-        while age_grid_filenames_and_times[next_requested][1] != time:
-            skipped.append(age_grid_filenames_and_times[next_requested][0])
-            next_requested += 1
-        next_requested += 1
-        if skipped and pybacktrack:
-            _refuse_step_5(skipped)
-
         # Steps 1 and 3 both need the ages at the output grid's nodes.
         ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
 
@@ -381,24 +390,8 @@ def simple_paleobathymetry(
             write_netcdf_grid(output_path, paleobathymetry_m)
         results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
 
-    # Skipped age grids after the last one Step 2 handed over. Step 5 works from what was
-    # actually produced rather than from what was asked for.
-    skipped.extend(
-        filename for filename, _ in age_grid_filenames_and_times[next_requested:]
-    )
-    if skipped:
-        if pybacktrack:
-            _refuse_step_5(skipped)
-        logger.warning(
-            "Continued without %d age grid(s) that Step 2 skipped: %s",
-            len(skipped),
-            skipped,
-        )
-        age_grid_filenames_and_times = [
-            (filename, time)
-            for filename, time in age_grid_filenames_and_times
-            if time in results
-        ]
+    # In order of time, whatever order Step 2's tasks finished in.
+    results = dict(sorted(results.items()))
 
     if pybacktrack:
         times = [time for _, time in age_grid_filenames_and_times]

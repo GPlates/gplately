@@ -892,6 +892,30 @@ def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(argv):
 
 
 @pytest.mark.parametrize(
+    "add_parser, argv",
+    [
+        (
+            sediment_thickness_cmd.add_parser,
+            ["generate-distance-grids", "out", "-j", "0"],
+        ),
+        (paleobathymetry_cmd.add_parser, ["paleobathymetry", "out", "-j", "two"]),
+        (
+            passive_margins_cmd.add_parser,
+            ["generate-passive-margins", "out", "-j", "0"],
+        ),
+        (
+            sediment_thickness_cmd.add_parser,
+            ["generate-distance-grids", "out", "--max-memory-gb", "0"],
+        ),
+    ],
+)
+def test_cli_rejects_bad_parallel_options_as_it_parses(add_parser, argv):
+    parser = _build_subparser(add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(argv)
+
+
+@pytest.mark.parametrize(
     "spacing_kwargs, expected",
     [
         # The defaults: compute at 0.5 degrees, filter up to 0.1 (the original workflow's).
@@ -915,7 +939,9 @@ def test_simple_paleobathymetry_passes_both_spacings_to_step_2(
             yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], fake_distance_grids(*args, **kwargs)),
     )
 
     simple_paleobathymetry(
@@ -954,6 +980,12 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
     paleobathymetry_cmd._run_paleobathymetry(parser.parse_args(["pb", str(tmp_path)]))
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
     assert captured["return_grids"] is False
+    assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
+
+    paleobathymetry_cmd._run_paleobathymetry(
+        parser.parse_args(["pb", str(tmp_path), "-j", "3", "--max-memory-gb", "8"])
+    )
+    assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (3, 8.0)
 
     paleobathymetry_cmd._run_paleobathymetry(
         parser.parse_args(
@@ -1006,7 +1038,9 @@ def test_simple_paleobathymetry_finishes_each_age_grid_before_step_2_starts_the_
         return real_write(path, grid, *args, **kwargs)
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], fake_distance_grids(*args, **kwargs)),
     )
     monkeypatch.setattr(
         simple_paleobathymetry_module, "write_netcdf_grid", recording_write
@@ -1149,10 +1183,10 @@ def test_sediment_grids_cli_reads_one_distance_grid_at_a_time(monkeypatch, tmp_p
 
 
 @requires_pybacktrack
-def test_a_skip_that_rules_out_step_5_stops_the_run_when_it_is_detected(
+def test_a_skip_that_rules_out_step_5_stops_the_run_before_any_work(
     monkeypatch, synthetic_age_grid_filename, tmp_path
 ):
-    """As soon as a later age grid arrives, not after Steps 3 and 4 have run on all of them."""
+    """Step 2 finds the age grids with no ocean points before computing anything."""
     from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
 
     lon = np.linspace(-180.0, 180.0, 37)
@@ -1160,10 +1194,15 @@ def test_a_skip_that_rules_out_step_5_stops_the_run_when_it_is_detected(
     handed_over = []
 
     def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
-        # 0 Ma has nothing usable, so Step 2 leaves it out.
-        for filename, time in age_grid_filenames_and_times[1:]:
-            handed_over.append(time)
-            yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
+        # 0 Ma has no ocean points, so Step 2 will skip it.
+        def grids():
+            for filename, time in age_grid_filenames_and_times[1:]:
+                handed_over.append(time)
+                yield filename, time, lon, lat, np.full(
+                    (lat.size, lon.size), 500.0
+                ), None
+
+        return [age_grid_filenames_and_times[0][0]], grids()
 
     monkeypatch.setattr(
         simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
@@ -1183,8 +1222,8 @@ def test_a_skip_that_rules_out_step_5_stops_the_run_when_it_is_detected(
             present_day_age_grid_filename=synthetic_age_grid_filename,
         )
 
-    # Stopped on receiving 10 Ma, before running Steps 3 and 4 on it or asking for 20 Ma.
-    assert handed_over == [10.0]
+    # Not one age grid asked for.
+    assert handed_over == []
     assert not list(tmp_path.glob("**/*.nc"))
 
 
@@ -1196,6 +1235,472 @@ def test_sediment_thickness_grids_refuse_filenames_with_a_clear_error(
         generate_sediment_thickness_grids(
             [(synthetic_age_grid_filename, 0.0)], {0.0: "mean_distance_0.1d_0.0.nc"}
         )
+
+
+# =============================================================================
+# Step 2's shared time loop (#459) and its parallelism (#461)
+# =============================================================================
+
+
+def _distance_grids_kwargs(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries, **extra
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    coastlines, _, cobs = gplately_muller_static_geometries
+    kwargs = dict(
+        rotation_model=rotation_model,
+        proximity_features=cobs,
+        topological_features=topology_features,
+        grid_spacing=10.0,
+        internal_grid_spacing=None,
+        max_reconstruction_time=1,
+        # Routed around the coastlines: the obstacle and distance grids are what the age
+        # grids share at each time step. (A coarse routing grid keeps this quick.)
+        continent_obstacle_features=coastlines,
+        shortest_path_grid_subdivision_depth=4,
+    )
+    kwargs.update(extra)
+    return kwargs
+
+
+def test_age_grids_processed_together_equal_age_grids_processed_alone(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    """The test #459 asks for: sharing a pass back through time changes no number.
+
+    The age grids of a call share one pass, joining as it reaches their times, and share the
+    obstacle and distance grids built at each step. Each age grid's distances must still be
+    exactly those it gets alone.
+    """
+    kwargs = _distance_grids_kwargs(
+        gplately_muller_reconstruction_files,
+        gplately_muller_static_geometries,
+        nprocs=1,
+    )
+    times = [0.0, 1.0]
+    together = generate_distance_grids(
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in times
+        ],
+        **kwargs,
+    )
+    for time in times:
+        [(_, _, alone)] = generate_distance_grids(
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, time)], **kwargs
+        ).values()
+        np.testing.assert_array_equal(together[time][2], alone)
+        assert np.isfinite(alone).any()
+
+
+def test_distances_computed_in_worker_processes_equal_those_computed_here(
+    monkeypatch,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+
+    # One age grid per task, so two age grids make two tasks, one for each process.
+    monkeypatch.setattr(sediment_thickness_module, "_MIN_AGE_GRIDS_PER_TASK", 1)
+    kwargs = _distance_grids_kwargs(
+        gplately_muller_reconstruction_files,
+        gplately_muller_static_geometries,
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in (0.0, 1.0)
+        ],
+    )
+    here = generate_distance_grids(nprocs=1, **kwargs)
+    in_workers = generate_distance_grids(nprocs=2, **kwargs)
+
+    assert list(in_workers) == list(here) == [0.0, 1.0]
+    for time in here:
+        np.testing.assert_array_equal(in_workers[time][2], here[time][2])
+
+
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        ({"nprocs": 0}, "nprocs must not be zero"),
+        ({"nprocs": 1.5}, "nprocs must be an integer"),
+        ({"max_memory_usage_in_gb": 0}, "max_memory_usage_in_gb"),
+        ({"max_memory_usage_in_gb": float("nan")}, "max_memory_usage_in_gb"),
+    ],
+)
+def test_parallel_options_are_checked_before_anything_is_loaded(bad, message):
+    with pytest.raises((ValueError, TypeError), match=message):
+        generate_distance_grids(
+            rotation_model="unused.rot",
+            proximity_features="unused.gpml",
+            topological_features="unused.gpml",
+            age_grid_filenames_and_times=[("unused.nc", 0.0)],
+            **bad,
+        )
+
+
+def test_task_memory_is_measured_where_it_is_built(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    from gplately.grids.sediment_thickness import _measure_task_memory
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    coastlines, _, cobs = gplately_muller_static_geometries
+    setup = {
+        "rotation_model": rotation_model,
+        "proximity_features": list(cobs),
+        "topological_features": list(topology_features),
+        "continent_obstacle_features": list(coastlines),
+        "plate_boundary_obstacle_feature_types": [],
+        "shortest_path_grid_subdivision_depth": 4,
+        "distance_threshold_radians": None,
+        "time_increment": 1,
+        "max_reconstruction_time": None,
+        "point_spacing": 2.0,
+    }
+    at_start, after_setup, held, step = _measure_task_memory(
+        setup, synthetic_age_grid_filename, 0.0
+    )
+    assert 0 < at_start <= after_setup
+    assert math.isfinite(held) and math.isfinite(step)
+
+
+def test_worker_processes_are_given_absolute_age_grid_paths(
+    monkeypatch,
+    tmp_path,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    """Workers keep the working directory they started in, which can since have changed."""
+    import shutil
+
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+
+    shutil.copy(synthetic_age_grid_filename, tmp_path / "age.nc")
+    monkeypatch.chdir(tmp_path)
+    given = []
+
+    def fake_task(setup, age_grids):
+        given.extend(filename for filename, _ in age_grids)
+        num_points = generate_input_points_grid(setup["point_spacing"])[2].size
+        return [(f, t, np.full(num_points, np.nan)) for f, t in age_grids]
+
+    monkeypatch.setattr(sediment_thickness_module, "_distance_task", fake_task)
+    kwargs = _distance_grids_kwargs(
+        gplately_muller_reconstruction_files,
+        gplately_muller_static_geometries,
+        nprocs=1,
+    )
+    generate_distance_grids(age_grid_filenames_and_times=[("age.nc", 0.0)], **kwargs)
+    assert given == [str(tmp_path / "age.nc")]
+
+
+@pytest.mark.parametrize(
+    "bad, message",
+    [
+        ({"point_spacing_degrees": 0.0}, "point_spacing_degrees"),
+        ({"buffer_and_gap_distance_kms": -1.0}, "buffer_and_gap_distance_kms"),
+        ({"separation_distance_threshold_radians": -0.1}, "separation_distance"),
+        ({"max_memory_usage_in_gb": -1}, "max_memory_usage_in_gb"),
+        ({"nprocs": 0}, "nprocs must not be zero"),
+    ],
+)
+def test_passive_margin_parameters_are_checked_before_any_contouring(
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    bad,
+    message,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    with pytest.raises(ValueError, match=message):
+        generate_passive_margins(
+            rotation_model=rotation_model,
+            continent_features=continental_polygons,
+            topological_features=topology_features,
+            times=[],
+            **bad,
+        )
+
+
+def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
+    monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    from gplately.grids import passive_margins as passive_margins_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    contoured_here = []
+    real_contour_times = passive_margins_module._contour_times
+
+    def recording_contour_times(setup, times):
+        contoured_here.extend(times)
+        return real_contour_times(setup, times)
+
+    monkeypatch.setattr(
+        passive_margins_module, "_contour_times", recording_contour_times
+    )
+    # Too little memory for even two contouring processes, so it runs here, in one.
+    generate_passive_margins(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 1.0],
+        point_spacing_degrees=2.0,
+        nprocs=4,
+        max_memory_usage_in_gb=0.001,
+    )
+    assert contoured_here == [0.0, 1.0]
+
+
+# -- How tasks are planned ------------------------------------------------------
+
+
+def _plan(
+    point_counts, max_workers, budget_gb, fixed_gb=0.5, held=126, step=700, **kwargs
+):
+    from gplately.grids.sediment_thickness import _plan_distance_tasks
+
+    return _plan_distance_tasks(
+        point_counts, max_workers, budget_gb * 1e9, fixed_gb * 1e9, held, step, **kwargs
+    )
+
+
+def test_one_process_takes_every_age_grid_in_one_task():
+    """Nothing to balance between processes, so all the sharing there can be."""
+    plan = _plan([125_000] * 101, max_workers=1, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (101, 1)
+    assert plan.fits
+
+
+def test_several_processes_share_widely_only_when_none_is_left_idle():
+    # Enough age grids for every process to get tasks of 10 or more: two tasks each, as in
+    # the original. 101 age grids on 4 processes: 13 per task, 8 tasks.
+    plan = _plan([125_000] * 101, max_workers=4, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (13, 4)
+    # Not enough (101 on 15 processes would leave 4 idle at 10 per task): one task each.
+    plan = _plan([125_000] * 101, max_workers=15, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (7, 15)
+    # Fewer age grids than processes: one age grid each.
+    plan = _plan([125_000] * 7, max_workers=15, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (1, 7)
+
+
+def test_too_little_memory_runs_fewer_processes_first():
+    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. With
+    # four processes the tasks are chosen again (13 age grids, 0.79 GB, which fits three),
+    # and with three (17 age grids, 0.86 GB) they fit.
+    plan = _plan([125_000] * 101, max_workers=15, budget_gb=3.0)
+    assert (plan.batch_size, plan.num_workers) == (17, 3)
+    assert plan.fits
+
+
+def test_then_smaller_tasks_if_even_one_task_is_too_big():
+    # Computing directly at 0.1 degrees: about 3.1 million ocean points per age grid.
+    plan = _plan([3_100_000] * 30, max_workers=8, budget_gb=4.0)
+    assert plan.num_workers == 1
+    assert plan.batch_size < 10
+    assert plan.fits
+
+
+def test_a_plan_that_cannot_fit_says_so():
+    plan = _plan([3_100_000] * 30, max_workers=8, budget_gb=1.0)
+    assert (plan.batch_size, plan.num_workers) == (1, 1)
+    assert not plan.fits
+
+
+def test_each_age_grids_result_counts_twice_against_its_task():
+    """Held by the process that computed it, then waiting in the main process."""
+    without = _plan([100_000] * 20, max_workers=1, budget_gb=64)
+    with_results = _plan(
+        [100_000] * 20, max_workers=1, budget_gb=64, result_bytes_per_age_grid=52e6
+    )
+    assert with_results.task_bytes == pytest.approx(without.task_bytes + 2 * 20 * 52e6)
+
+
+def test_grids_kept_for_the_caller_come_out_of_the_budget(monkeypatch):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.utils import compute_resources
+
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 1000) for time in range(101)]
+    # 0.1 degree output grids: 6.5 million points, 52 MB each.
+    output_points = 3601 * 1801
+
+    def budget(kept):
+        plan, _ = sediment_thickness_module._choose_distance_tasks(
+            {}, counts, 1, 20.0, 1000, output_points, kept_output_grids=kept
+        )
+        return plan.budget_bytes
+
+    assert budget(0) - budget(101) == pytest.approx(101 * 8 * output_points)
+
+
+def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.utils import compute_resources
+
+    measured = []
+
+    def fake_measure(setup, filename, time):
+        measured.append(filename)
+        # 0.4 GB of fixed cost; 120 and 650 bytes per point.
+        return (1e9, 1.4e9, 120.0, 650.0)
+
+    monkeypatch.setattr(sediment_thickness_module, "_measure_task_memory", fake_measure)
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
+
+    # Plenty of memory: the generous estimate does not limit the plan, so nothing is measured.
+    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+        {}, counts, 1, 64.0, num_points=260_000, num_output_points=0
+    )
+    assert measured == []
+    assert (plan.batch_size, len(tasks)) == (30, 1)
+
+    # 1.5 GB: the generous estimate (2.5 GB per task) would not fit; measured, it does.
+    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+        {}, counts, 1, 1.5, num_points=260_000, num_output_points=0
+    )
+    assert measured == ["age_0.nc"]
+    assert plan.fits
+    assert sum(len(task) for task in tasks) == 30
+    assert [entry for task in tasks for entry in task] == [
+        (filename, time) for filename, time, _ in counts
+    ]
+
+
+# -- What the process may use ---------------------------------------------------
+
+
+def test_nprocs_counts_back_from_the_cpus_available():
+    from gplately.utils.compute_resources import available_cpu_count, resolve_nprocs
+
+    available = available_cpu_count()
+    assert resolve_nprocs(3) == 3
+    assert resolve_nprocs(np.int64(2)) == 2
+    assert resolve_nprocs(-1) == available
+    assert resolve_nprocs(-2) == max(1, available - 1)
+    assert resolve_nprocs(-10_000) == 1
+    with pytest.raises(ValueError):
+        resolve_nprocs(0)
+    for bad in (1.5, True, "2"):
+        with pytest.raises(TypeError):
+            resolve_nprocs(bad)
+
+
+def test_a_cgroup_v2_limit_on_this_process_or_an_ancestor_applies(tmp_path):
+    from gplately.utils.compute_resources import _cgroup_memory_limit_bytes
+
+    proc_self_cgroup = tmp_path / "proc_self_cgroup"
+    proc_self_cgroup.write_text("0::/slurm/job_1/step_0\n")
+    root = tmp_path / "cgroup"
+    (root / "slurm" / "job_1" / "step_0").mkdir(parents=True)
+    (root / "slurm" / "job_1" / "step_0" / "memory.max").write_text("max\n")
+    (root / "slurm" / "job_1" / "memory.max").write_text(f"{8 * 2**30}\n")
+    (root / "memory.max").write_text("max\n")
+
+    assert _cgroup_memory_limit_bytes(str(root), str(proc_self_cgroup)) == 8 * 2**30
+
+
+def test_a_cgroup_v1_limit_applies_and_its_unlimited_value_does_not(tmp_path):
+    from gplately.utils.compute_resources import _cgroup_memory_limit_bytes
+
+    proc_self_cgroup = tmp_path / "proc_self_cgroup"
+    proc_self_cgroup.write_text("7:cpu,cpuacct:/job\n5:memory:/job\n")
+    root = tmp_path / "cgroup"
+    (root / "memory" / "job").mkdir(parents=True)
+    (root / "memory" / "job" / "memory.limit_in_bytes").write_text(f"{4 * 2**30}\n")
+    (root / "memory" / "memory.limit_in_bytes").write_text("9223372036854771712\n")
+    assert _cgroup_memory_limit_bytes(str(root), str(proc_self_cgroup)) == 4 * 2**30
+
+    (root / "memory" / "job" / "memory.limit_in_bytes").write_text(
+        "9223372036854771712\n"
+    )
+    assert _cgroup_memory_limit_bytes(str(root), str(proc_self_cgroup)) is None
+
+
+def test_no_cgroups_means_no_cgroup_limit(tmp_path):
+    from gplately.utils.compute_resources import _cgroup_memory_limit_bytes
+
+    assert (
+        _cgroup_memory_limit_bytes(
+            str(tmp_path / "no-cgroup"), str(tmp_path / "no-proc-file")
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "environ, expected",
+    [
+        ({"SLURM_MEM_PER_NODE": "16000"}, 16000 * 2**20),
+        ({"SLURM_MEM_PER_CPU": "2000", "SLURM_CPUS_ON_NODE": "8"}, 16000 * 2**20),
+        ({"SLURM_MEM_PER_CPU": "2000"}, None),
+        ({"SLURM_MEM_PER_NODE": "lots"}, None),
+        # --mem=0: all of the node's memory, so no limit (not none at all).
+        ({"SLURM_MEM_PER_NODE": "0"}, None),
+        ({}, None),
+    ],
+)
+def test_slurms_memory_allocation_is_read_from_its_environment(environ, expected):
+    from gplately.utils.compute_resources import _slurm_memory_limit_bytes
+
+    assert _slurm_memory_limit_bytes(environ) == expected
+
+
+def test_the_memory_available_is_the_smallest_of_the_limits(tmp_path):
+    import psutil
+
+    from gplately.utils.compute_resources import available_memory_bytes
+
+    physical = psutil.virtual_memory().total
+    root = tmp_path / "cgroup"
+    root.mkdir()
+    # No cgroup listing for this process: only the root of the (fake) cgroup tree is read,
+    # whatever this machine's own cgroups are.
+    no_listing = str(tmp_path / "no-proc-self-cgroup")
+    assert available_memory_bytes(str(root), {}, no_listing) == physical
+    (root / "memory.max").write_text(f"{physical // 4}\n")
+    assert available_memory_bytes(str(root), {}, no_listing) == physical // 4
+    assert (
+        available_memory_bytes(str(root), {"SLURM_MEM_PER_NODE": "1"}, no_listing)
+        == 2**20
+    )
+
+
+# -- Contouring in parallel ------------------------------------------------------
+
+
+def test_passive_margins_contoured_in_worker_processes_equal_those_contoured_here(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    kwargs = dict(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 1.0, 2.0],
+        point_spacing_degrees=2.0,
+    )
+    here = generate_passive_margins(nprocs=1, **kwargs)
+    in_workers = generate_passive_margins(nprocs=2, **kwargs)
+
+    for key in ("continent_contour_features", "passive_margin_features"):
+        here_features, worker_features = list(here[key]), list(in_workers[key])
+        assert len(here_features) == len(worker_features) > 0
+        for a, b in zip(here_features, worker_features):
+            assert a.get_valid_time() == b.get_valid_time()
+            assert list(a.get_geometry().to_lat_lon_list()) == list(
+                b.get_geometry().to_lat_lon_list()
+            )
+    assert list(in_workers["continent_masks"]) == [0.0, 1.0, 2.0]
+    for time, mask in here["continent_masks"].items():
+        np.testing.assert_array_equal(in_workers["continent_masks"][time], mask)
 
 
 def test_generate_distance_grids_with_continent_obstacles(
@@ -1540,6 +2045,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
     args.func(args)
 
     assert captured["continent_features"] == expected_continent_files
+    assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
 
 
 def test_an_all_nan_age_grid_produces_no_output(
@@ -1749,7 +2255,9 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
             yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], fake_distance_grids(*args, **kwargs)),
     )
     monkeypatch.setattr(
         simple_paleobathymetry_module,
@@ -1848,6 +2356,9 @@ def test_distance_grids_cli_passes_the_reconstruction_increment(monkeypatch, tmp
     assert (captured["grid_spacing"], captured["internal_grid_spacing"]) == (0.1, 0.5)
     # The grids are written, so they are not kept too.
     assert captured["return_grids"] is False
+    # All CPUs but one, and the default memory limit.
+    assert captured["nprocs"] == -2
+    assert captured["max_memory_usage_in_gb"] is None
 
 
 # =============================================================================
@@ -2053,7 +2564,9 @@ def test_simple_paleobathymetry_leaves_each_step_its_own_default(
             yield filename, time, lon, lat, np.full((lat.size, lon.size), 500.0), None
 
     monkeypatch.setattr(
-        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], fake_distance_grids(*args, **kwargs)),
     )
 
     simple_paleobathymetry(
@@ -2736,6 +3249,8 @@ def test_paleobathymetry_parser_defaults():
     assert args.time_step == 1
     assert args.grid_spacing == 0.1
     assert args.internal_grid_spacing == 0.5
+    assert args.nprocs == -2
+    assert args.max_memory_usage_in_gb is None
     assert args.anchor_plate_id is None
     assert args.proximity_filenames == []
     assert args.rotation_filenames == []
@@ -2945,6 +3460,8 @@ def test_generate_distance_grids_parser_defaults():
     assert args.time_step == 1
     assert args.grid_spacing == 0.1
     assert args.internal_grid_spacing == 0.5
+    assert args.nprocs == -2
+    assert args.max_memory_usage_in_gb is None
     assert args.anchor_plate_id is None
     assert args.proximity_filenames == []
     assert args.rotation_filenames == []
@@ -3095,6 +3612,8 @@ def test_generate_passive_margins_parser_defaults():
     assert args.output_dir == "outdir"
     assert args.model_name is None
     assert args.plate_model_repo == "plate-model-repo"
+    assert args.nprocs == -2
+    assert args.max_memory_usage_in_gb is None
     assert args.rotation_filenames == []
     assert args.topology_filenames == []
     assert args.continent_filenames == []

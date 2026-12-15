@@ -102,5 +102,7 @@ eprint = {https://rmets.onlinelibrary.wiley.com/doi/pdf/10.1002/gdj3.185},
 - [GeoPandas](https://geopandas.org/en/stable/getting_started.html)
 - [netCDF4](https://unidata.github.io/netcdf4-python/#quick-install)
 - [pygmt](https://www.pygmt.org/latest/)
+- [joblib](https://joblib.readthedocs.io/)
+- [psutil](https://psutil.readthedocs.io/)
 - [rioxarray](https://github.com/corteva/rioxarray)
 

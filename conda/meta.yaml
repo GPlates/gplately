@@ -37,6 +37,8 @@ requirements:
     - pyyaml
     - rioxarray
     - pygmt >=0.15.0
+    - joblib >=1.4
+    - psutil
 
 test:
   imports:
