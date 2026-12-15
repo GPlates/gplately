@@ -2326,7 +2326,6 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         pybacktrack=True,
         static_polygon_filename="static_polygons.gpml",
         present_day_age_grid_filename=synthetic_age_grid_filename,
-        # Plenty, so this machine's memory cannot reduce the processes.
         max_memory_usage_in_gb=10_000,
     )
 
@@ -2350,11 +2349,11 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         pybacktrack=True,
         static_polygon_filename="static_polygons.gpml",
         present_day_age_grid_filename=synthetic_age_grid_filename,
-        pybacktrack_kwargs={"use_all_cpus": 2},
-        # Plenty, so this machine's memory cannot reduce the processes.
+        pybacktrack_kwargs={"use_all_cpus": 2, "max_memory_usage_in_gb": 5},
         max_memory_usage_in_gb=10_000,
     )
     assert captured["use_all_cpus"] == 2
+    assert captured["max_memory_usage_in_gb"] == 5
 
 
 # -----------------------------------------------------------------------------
@@ -2448,7 +2447,6 @@ def test_step_5_says_when_not_even_one_time_fits():
     assert chunks == [[time] for time in _TIMES_0_TO_100]
 
 
-@requires_pybacktrack
 class _FakePyBacktrack:
     """Records the times of each call that would have gone to pyBacktrack."""
 
@@ -2509,7 +2507,12 @@ def test_pybacktrack_is_called_on_consecutive_chunks_of_the_times(monkeypatch):
         time_increment=10.0,
         use_all_cpus=4,
     )
-    assert planned == [([0.0, 10.0, 20.0, 30.0, 40.0], 4)]
+    # Planned again before each call, for the times left.
+    assert planned == [
+        ([0.0, 10.0, 20.0, 30.0, 40.0], 4),
+        ([20.0, 30.0, 40.0], 4),
+        ([40.0], 4),
+    ]
     assert pybacktrack.calls == [
         (0.0, 10.0, 10.0, 3),
         (20.0, 30.0, 10.0, 3),
@@ -2528,9 +2531,10 @@ def test_merge_pybacktrack_paleobathymetry_keeps_within_the_memory_limit(monkeyp
         grid_spacing_degrees=0.1,
         youngest_time=0.0,
         oldest_time=100.0,
+        use_all_cpus=False,
         max_memory_usage_in_gb=10,
     )
-    # One process (use_all_cpus defaults to False), on chunks that each fit.
+    # One process, on chunks that each fit.
     assert len(pybacktrack.calls) > 1
     assert all(use_all_cpus is False for *_, use_all_cpus in pybacktrack.calls)
     times = []
@@ -2540,7 +2544,9 @@ def test_merge_pybacktrack_paleobathymetry_keeps_within_the_memory_limit(monkeyp
     assert times == _TIMES_0_TO_100
 
 
-def test_merge_pybacktrack_paleobathymetry_needs_its_times(monkeypatch):
+def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
+    monkeypatch,
+):
     pybacktrack = _FakePyBacktrack(monkeypatch)
     with pytest.raises(ValueError, match="oldest_time is required"):
         _merge_with_fake_pybacktrack(
@@ -2548,16 +2554,85 @@ def test_merge_pybacktrack_paleobathymetry_needs_its_times(monkeypatch):
         )
     for bad in (
         dict(youngest_time=-1.0, oldest_time=10.0),
+        dict(youngest_time=20.0, oldest_time=10.0),
         dict(youngest_time=0.0, oldest_time=10.0, time_increment=0),
+        dict(youngest_time=0.0, oldest_time=10.0, grid_spacing_degrees=0),
         dict(youngest_time=0.0, oldest_time=10.0, max_memory_usage_in_gb=0),
     ):
         with pytest.raises(ValueError):
-            _merge_with_fake_pybacktrack(grid_spacing_degrees=0.5, **bad)
-    # No times in the range: nothing to do.
-    _merge_with_fake_pybacktrack(
-        grid_spacing_degrees=0.5, youngest_time=20.0, oldest_time=10.0
-    )
+            _merge_with_fake_pybacktrack(**{"grid_spacing_degrees": 0.5, **bad})
+    # 0.5 and 1 Ma would both be written to paleobathymetry_1Ma.nc (whole Ma, by default).
+    with pytest.raises(ValueError, match="paleobathymetry_"):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=0.5,
+            youngest_time=0.0,
+            oldest_time=10.0,
+            time_increment=0.5,
+        )
     assert pybacktrack.calls == []
+
+
+def test_pybacktracks_calls_are_planned_again_with_this_process_memory(monkeypatch):
+    """With one process, pyBacktrack's memory need not be returned after a call."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+    from gplately.utils import compute_resources
+
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    budgets = []
+
+    def plan(times, grid_spacing, max_workers, budget_bytes):
+        budgets.append(budget_bytes)
+        return [[time] for time in times], 1, True
+
+    monkeypatch.setattr(module, "_plan_pybacktrack_calls", plan)
+    # This process grows by 1 GB with each call.
+    monkeypatch.setattr(
+        compute_resources,
+        "process_memory_bytes",
+        lambda: int(1e9) * (1 + len(pybacktrack.calls)),
+    )
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=0.5,
+        youngest_time=0.0,
+        oldest_time=2.0,
+        max_memory_usage_in_gb=10,
+    )
+    assert budgets == [9e9, 8e9, 7e9]
+
+
+def test_merge_pybacktrack_paleobathymetry_uses_all_cpus_but_one_by_default(
+    monkeypatch,
+):
+    from gplately.grids import pybacktrack_paleobathymetry as module
+    from gplately.utils.compute_resources import resolve_nprocs
+
+    _FakePyBacktrack(monkeypatch)
+    most = []
+
+    def plan(times, grid_spacing, max_workers, budget_bytes):
+        most.append(max_workers)
+        return [times], 1, True
+
+    monkeypatch.setattr(module, "_plan_pybacktrack_calls", plan)
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=0.5, youngest_time=0.0, oldest_time=2.0
+    )
+    assert most == [resolve_nprocs(-2)]
+
+
+def test_pybacktrack_runs_in_this_process_where_starting_more_would_not_pay():
+    from gplately.grids.pybacktrack_paleobathymetry import _plan_pybacktrack_calls
+
+    # A coarse grid: starting processes takes longer than they would save ...
+    _, workers, _ = _plan_pybacktrack_calls(
+        [0.0, 1.0], 10.0, 31, budget_bytes=24e9, available_cpus=31
+    )
+    assert workers == 1
+    # ... unlike a fine one.
+    _, workers, _ = _plan_pybacktrack_calls(
+        _TIMES_0_TO_100, 0.5, 31, budget_bytes=24e9, available_cpus=31
+    )
+    assert workers > 8
 
 
 @pytest.mark.parametrize(
@@ -2870,6 +2945,8 @@ def test_decimal_places_forwarded_to_both_pybacktrack_parameters(
         present_day_age_grid_filename="age_0Ma.nc",
         grid_spacing_degrees=0.5,
         oldest_time=2.0,
+        # In this process, where the fake pyBacktrack is.
+        use_all_cpus=False,
         decimal_places_in_time=decimal_places,
     )
 
@@ -3970,6 +4047,16 @@ def test_pybacktrack_runs_in_a_separate_process_when_it_starts_processes(
         in_a_worker = available_cpu_count() > 1
         passed_on = available_cpu_count() if in_a_worker else False
     calls = []
+    # As many processes as use_all_cpus allows. (The planner may choose fewer.)
+    monkeypatch.setattr(
+        pybacktrack_module,
+        "_plan_pybacktrack_calls",
+        lambda times, grid_spacing, max_workers, budget_bytes: (
+            [times],
+            max_workers,
+            True,
+        ),
+    )
     monkeypatch.setattr(
         pybacktrack_module,
         "_call_in_worker_process",

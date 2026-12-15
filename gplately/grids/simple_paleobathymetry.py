@@ -293,9 +293,13 @@ def simple_paleobathymetry(
         # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
         # the `pybacktrack` parameter keeps its value.
         _import_pybacktrack()
+        # Checked now rather than when Step 5 starts.
         if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
-            # Checked now rather than when Step 5 starts.
             _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
+        if pybacktrack_kwargs and "max_memory_usage_in_gb" in pybacktrack_kwargs:
+            from ..utils.compute_resources import check_max_memory_usage_in_gb
+
+            check_max_memory_usage_in_gb(pybacktrack_kwargs["max_memory_usage_in_gb"])
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
@@ -414,10 +418,12 @@ def simple_paleobathymetry(
         )
         os.makedirs(pybacktrack_output_dir, exist_ok=True)
 
-        # As many processes as Step 2, unless pybacktrack_kwargs says otherwise. (Step 2's
-        # workers are gone by now: they were its own, stopped when it finished.)
+        # At most as many processes as Step 2, and the same memory limit, unless
+        # pybacktrack_kwargs says otherwise. (Step 2's workers are gone by now: they were its
+        # own, stopped when it finished.)
         step_5_kwargs = dict(pybacktrack_kwargs or {})
         step_5_kwargs.setdefault("use_all_cpus", nprocs)
+        step_5_kwargs.setdefault("max_memory_usage_in_gb", max_memory_usage_in_gb)
         if times:
             merge_pybacktrack_paleobathymetry(
                 output_file_prefix=os.path.join(
@@ -442,7 +448,6 @@ def simple_paleobathymetry(
                 richards_table_filename=richards_table_filename,
                 anchor_plate_id=anchor_plate_id,
                 decimal_places_in_time=requested_decimal_places_in_time,
-                max_memory_usage_in_gb=max_memory_usage_in_gb,
                 **step_5_kwargs,
             )
 
