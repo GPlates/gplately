@@ -119,18 +119,56 @@
 <span class="sd">crust that still exists today, the merged-in grids fill in the rest).</span>
 
 <span class="sd">This module requires the optional `pybacktrack &lt;https://github.com/EarthByte/pyBacktrack&gt;`__</span>
-<span class="sd">package (not a gplately dependency -- ``pip install pybacktrack`` or</span>
-<span class="sd">``conda install -c conda-forge pybacktrack``), imported lazily inside</span>
+<span class="sd">package, version 1.5 or later (not a gplately dependency -- ``pip install "pybacktrack&gt;=1.5"``</span>
+<span class="sd">or ``conda install -c conda-forge "pybacktrack&gt;=1.5"``), imported lazily inside</span>
 <span class="sd">:func:`merge_pybacktrack_paleobathymetry` so that importing gplately never requires it.</span>
 <span class="sd">"""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">importlib.metadata</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackageNotFoundError</span><span class="p">,</span> <span class="n">version</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">packaging.version</span><span class="w"> </span><span class="kn">import</span> <span class="n">Version</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
+
+<span class="c1"># The merge options (merge_paleo_bathymetry_filename_format and the decimal places of time</span>
+<span class="c1"># in filenames) that Step 5 passes to pyBacktrack arrived in pyBacktrack 1.5.</span>
+<span class="n">_MINIMUM_PYBACKTRACK_VERSION</span> <span class="o">=</span> <span class="n">Version</span><span class="p">(</span><span class="s2">"1.5"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_import_pybacktrack</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Import pyBacktrack, or raise ImportError if it is missing or older than 1.5.</span>
+
+<span class="sd">    Called by :func:`gplately.simple_paleobathymetry` before Steps 1-4 run, so that an</span>
+<span class="sd">    unusable pyBacktrack is reported then rather than when Step 5 starts.</span>
+<span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="kn">import</span><span class="w"> </span><span class="nn">pybacktrack</span>
+    <span class="k">except</span> <span class="ne">ImportError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ImportError</span><span class="p">(</span>
+            <span class="s2">"Step 5 (merging in pyBacktrack's paleobathymetry) requires the optional "</span>
+            <span class="sa">f</span><span class="s2">"'pybacktrack' package, version </span><span class="si">{</span><span class="n">_MINIMUM_PYBACKTRACK_VERSION</span><span class="si">}</span><span class="s2"> or later "</span>
+            <span class="s2">"(`pip install pybacktrack` or `conda install -c conda-forge pybacktrack`); "</span>
+            <span class="s2">"see https://github.com/EarthByte/pyBacktrack."</span>
+        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">exc</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">installed</span> <span class="o">=</span> <span class="n">Version</span><span class="p">(</span><span class="n">version</span><span class="p">(</span><span class="s2">"pybacktrack"</span><span class="p">))</span>
+    <span class="k">except</span> <span class="n">PackageNotFoundError</span><span class="p">:</span>
+        <span class="c1"># Imported from a source tree rather than installed, so there is no version to</span>
+        <span class="c1"># check; take it as current.</span>
+        <span class="k">return</span> <span class="n">pybacktrack</span>
+    <span class="k">if</span> <span class="n">installed</span> <span class="o">&lt;</span> <span class="n">_MINIMUM_PYBACKTRACK_VERSION</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ImportError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Step 5 requires pybacktrack </span><span class="si">{</span><span class="n">_MINIMUM_PYBACKTRACK_VERSION</span><span class="si">}</span><span class="s2"> or later, but "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">installed</span><span class="si">}</span><span class="s2"> is installed (`pip install -U pybacktrack` or "</span>
+            <span class="s2">"`conda install -c conda-forge 'pybacktrack&gt;=1.5'`)."</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">pybacktrack</span>
+
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"merge_pybacktrack_paleobathymetry"</span><span class="p">,</span> <span class="s2">"ocean_age_to_depth_function"</span><span class="p">]</span>
 
@@ -291,7 +329,7 @@
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ImportError</span>
-<span class="sd">        If the optional `pybacktrack` package is not installed.</span>
+<span class="sd">        If the optional `pybacktrack` package is not installed, or is older than 1.5.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If `age_depth_model` is not a model gplately knows.</span>
 
@@ -301,14 +339,7 @@
 <span class="sd">    reconstructing paleobathymetry on oceanic and continental crust. *Geochemistry, Geophysics,</span>
 <span class="sd">    Geosystems*, 19, 1898-1909, doi: 10.1029/2017GC007313.</span>
 <span class="sd">    """</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="kn">import</span><span class="w"> </span><span class="nn">pybacktrack</span>
-    <span class="k">except</span> <span class="ne">ImportError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ImportError</span><span class="p">(</span>
-            <span class="s2">"merge_pybacktrack_paleobathymetry() requires the optional 'pybacktrack' package "</span>
-            <span class="s2">"(`pip install pybacktrack` or `conda install -c conda-forge pybacktrack`); "</span>
-            <span class="s2">"see https://github.com/EarthByte/pyBacktrack."</span>
-        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">exc</span>
+    <span class="n">pybacktrack</span> <span class="o">=</span> <span class="n">_import_pybacktrack</span><span class="p">()</span>
 
     <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
         <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>

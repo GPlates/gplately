@@ -151,6 +151,7 @@
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
     <span class="n">time_index_at_or_after</span><span class="p">,</span>
     <span class="n">distance_grid_filename</span><span class="p">,</span>
+    <span class="n">format_spacing_in_filename</span><span class="p">,</span>
     <span class="n">format_time_in_filename</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
@@ -202,6 +203,105 @@
     <span class="n">lon_grid</span><span class="p">,</span> <span class="n">lat_grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">)</span>  <span class="c1"># each shaped (num_lat, num_lon)</span>
     <span class="k">return</span> <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_grid</span><span class="o">.</span><span class="n">ravel</span><span class="p">(),</span> <span class="n">lat_grid</span><span class="o">.</span><span class="n">ravel</span><span class="p">()</span></div>
 
+
+
+<span class="c1"># Upscaled points are queried this many at a time, to bound the memory of the neighbour</span>
+<span class="c1"># arrays (6 distances and 6 indices per point) at fine output spacings.</span>
+<span class="n">_UPSCALE_POINTS_PER_QUERY</span> <span class="o">=</span> <span class="mi">500_000</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_upscale_mean_distances</span><span class="p">(</span>
+    <span class="n">mean_distance_km</span><span class="p">,</span>
+    <span class="n">internal_lon_flat</span><span class="p">,</span>
+    <span class="n">internal_lat_flat</span><span class="p">,</span>
+    <span class="n">internal_grid_spacing</span><span class="p">,</span>
+    <span class="n">output_lon_flat</span><span class="p">,</span>
+    <span class="n">output_lat_flat</span><span class="p">,</span>
+    <span class="n">output_is_ocean</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Filter mean distances from a coarse internal grid up to a finer output grid.</span>
+
+<span class="sd">    A port of ``calculate_upscaled_mask_interpolation_params()`` and</span>
+<span class="sd">    ``write_upscaled_grd_file()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.</span>
+<span class="sd">    Each output point the age grid marks as ocean takes a weighted average of the internal</span>
+<span class="sd">    points within ``1.2 * internal_grid_spacing`` of it (at most 6, for a uniform grid), with a</span>
+<span class="sd">    weight that falls from its maximum at zero distance to nearly zero at that radius. Distances</span>
+<span class="sd">    are measured in longitude/latitude degrees, as in the original, not along the sphere. An</span>
+<span class="sd">    output point that is not ocean, or that has no internal point with a mean distance within</span>
+<span class="sd">    the radius, is NaN.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    mean_distance_km : numpy.ndarray</span>
+<span class="sd">        Mean distance at each internal point (NaN where there is none), flattened to match</span>
+<span class="sd">        `internal_lon_flat` and `internal_lat_flat`.</span>
+<span class="sd">    internal_lon_flat, internal_lat_flat : numpy.ndarray</span>
+<span class="sd">        Coordinates (degrees) of the internal points.</span>
+<span class="sd">    internal_grid_spacing : float</span>
+<span class="sd">        Spacing (degrees) of the internal points.</span>
+<span class="sd">    output_lon_flat, output_lat_flat : numpy.ndarray</span>
+<span class="sd">        Coordinates (degrees) of the output points.</span>
+<span class="sd">    output_is_ocean : numpy.ndarray of bool</span>
+<span class="sd">        Whether the age grid has a value at each output point.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    numpy.ndarray</span>
+<span class="sd">        The filtered mean distance at each output point.</span>
+<span class="sd">    """</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.spatial</span><span class="w"> </span><span class="kn">import</span> <span class="n">cKDTree</span>
+
+    <span class="n">upscaled</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">output_lon_flat</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+
+    <span class="n">has_mean</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">mean_distance_km</span><span class="p">)</span>
+    <span class="n">source_lon_lats</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">column_stack</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">internal_lon_flat</span><span class="p">[</span><span class="n">has_mean</span><span class="p">],</span> <span class="n">internal_lat_flat</span><span class="p">[</span><span class="n">has_mean</span><span class="p">])</span>
+    <span class="p">)</span>
+    <span class="n">source_means</span> <span class="o">=</span> <span class="n">mean_distance_km</span><span class="p">[</span><span class="n">has_mean</span><span class="p">]</span>
+    <span class="n">num_sources</span> <span class="o">=</span> <span class="n">source_means</span><span class="o">.</span><span class="n">size</span>
+    <span class="k">if</span> <span class="n">num_sources</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">upscaled</span>
+
+    <span class="c1"># Between sqrt(1^2 + 0.5^2) = 1.118 and sqrt(1^2 + 1^2) = 1.414 grid spacings, so it</span>
+    <span class="c1"># captures at most the 6 nearest internal points.</span>
+    <span class="n">search_radius</span> <span class="o">=</span> <span class="mf">1.2</span> <span class="o">*</span> <span class="n">internal_grid_spacing</span>
+    <span class="n">source_kdtree</span> <span class="o">=</span> <span class="n">cKDTree</span><span class="p">(</span><span class="n">source_lon_lats</span><span class="p">)</span>
+
+    <span class="n">ocean_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">output_is_ocean</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">ocean_indices</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">_UPSCALE_POINTS_PER_QUERY</span><span class="p">):</span>
+        <span class="n">indices</span> <span class="o">=</span> <span class="n">ocean_indices</span><span class="p">[</span><span class="n">start</span> <span class="p">:</span> <span class="n">start</span> <span class="o">+</span> <span class="n">_UPSCALE_POINTS_PER_QUERY</span><span class="p">]</span>
+        <span class="n">distances</span><span class="p">,</span> <span class="n">neighbours</span> <span class="o">=</span> <span class="n">source_kdtree</span><span class="o">.</span><span class="n">query</span><span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">column_stack</span><span class="p">((</span><span class="n">output_lon_flat</span><span class="p">[</span><span class="n">indices</span><span class="p">],</span> <span class="n">output_lat_flat</span><span class="p">[</span><span class="n">indices</span><span class="p">])),</span>
+            <span class="n">k</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
+            <span class="c1"># The original includes a point exactly at the search radius (it uses</span>
+            <span class="c1"># query_ball_tree), whereas this bound is exclusive.</span>
+            <span class="n">distance_upper_bound</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nextafter</span><span class="p">(</span><span class="n">search_radius</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">),</span>
+        <span class="p">)</span>
+        <span class="n">found</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">distances</span><span class="p">)</span>
+        <span class="c1"># A missing neighbour's distance is infinite; its weight is zeroed below.</span>
+        <span class="n">distances</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">found</span><span class="p">,</span> <span class="n">distances</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+
+        <span class="c1"># Linear from 'search_radius' at the centre to ~0 at the radius, divided by a term</span>
+        <span class="c1"># linear from 1 at the centre to 3 at the radius for a steeper drop-off. The 1.0001</span>
+        <span class="c1"># keeps the weight non-zero at the radius itself, so the normalisation below never</span>
+        <span class="c1"># divides by zero for a point with at least one neighbour.</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">found</span><span class="p">,</span>
+            <span class="p">(</span><span class="mf">1.0001</span> <span class="o">*</span> <span class="n">search_radius</span> <span class="o">-</span> <span class="n">distances</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">distances</span> <span class="o">/</span> <span class="n">search_radius</span><span class="p">),</span>
+            <span class="mf">0.0</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">has_neighbour</span> <span class="o">=</span> <span class="n">found</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="n">weights</span><span class="p">[</span><span class="n">has_neighbour</span><span class="p">]</span>
+        <span class="n">weights</span> <span class="o">*=</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">/</span> <span class="n">weights</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">))[:,</span> <span class="n">np</span><span class="o">.</span><span class="n">newaxis</span><span class="p">]</span>
+
+        <span class="c1"># Missing neighbours are indexed `num_sources`; their weight is zero, so any valid</span>
+        <span class="c1"># index will do in their place.</span>
+        <span class="n">neighbours</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">found</span><span class="p">,</span> <span class="n">neighbours</span><span class="p">,</span> <span class="mi">0</span><span class="p">)[</span><span class="n">has_neighbour</span><span class="p">]</span>
+        <span class="n">upscaled</span><span class="p">[</span><span class="n">indices</span><span class="p">[</span><span class="n">has_neighbour</span><span class="p">]]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span>
+            <span class="n">source_means</span><span class="p">[</span><span class="n">neighbours</span><span class="p">]</span> <span class="o">*</span> <span class="n">weights</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span>
+        <span class="p">)</span>
+
+    <span class="k">return</span> <span class="n">upscaled</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
@@ -418,7 +518,8 @@
     <span class="n">proximity_features</span><span class="p">,</span>
     <span class="n">topological_features</span><span class="p">,</span>
     <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
-    <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+    <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
+    <span class="n">internal_grid_spacing</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
     <span class="n">time_increment</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
     <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
@@ -430,6 +531,7 @@
     <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
     <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""For each ocean point in each age grid, compute its lifetime-mean distance (km) to the</span>
 <span class="sd">    nearest proximity feature (typically passive continental margins).</span>
@@ -457,8 +559,20 @@
 <span class="sd">        ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of</span>
 <span class="sd">        the ocean crust at its reconstruction time; NaN (or masked) cells are treated as</span>
 <span class="sd">        non-ocean and excluded.</span>
-<span class="sd">    grid_spacing : float, default: 0.5</span>
-<span class="sd">        Spacing (degrees) of the point grid that distances are computed/output on.</span>
+<span class="sd">    grid_spacing : float, default: 0.1</span>
+<span class="sd">        Spacing (degrees) of the returned (and written) mean-distance grids.</span>
+<span class="sd">    internal_grid_spacing : float or None, default: 0.5</span>
+<span class="sd">        Spacing (degrees) that distances are computed at, when it is coarser than</span>
+<span class="sd">        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the</span>
+<span class="sd">        original workflow does: each output point the age grid marks as ocean takes a</span>
+<span class="sd">        weighted average of the computed points within 1.2 internal spacings of it. Computing</span>
+<span class="sd">        distances is the expensive part, and much of its cost grows with the number of</span>
+<span class="sd">        points, of which a 0.1 degree grid has about 25 times as many as a 0.5 degree one.</span>
+
+<span class="sd">        ``None``, or a spacing no coarser than `grid_spacing`, computes distances directly at</span>
+<span class="sd">        `grid_spacing` instead, with no filter. The two paths do not give identical grids: the</span>
+<span class="sd">        filter smooths. The original workflow's published grids used the filter (0.5 degrees</span>
+<span class="sd">        internal, 0.1 output), so anything compared against them should too.</span>
 <span class="sd">    time_increment : float, default: 1</span>
 <span class="sd">        Time increment (Myr) used both for stepping the backward reconstruction and for</span>
 <span class="sd">        sampling distance along each point's lifetime. This is independent of the spacing of</span>
@@ -525,28 +639,109 @@
 <span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
 <span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
 <span class="sd">        ``output_file_decimal_places_in_time``.</span>
+<span class="sd">    return_grids : bool, default: True</span>
+<span class="sd">        Whether to return the grids. ``False`` returns each grid's filename instead, and</span>
+<span class="sd">        keeps no grid once it is written, so it needs `output_directory`. Use it for long</span>
+<span class="sd">        runs at fine spacings: at 0.1 degrees each grid is about 52 MB, so 101 times hold</span>
+<span class="sd">        over 5 GB.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    dict</span>
-<span class="sd">        Maps reconstruction time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude</span>
-<span class="sd">        coordinate arrays and a 2-D ``(lat, lon)`` array of lifetime-mean distance in</span>
-<span class="sd">        kilometres (NaN where the age grid has no data). An age grid with no input points</span>
-<span class="sd">        inside it at all is warned about and skipped, so it has no entry here and no output</span>
-<span class="sd">        file -- callers should not assume every time in `age_grid_filenames_and_times` is</span>
-<span class="sd">        present.</span>
+<span class="sd">        Maps reconstruction time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is</span>
+<span class="sd">        false, to the filename written): 1-D longitude/latitude coordinate arrays and a 2-D</span>
+<span class="sd">        ``(lat, lon)`` array of lifetime-mean distance in kilometres. It is NaN where the</span>
+<span class="sd">        age grid has no data and, when filtering up from `internal_grid_spacing`, at the</span>
+<span class="sd">        few ocean points with no computed point within 1.2 internal spacings -- narrow seas</span>
+<span class="sd">        the coarser grid misses -- as in the original workflow (about 0.1% of the ocean at</span>
+<span class="sd">        the defaults). An age grid with no input points inside it at all is warned about and</span>
+<span class="sd">        skipped, so it has no entry here and no output file -- callers should not assume</span>
+<span class="sd">        every time in `age_grid_filenames_and_times` is present.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If `time_increment` is not positive, if some time in `age_grid_filenames_and_times`</span>
-<span class="sd">        is not a multiple of it, if two of those times would be written to the same file, or</span>
-<span class="sd">        if `proximity_features` is empty or contains polygons.</span>
+<span class="sd">        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``</span>
+<span class="sd">        nor positive, if `return_grids` is false without `output_directory`, if</span>
+<span class="sd">        `time_increment` is not positive, if some time in</span>
+<span class="sd">        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would</span>
+<span class="sd">        be written to the same file, or if `proximity_features` is empty or contains</span>
+<span class="sd">        polygons.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">return_grids</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"return_grids=False needs output_directory: otherwise the grids would be neither "</span>
+            <span class="s2">"kept nor written."</span>
+        <span class="p">)</span>
+    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">output_path</span> <span class="ow">in</span> <span class="n">_distance_grids</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_features</span><span class="p">,</span>
+        <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
+        <span class="n">age_grid_filenames_and_times</span><span class="o">=</span><span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
+        <span class="n">grid_spacing</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
+        <span class="n">internal_grid_spacing</span><span class="o">=</span><span class="n">internal_grid_spacing</span><span class="p">,</span>
+        <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+        <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
+        <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+        <span class="n">clamp_distance_km</span><span class="o">=</span><span class="n">clamp_distance_km</span><span class="p">,</span>
+        <span class="n">proximity_feature_types</span><span class="o">=</span><span class="n">proximity_feature_types</span><span class="p">,</span>
+        <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="n">distance_threshold_radians</span><span class="p">,</span>
+        <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="n">continent_obstacle_features</span><span class="p">,</span>
+        <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
+        <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
+        <span class="n">output_directory</span><span class="o">=</span><span class="n">output_directory</span><span class="p">,</span>
+        <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
+    <span class="k">return</span> <span class="n">results</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_distance_grids</span><span class="p">(</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="c1"># Keyword-only, as in generate_distance_grids().</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
+    <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
+    <span class="n">internal_grid_spacing</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+    <span class="n">time_increment</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+    <span class="n">clamp_distance_km</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">proximity_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">distance_threshold_radians</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES</span><span class="p">,</span>
+    <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The work of :func:`generate_distance_grids`, one age grid at a time.</span>
+
+<span class="sd">    Checks its arguments and loads the features straight away, then returns an iterator that</span>
+<span class="sd">    computes (and, given `output_directory`, writes) each age grid's mean-distance grid only</span>
+<span class="sd">    when asked for the next one, yielding</span>
+<span class="sd">    ``(age_grid_filename, time, lon, lat, grid, output_path)``. A caller that is done with</span>
+<span class="sd">    each grid before asking for the next holds only one at a time: about 52 MB at 0.1</span>
+<span class="sd">    degrees, rather than that for every age grid at once.</span>
 <span class="sd">    """</span>
     <span class="c1"># Everything cheap is validated up front, before a single file is opened or a single</span>
     <span class="c1"># point reconstructed: these are the mistakes that would otherwise surface as a wrong</span>
     <span class="c1"># number or a missing grid at the end of a long run.</span>
     <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span> <span class="ow">and</span> <span class="n">grid_spacing</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"grid_spacing must be positive, not </span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
+        <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">internal_grid_spacing</span><span class="p">)</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="mi">0</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"internal_grid_spacing must be positive or None, not </span><span class="si">{</span><span class="n">internal_grid_spacing</span><span class="si">!r}</span><span class="s2">."</span>
+        <span class="p">)</span>
+    <span class="n">upscale</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="n">grid_spacing</span>
+
     <span class="n">age_grid_times</span> <span class="o">=</span> <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
     <span class="n">check_time_increment_covers_times</span><span class="p">(</span><span class="n">age_grid_times</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
     <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
@@ -556,7 +751,9 @@
         <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
             <span class="n">age_grid_times</span><span class="p">,</span>
             <span class="n">decimal_places_in_time</span><span class="p">,</span>
-            <span class="s2">"mean_distance_</span><span class="si">{:.1f}</span><span class="s2">d_{{}}.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">),</span>
+            <span class="s2">"mean_distance_</span><span class="si">{}</span><span class="s2">d_{{}}.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+                <span class="n">format_spacing_in_filename</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
+            <span class="p">),</span>
         <span class="p">)</span>
 
     <span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>
@@ -600,30 +797,39 @@
             <span class="k">for</span> <span class="n">feature_type</span> <span class="ow">in</span> <span class="p">(</span><span class="n">plate_boundary_obstacle_feature_types</span> <span class="ow">or</span> <span class="p">[])</span>
         <span class="p">]</span>
 
-    <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
-    <span class="n">num_output_points</span> <span class="o">=</span> <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span>
+    <span class="c1"># The points distances are computed at, and the points of the output grids. They are the</span>
+    <span class="c1"># same points unless the mean distances are filtered up to a finer output grid.</span>
+    <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span>
+        <span class="n">internal_grid_spacing</span> <span class="k">if</span> <span class="n">upscale</span> <span class="k">else</span> <span class="n">grid_spacing</span>
+    <span class="p">)</span>
+    <span class="n">num_points</span> <span class="o">=</span> <span class="n">lon_flat</span><span class="o">.</span><span class="n">size</span>
+    <span class="k">if</span> <span class="n">upscale</span><span class="p">:</span>
+        <span class="n">output_lon_1d</span><span class="p">,</span> <span class="n">output_lat_1d</span><span class="p">,</span> <span class="n">output_lon_flat</span><span class="p">,</span> <span class="n">output_lat_flat</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">output_lon_1d</span><span class="p">,</span> <span class="n">output_lat_1d</span> <span class="o">=</span> <span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span>
 
     <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
         <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
-    <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+    <span class="c1"># The work for one age grid is a function of its own, so that its intermediate arrays</span>
+    <span class="c1"># (the full-resolution age grid among them) are freed when it returns, rather than kept</span>
+    <span class="c1"># by the paused iterator while the caller works on the grid it was handed.</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">distance_grid_for</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">):</span>
         <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
             <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
         <span class="p">)</span>
+        <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its</span>
+        <span class="c1"># sign, since that is how sample_grid() knows the row order of the grid.</span>
+        <span class="n">age_grid_extent</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+        <span class="p">)</span>
         <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
-            <span class="n">lon_flat</span><span class="p">,</span>
-            <span class="n">lat_flat</span><span class="p">,</span>
-            <span class="n">age_grid</span><span class="p">,</span>
-            <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
-            <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep</span>
-            <span class="c1"># its sign, since that is how sample_grid() knows the row order of the grid.</span>
-            <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-            <span class="p">),</span>
+            <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span> <span class="n">extent</span><span class="o">=</span><span class="n">age_grid_extent</span>
         <span class="p">)</span>
         <span class="n">valid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ages</span><span class="p">)</span>
 
@@ -634,7 +840,7 @@
                 <span class="s2">"Skipping </span><span class="si">%s</span><span class="s2">: all input points are outside the age grid"</span><span class="p">,</span>
                 <span class="n">age_grid_filename</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="k">continue</span>
+            <span class="k">return</span> <span class="kc">None</span>
 
         <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">_accumulate_mean_distance_for_age_grid</span><span class="p">(</span>
             <span class="n">flat_indices</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">valid</span><span class="p">),</span>
@@ -642,7 +848,7 @@
             <span class="n">point_lats</span><span class="o">=</span><span class="n">lat_flat</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
             <span class="n">point_ages</span><span class="o">=</span><span class="n">ages</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span>
             <span class="n">age_grid_time</span><span class="o">=</span><span class="n">age_grid_time</span><span class="p">,</span>
-            <span class="n">num_output_points</span><span class="o">=</span><span class="n">num_output_points</span><span class="p">,</span>
+            <span class="n">num_output_points</span><span class="o">=</span><span class="n">num_points</span><span class="p">,</span>
             <span class="n">rotation_model</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
             <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_feature_list</span><span class="p">,</span>
             <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_feature_list</span><span class="p">,</span>
@@ -660,9 +866,32 @@
                 <span class="n">mean_distance_km</span><span class="p">,</span>
             <span class="p">)</span>
 
-        <span class="n">grid</span> <span class="o">=</span> <span class="n">mean_distance_km</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">lat_1d</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">lon_1d</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
-        <span class="n">results</span><span class="p">[</span><span class="n">age_grid_time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon_1d</span><span class="p">,</span> <span class="n">lat_1d</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">upscale</span><span class="p">:</span>
+            <span class="c1"># Nearest, not linear: linear sampling makes NaN spread one cell into the ocean</span>
+            <span class="c1"># around it. On an age grid at the output spacing the output points are its own</span>
+            <span class="c1"># nodes, so this is exactly the age grid's ocean.</span>
+            <span class="n">output_is_ocean</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span>
+                <span class="n">sample_grid</span><span class="p">(</span>
+                    <span class="n">output_lon_flat</span><span class="p">,</span>
+                    <span class="n">output_lat_flat</span><span class="p">,</span>
+                    <span class="n">age_grid</span><span class="p">,</span>
+                    <span class="n">method</span><span class="o">=</span><span class="s2">"nearest"</span><span class="p">,</span>
+                    <span class="n">extent</span><span class="o">=</span><span class="n">age_grid_extent</span><span class="p">,</span>
+                <span class="p">)</span>
+            <span class="p">)</span>
+            <span class="n">mean_distance_km</span> <span class="o">=</span> <span class="n">_upscale_mean_distances</span><span class="p">(</span>
+                <span class="n">mean_distance_km</span><span class="p">,</span>
+                <span class="n">lon_flat</span><span class="p">,</span>
+                <span class="n">lat_flat</span><span class="p">,</span>
+                <span class="n">internal_grid_spacing</span><span class="p">,</span>
+                <span class="n">output_lon_flat</span><span class="p">,</span>
+                <span class="n">output_lat_flat</span><span class="p">,</span>
+                <span class="n">output_is_ocean</span><span class="p">,</span>
+            <span class="p">)</span>
 
+        <span class="n">grid</span> <span class="o">=</span> <span class="n">mean_distance_km</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">output_lat_1d</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">output_lon_1d</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+
+        <span class="n">output_path</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
             <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
                 <span class="n">output_directory</span><span class="p">,</span>
@@ -672,8 +901,22 @@
             <span class="p">)</span>
             <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span>
 
-    <span class="k">return</span> <span class="n">results</span></div>
+        <span class="k">return</span> <span class="p">(</span>
+            <span class="n">age_grid_filename</span><span class="p">,</span>
+            <span class="n">age_grid_time</span><span class="p">,</span>
+            <span class="n">output_lon_1d</span><span class="p">,</span>
+            <span class="n">output_lat_1d</span><span class="p">,</span>
+            <span class="n">grid</span><span class="p">,</span>
+            <span class="n">output_path</span><span class="p">,</span>
+        <span class="p">)</span>
 
+    <span class="k">def</span><span class="w"> </span><span class="nf">iterate</span><span class="p">():</span>
+        <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+            <span class="n">distance_grid</span> <span class="o">=</span> <span class="n">distance_grid_for</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">distance_grid</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">yield</span> <span class="n">distance_grid</span>
+
+    <span class="k">return</span> <span class="n">iterate</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="generate_sediment_thickness_grids">
@@ -688,6 +931,7 @@
     <span class="o">*</span><span class="p">,</span>
     <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="o">**</span><span class="n">sediment_thickness_kwargs</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Predict compacted sediment thickness by combining seafloor-age and distance-to-margin grids.</span>
@@ -700,9 +944,9 @@
 <span class="sd">    age_grid_filenames_and_times : sequence of (str, float)</span>
 <span class="sd">        ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.</span>
 <span class="sd">    distance_grids : dict</span>
-<span class="sd">        The return value of :func:`generate_distance_grids`: maps time to a</span>
-<span class="sd">        ``(lon, lat, distance_km)`` tuple, on the grid that the output sediment-thickness grid</span>
-<span class="sd">        will also be on.</span>
+<span class="sd">        The return value of :func:`generate_distance_grids` with ``return_grids=True`` (its</span>
+<span class="sd">        default): maps time to a ``(lon, lat, distance_km)`` tuple, on the grid that the</span>
+<span class="sd">        output sediment-thickness grid will also be on.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, write each time's grid to</span>
 <span class="sd">        ``&lt;output_directory&gt;/sediment_thickness_&lt;time&gt;Ma.nc``.</span>
@@ -713,6 +957,9 @@
 <span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
 <span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
 <span class="sd">        ``output_file_decimal_places_in_time``.</span>
+<span class="sd">    return_grids : bool, default: True</span>
+<span class="sd">        Whether to return the grids. ``False`` returns each grid's filename instead, and</span>
+<span class="sd">        keeps no grid once it is written, so it needs `output_directory`.</span>
 <span class="sd">    **sediment_thickness_kwargs</span>
 <span class="sd">        Passed through to</span>
 <span class="sd">        :func:`gplately.dutkiewicz_2017_sediment_thickness` (e.g. to override</span>
@@ -721,9 +968,15 @@
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    dict</span>
-<span class="sd">        Maps each time to a ``(lon, lat, grid)`` tuple: 1-D longitude/latitude coordinate</span>
-<span class="sd">        arrays and a 2-D ``(lat, lon)`` array of predicted sediment thickness in metres.</span>
+<span class="sd">        Maps each time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is false, to</span>
+<span class="sd">        the filename written): 1-D longitude/latitude coordinate arrays and a 2-D</span>
+<span class="sd">        ``(lat, lon)`` array of predicted sediment thickness in metres.</span>
 <span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">return_grids</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"return_grids=False needs output_directory: otherwise the grids would be neither "</span>
+            <span class="s2">"kept nor written."</span>
+        <span class="p">)</span>
     <span class="c1"># Materialised because the filename check below walks it before the main loop does.</span>
     <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
 
@@ -747,43 +1000,61 @@
                 <span class="s2">"generate_distance_grids, or it skipped this age grid because none of the "</span>
                 <span class="s2">"input points fell inside it (check the log for a warning)."</span>
             <span class="p">)</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"distance_grids holds a filename for time </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span><span class="si">!r}</span><span class="s2">), "</span>
+                <span class="s2">"not a grid: generate_distance_grids() returns filenames when return_grids is "</span>
+                <span class="s2">"false. Pass its grids, or read the file with gplately.read_netcdf_grid()."</span>
+            <span class="p">)</span>
         <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
-
-        <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-            <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
-        <span class="p">)</span>
-        <span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
-        <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span>
-            <span class="n">lon_2d</span><span class="p">,</span>
-            <span class="n">lat_2d</span><span class="p">,</span>
-            <span class="n">age_grid</span><span class="p">,</span>
-            <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
-            <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep</span>
-            <span class="c1"># its sign, since that is how sample_grid() knows the row order of the grid.</span>
-            <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-                <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-            <span class="p">),</span>
-        <span class="p">)</span>
-
         <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
-            <span class="n">ages</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="o">**</span><span class="n">sediment_thickness_kwargs</span>
+            <span class="n">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">),</span>
+            <span class="n">distance_km</span><span class="p">,</span>
+            <span class="o">**</span><span class="n">sediment_thickness_kwargs</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
 
+        <span class="n">output_path</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
             <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
                 <span class="n">output_directory</span><span class="p">,</span>
-                <span class="s2">"sediment_thickness_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
-                    <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
-                <span class="p">),</span>
+                <span class="n">_sediment_thickness_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">),</span>
             <span class="p">)</span>
             <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
+        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
+        <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">results</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Sample an age grid (linearly) at every node of the grid with 1-D axes `lon`, `lat`."""</span>
+    <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+        <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+    <span class="p">)</span>
+    <span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">sample_grid</span><span class="p">(</span>
+        <span class="n">lon_2d</span><span class="p">,</span>
+        <span class="n">lat_2d</span><span class="p">,</span>
+        <span class="n">age_grid</span><span class="p">,</span>
+        <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span>
+        <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its</span>
+        <span class="c1"># sign, since that is how sample_grid() knows the row order of the grid.</span>
+        <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sediment_thickness_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Name of the sediment-thickness grid for one time (decimal places already resolved)."""</span>
+    <span class="k">return</span> <span class="s2">"sediment_thickness_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+        <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+    <span class="p">)</span>
 </pre></div>
 
            </div>
