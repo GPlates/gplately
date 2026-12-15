@@ -40,6 +40,8 @@ or ``conda install -c conda-forge "pybacktrack>=1.5"``), imported lazily inside
 """
 
 import functools
+import logging
+import math
 import numbers
 from importlib.metadata import PackageNotFoundError, version
 
@@ -52,9 +54,133 @@ from ._utils import (
 )
 from ..lib.paleobathymetry import age_to_basement_depth
 
+logger = logging.getLogger("gplately")
+
 # The merge options (merge_paleo_bathymetry_filename_format and the decimal places of time
 # in filenames) that Step 5 passes to pyBacktrack arrived in pyBacktrack 1.5.
 _MINIMUM_PYBACKTRACK_VERSION = Version("1.5")
+
+
+# pyBacktrack's memory, measured with pyBacktrack 1.5.0 and Muller et al. (2019): pyBacktrack
+# keeps every output time's results until it has backtracked them all, so its memory grows
+# with the number of times in a call, and merge_pybacktrack_paleobathymetry() calls it on
+# chunks of times to stay within the memory limit. Each figure is a little above what was
+# measured.
+#
+# The fraction of pyBacktrack's grid of points that it backtracks at 0 Ma (where its bundled
+# sediment-thickness grid has a value): 0.66 measured.
+_PYBACKTRACK_POINT_FRACTION = 0.7
+# At older times there are fewer: ocean points drop out once the time passes their age, while
+# continental ones stay. Modelled as this share of continental points, plus ocean points in
+# proportion to (1 - time / 180 Myr) ** 2 (the ocean floor's roughly triangular distribution of
+# ages, to about 180 Ma). That gives the 0.9% fewer per Myr measured near 0 Ma, and 0.64 of the
+# 0 Ma count on average over 0-100 Ma, in line with the 0.6-0.7 that the memory measured for a
+# whole 0-100 Ma run (about 50 GB at 0.1 degrees) implies.
+_PYBACKTRACK_CONTINENTAL_POINT_SHARE = 0.2
+_OLDEST_OCEAN_FLOOR_AGE = 180.0
+# Per point of the grid, in the main process, however many times (about 200 bytes measured).
+_PYBACKTRACK_BYTES_PER_GRID_POINT = 250
+# Per worker process, however many points or times (0.25-0.27 GB measured): its own
+# interpreter, imports and copies of the grids it samples.
+_PYBACKTRACK_WORKER_BYTES = int(0.3e9)
+# Per backtracked point per output time, in one process (about 190 bytes measured) ...
+_PYBACKTRACK_BYTES_PER_POINT_TIME = 250
+# ... and with workers, which also hold copies of their share of the results while sending
+# them back: 140-170 bytes measured at 0.1 degrees (8 and 30 workers), where memory matters.
+# (600 at 0.5 degrees with 30 workers, where the generous fixed figures above cover it.)
+_PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS = 350
+# Run time, in seconds at 0.1 degrees (scaled by the number of grid points at other spacings),
+# used only to choose between plans that fit: each call repeats pyBacktrack's setup (about
+# 150 s, plus 600 s divided between its processes: 170 s measured on 30 workers, 230 s on 8),
+# and backtracking each time takes about 100 s divided between them.
+_PYBACKTRACK_SETUP_SECONDS = 150
+_PYBACKTRACK_SETUP_SECONDS_PER_PROCESS = 600
+_PYBACKTRACK_SECONDS_PER_TIME = 100
+
+
+def _pybacktrack_point_share(time):
+    """pyBacktrack's points at `time`, as a share of those at 0 Ma (see the constants above)."""
+    ocean = max(0.0, 1.0 - time / _OLDEST_OCEAN_FLOOR_AGE) ** 2
+    return (
+        _PYBACKTRACK_CONTINENTAL_POINT_SHARE
+        + (1.0 - _PYBACKTRACK_CONTINENTAL_POINT_SHARE) * ocean
+    )
+
+
+def _plan_pybacktrack_calls(
+    times, grid_spacing, max_workers, budget_bytes, available_cpus=None
+):
+    """How to split `times` between pyBacktrack calls, and how many worker processes to use.
+
+    A call's memory is the grid's and each worker's (fixed), plus the results of every time in
+    it, which shrink with age (fewer points). For each number of workers up to `max_workers`
+    (and no more than the CPUs, which more could not speed up), the times are taken in order
+    and each call filled with as many as fit; of those plans, the one estimated to finish
+    soonest. More workers backtrack faster but leave room for fewer times per call, and each
+    call repeats pyBacktrack's setup.
+
+    Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times
+    (in order), and `fits` is false if even one time on one worker is estimated to exceed
+    `budget_bytes` (when `chunks` has one time each).
+    """
+    from ..utils.compute_resources import available_cpu_count
+
+    times = sorted(times)
+    if not times:
+        return [], 1, True
+    grid_points = (math.floor(360.0 / grid_spacing) + 1) * (
+        math.floor(180.0 / grid_spacing) + 1
+    )
+    points = [
+        _PYBACKTRACK_POINT_FRACTION * grid_points * _pybacktrack_point_share(time)
+        for time in times
+    ]
+    # The measured run times are for 0.1 degrees; they scale with the number of points.
+    seconds_scale = grid_points / ((3600 + 1) * (1800 + 1))
+    cpus = available_cpus if available_cpus is not None else available_cpu_count()
+
+    def plan_for(workers):
+        if workers > 1:
+            # The workers, and the process hosting pyBacktrack (see
+            # merge_pybacktrack_paleobathymetry), which costs about the same.
+            fixed = _PYBACKTRACK_WORKER_BYTES * (workers + 1)
+            bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS
+        else:
+            fixed = 0
+            bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME
+        fixed += _PYBACKTRACK_BYTES_PER_GRID_POINT * grid_points
+        chunks = []
+        chunk_bytes = fixed
+        for time, time_points in zip(times, points):
+            time_bytes = time_points * bytes_per_point
+            if fixed + time_bytes > budget_bytes:
+                return None
+            if chunks and chunk_bytes + time_bytes <= budget_bytes:
+                chunks[-1].append(time)
+                chunk_bytes += time_bytes
+            else:
+                chunks.append([time])
+                chunk_bytes = fixed + time_bytes
+        seconds = seconds_scale * (
+            len(chunks)
+            * (
+                _PYBACKTRACK_SETUP_SECONDS
+                + _PYBACKTRACK_SETUP_SECONDS_PER_PROCESS / workers
+            )
+            + sum(_pybacktrack_point_share(time) for time in times)
+            * _PYBACKTRACK_SECONDS_PER_TIME
+            / workers
+        )
+        return seconds, workers, chunks
+
+    plans = [
+        plan_for(workers) for workers in range(1, max(1, min(max_workers, cpus)) + 1)
+    ]
+    plans = [plan for plan in plans if plan is not None]
+    if not plans:
+        return [[time] for time in times], 1, False
+    _, workers, chunks = min(plans, key=lambda plan: (plan[0], plan[1]))
+    return chunks, workers, True
 
 
 def _import_pybacktrack():
@@ -174,15 +300,23 @@ def merge_pybacktrack_paleobathymetry(
     age_depth_model="gdh1",
     anchor_plate_id=0,
     use_all_cpus=False,
+    max_memory_usage_in_gb=None,
     richards_table_filename=None,
     decimal_places_in_time=None,
     **pybacktrack_kwargs,
 ):
     """Compute pyBacktrack paleobathymetry and merge in ``gplately``'s Steps 1-4 grids.
 
-    A thin wrapper around ``pybacktrack.reconstruct_paleo_bathymetry_grids()``'s merge support,
+    A wrapper around ``pybacktrack.reconstruct_paleo_bathymetry_grids()``'s merge support,
     using the same plate model / ocean age-depth model / grid settings as Steps 1-4 so the two
     paleobathymetry sources stay aligned (see the *simple_paleobathymetry* README's Step 5).
+
+    pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1
+    degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so this calls it on chunks of the
+    times that fit `max_memory_usage_in_gb`. Each worker process also needs about 0.3 GB of
+    its own, and each call repeats pyBacktrack's setup (two to four minutes at 0.1 degrees),
+    so the number of processes (up to `use_all_cpus`) and how the times are split between
+    calls are chosen together, as the combination estimated to finish soonest.
 
     Parameters
     ----------
@@ -208,7 +342,8 @@ def merge_pybacktrack_paleobathymetry(
     grid_spacing_degrees : float
         Should match the `grid_spacing` used for Steps 1-4, so the merge lines up.
     oldest_time, youngest_time : float
-        Time range (Ma) to compute, inclusive.
+        Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no
+        default: the times have to be known to split them between calls.)
     time_increment : float, default: 1
         The increment (Myr) that pyBacktrack generates its output at, between `youngest_time`
         and `oldest_time`. This is the *output* time step -- the spacing of the times Steps
@@ -227,10 +362,14 @@ def merge_pybacktrack_paleobathymetry(
     anchor_plate_id : int, default: 0
         Should match the `anchor_plate_id` used for Steps 1-4.
     use_all_cpus : bool or int, default: False
-        Passed to pyBacktrack: ``True`` to use all CPUs, or a number of CPUs (a negative
-        number counting back from all of them, as for `nprocs` elsewhere in GPlately). With
-        more than one, pyBacktrack runs in a separate (loky) process, so that the processes it
-        starts need no ``if __name__ == "__main__":`` guard in the calling script.
+        The most processes pyBacktrack may use: ``True`` for all CPUs, or a number (a negative
+        one counting back from all of them, as for `nprocs` elsewhere in GPlately). Fewer may
+        be used, if that is estimated to finish sooner within the memory limit. With more than
+        one, pyBacktrack runs in a separate (loky) process, so that the processes it starts
+        need no ``if __name__ == "__main__":`` guard in the calling script.
+    max_memory_usage_in_gb : float, optional
+        The memory (GB) pyBacktrack may use, counting this process's. Defaults to 75% of the
+        memory available (the machine's, or less if a cgroup or SLURM job limits it).
     decimal_places_in_time : int, optional
         Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,
         reproducing the filenames of the workflow this was ported from. Times that are not
@@ -249,7 +388,8 @@ def merge_pybacktrack_paleobathymetry(
     ImportError
         If the optional `pybacktrack` package is not installed, or is older than 1.5.
     ValueError
-        If `age_depth_model` is not a model gplately knows.
+        If `age_depth_model` is not a model gplately knows, a time is negative, the
+        `time_increment` is not positive, or `max_memory_usage_in_gb` is not a positive number.
 
     References
     ----------
@@ -267,44 +407,84 @@ def merge_pybacktrack_paleobathymetry(
         age_depth_model, richards_table_filename
     )
 
-    num_cpus = _pybacktrack_cpus(use_all_cpus)
+    max_cpus = _pybacktrack_cpus(use_all_cpus)
+    from ..utils.compute_resources import memory_limit_bytes, process_memory_bytes
 
-    pybacktrack_call_kwargs = dict(
-        grid_spacing_degrees=grid_spacing_degrees,
-        oldest_time=oldest_time,
-        youngest_time=youngest_time,
-        time_increment=time_increment,
-        age_grid_filename=present_day_age_grid_filename,
-        rotation_filenames=rotation_filenames,
-        static_polygon_filename=static_polygon_filename,
-        ocean_age_to_depth_model=ocean_age_to_depth_model,
-        anchor_plate_id=anchor_plate_id,
-        merge_paleo_bathymetry_filename_format=merge_paleobathymetry_filename_format,
-        merge_paleo_bathymetry_file_decimal_places_in_time=decimal_places_in_time,
-        merge_paleo_bathymetry_is_positive_below_sea_level=False,
-        output_positive_bathymetry_below_sea_level=False,
-        output_file_decimal_places_in_time=decimal_places_in_time,
-        use_all_cpus=num_cpus if num_cpus > 1 else False,
-        **pybacktrack_kwargs,
+    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
+
+    # pyBacktrack's own checks, made before working out its times from them.
+    if oldest_time is None:
+        raise ValueError(
+            "oldest_time is required: the times have to be known to split them between "
+            "pyBacktrack calls within the memory limit."
+        )
+    if youngest_time < 0 or oldest_time < 0:
+        raise ValueError("youngest_time and oldest_time should not be negative")
+    if not time_increment > 0:
+        raise ValueError("time_increment should be positive")
+    # The times pyBacktrack generates from these (in its reconstruct_paleo_bathymetry_grids).
+    times = [
+        float(time)
+        for time in np.arange(youngest_time, oldest_time + 1e-6, time_increment)
+    ]
+    if not times:
+        return
+
+    chunks, num_cpus, fits = _plan_pybacktrack_calls(
+        times, grid_spacing_degrees, max_cpus, limit_bytes - process_memory_bytes()
     )
-    if num_cpus > 1:
-        # pyBacktrack 1.5 starts its processes with the standard library's multiprocessing,
-        # whose processes (with the 'spawn' and 'forkserver' start methods: on Windows and
-        # macOS, and on Linux from Python 3.14) re-import the __main__ module of the process
-        # that starts them. Run from here, that would be the caller's script, which would
-        # then need an `if __name__ == "__main__":` guard. Run from a loky worker, it is
-        # loky's own module instead.
-        _call_in_worker_process(
-            _reconstruct_paleo_bathymetry_grids,
-            output_file_prefix,
-            # pyBacktrack's processes share the CPUs, and start from this one.
-            processes_sharing_cpus=num_cpus,
-            **pybacktrack_call_kwargs,
+    logger.info(
+        "pyBacktrack: %d time(s) in %d call(s), on %d process(es)",
+        len(times),
+        len(chunks),
+        num_cpus,
+    )
+    if not fits:
+        logger.warning(
+            "pyBacktrack may exceed the memory limit (%.1f GB) even one time at a time, on "
+            "one process. Raise max_memory_usage_in_gb (--max-memory-gb), or use a coarser "
+            "grid spacing.",
+            limit_bytes / 1e9,
         )
-    else:
-        pybacktrack.reconstruct_paleo_bathymetry_grids(
-            output_file_prefix, **pybacktrack_call_kwargs
+
+    for chunk in chunks:
+        pybacktrack_call_kwargs = dict(
+            grid_spacing_degrees=grid_spacing_degrees,
+            # pyBacktrack regenerates the chunk's times from these, as above.
+            oldest_time=chunk[-1],
+            youngest_time=chunk[0],
+            time_increment=time_increment,
+            age_grid_filename=present_day_age_grid_filename,
+            rotation_filenames=rotation_filenames,
+            static_polygon_filename=static_polygon_filename,
+            ocean_age_to_depth_model=ocean_age_to_depth_model,
+            anchor_plate_id=anchor_plate_id,
+            merge_paleo_bathymetry_filename_format=merge_paleobathymetry_filename_format,
+            merge_paleo_bathymetry_file_decimal_places_in_time=decimal_places_in_time,
+            merge_paleo_bathymetry_is_positive_below_sea_level=False,
+            output_positive_bathymetry_below_sea_level=False,
+            output_file_decimal_places_in_time=decimal_places_in_time,
+            use_all_cpus=num_cpus if num_cpus > 1 else False,
+            **pybacktrack_kwargs,
         )
+        if num_cpus > 1:
+            # pyBacktrack 1.5 starts its processes with the standard library's
+            # multiprocessing, whose processes (with the 'spawn' and 'forkserver' start
+            # methods: on Windows and macOS, and on Linux from Python 3.14) re-import the
+            # __main__ module of the process that starts them. Run from here, that would be
+            # the caller's script, which would then need an `if __name__ == "__main__":`
+            # guard. Run from a loky worker, it is loky's own module instead.
+            _call_in_worker_process(
+                _reconstruct_paleo_bathymetry_grids,
+                output_file_prefix,
+                # pyBacktrack's processes share the CPUs, and start from this one.
+                processes_sharing_cpus=num_cpus,
+                **pybacktrack_call_kwargs,
+            )
+        else:
+            pybacktrack.reconstruct_paleo_bathymetry_grids(
+                output_file_prefix, **pybacktrack_call_kwargs
+            )
 
 
 def _reconstruct_paleo_bathymetry_grids(*args, **kwargs):

@@ -57,8 +57,10 @@ def memory_limit_bytes(max_memory_usage_in_gb=None):
     """The memory limit (bytes) for parallel work.
 
     `max_memory_usage_in_gb` if given, otherwise `DEFAULT_MEMORY_FRACTION` of the memory this
-    process may use.
+    process may use. Raises `ValueError` if `max_memory_usage_in_gb` is not a positive number
+    (see `check_max_memory_usage_in_gb`).
     """
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
     if max_memory_usage_in_gb is not None:
         return max_memory_usage_in_gb * 1e9
     return DEFAULT_MEMORY_FRACTION * available_memory_bytes()
