@@ -31,14 +31,25 @@ import numpy as np
 import pygplates
 
 from .utils import points_in_polygons, points_spatial_tree, proximity_query
+from .utils.points_spatial_tree import PointsSpatialTree as _PointsSpatialTree
 
 # TODO: Replace the internal uniform lat/lon sampling with a sampling that's uniform across the sphere
 #       (so that the contour resolution doesn't favour contours near the North/South poles).
 
 
 class ContouredContinent(object):
-    """
-    Class to represent the contour around overlapping/abutting continental blocks.
+    """The contoured outline of a group of overlapping or abutting continental polygons.
+
+    :meth:`ContinentContouring.get_contoured_continents` makes these; they are not made
+    directly.
+
+    The continent is the union of its continent polygons (:meth:`get_continent_polygons`),
+    which can have holes of oceanic crust. In pyGPlates a polygon's inside is the smaller
+    side of its rings, so no polygon can bound a continent that is on the larger side of all
+    of its contours -- one bigger than a hemisphere, or a band round the globe. Such a
+    continent is instead the whole globe except its ocean polygons
+    (:meth:`get_ocean_polygons`), plus any continent polygons inside those. A continent with
+    neither covers the whole globe.
     """
 
     def __init__(self):
@@ -78,7 +89,15 @@ class ContouredContinent(object):
         self._polygons_excluding_continent.append(ocean_polygon)
 
     def get_contours(self):
-        """Return the *polyline* contours representing the boundaries of continental crust."""
+        """The boundaries of this continent's crust, as closed polylines.
+
+        One for each ring of its continent and ocean polygons (each polyline's last point is
+        its first).
+
+        Returns
+        -------
+        list of pygplates.PolylineOnSphere
+        """
         contours = []
 
         # Add each ring (of polygons *including* continent) as a polyline contour.
@@ -108,8 +127,48 @@ class ContouredContinent(object):
 
         return contours
 
+    def get_continent_polygons(self):
+        """The polygons whose insides are this continent's crust.
+
+        Each can have interior rings: holes of oceanic crust, which can themselves contain
+        other continent polygons (continental islands in an ocean basin).
+
+        Returns
+        -------
+        list of pygplates.PolygonOnSphere
+        """
+        return list(self._polygons_including_continent)
+
+    def get_ocean_polygons(self):
+        """The oceanic holes of a continent that no polygon can bound.
+
+        Empty unless the continent is on the larger side of all its contours (bigger than a
+        hemisphere, or a band round the globe; see the class description), in which case the
+        continent is the whole globe except these polygons (which have no interior rings),
+        plus any continent polygons inside them.
+
+        Returns
+        -------
+        list of pygplates.PolygonOnSphere
+        """
+        return list(self._polygons_excluding_continent)
+
     def are_points_inside(self, points, points_spatial_tree=None):
-        """Returns a numpy 1D boolean array with same length as 'points' (and in same order) containing True for each point inside this contoured continent."""
+        """Which of `points` are inside this continent.
+
+        Parameters
+        ----------
+        points : sequence of pygplates.PointOnSphere
+            The points to test.
+        points_spatial_tree : PointsSpatialTree, optional
+            A spatial tree of `points`, to reuse when testing the same points against many
+            continents. One is built if not given.
+
+        Returns
+        -------
+        numpy.ndarray of bool
+            True for each point inside, in the order of `points`.
+        """
 
         # A special (unlikely) case is a single continent covering the entire globe (area 4*pi).
         # This happens when there are no inclusive polygons and no exclusive polygons.
@@ -122,7 +181,8 @@ class ContouredContinent(object):
 
         # Improve efficiency by re-using spatial tree of points if caller provides it (otherwise create our own).
         if not points_spatial_tree:
-            points_spatial_tree = points_spatial_tree.PointsSpatialTree(points)
+            # (The module of that name, which this parameter hides.)
+            points_spatial_tree = _PointsSpatialTree(points)
 
         # If we have any polygons that *exclude* continent then it means the continent landmass covers the entire globe
         # except these excluding polygons.
@@ -166,7 +226,7 @@ class ContouredContinent(object):
         return points_inside
 
     def get_perimeter(self):
-        """Sum of the length of the contour boundaries of this contoured continent (in radians)."""
+        """The total length of this continent's contours (radians)."""
         return math.fsum(
             polygon.get_arc_length()
             for polygon in (
@@ -175,7 +235,10 @@ class ContouredContinent(object):
         )
 
     def get_area(self):
-        """The area of this contoured continent (in square radians, as known as steradians)."""
+        """The area of this continent (steradians, the area on a sphere of unit radius).
+
+        Multiply by the square of the Earth's radius for an area in km^2.
+        """
 
         # A special (unlikely) case is a single continent covering the entire globe (area 4*pi).
         # This happens when there are no inclusive polygons and no exclusive polygons.
@@ -207,7 +270,7 @@ class ContouredContinent(object):
         return area
 
     def get_perimeter_area_ratio(self):
-        """The perimeter divided by the area (in units of 1/radians)."""
+        """The perimeter divided by the area (1/radians)."""
         return self.get_perimeter() / self.get_area()
 
 
@@ -220,105 +283,71 @@ DEFAULT_CONTINENT_SEPARATION_DISTANCE_THRESHOLD_RADIANS = 1e-4  # ~1km
 
 
 class ContinentContouring(object):
-    """
-    Class to calculate continent mask, contours, and fragmentation index (global perimeter-to-area ratio), at various times.
+    """Contour reconstructed continental polygons into continents, through time.
+
+    At each time the continental polygons are reconstructed, and the points of a global
+    latitude/longitude grid inside them are contoured (with marching squares, across the
+    dateline and the poles) into :class:`ContouredContinent` objects: the outlines of groups
+    of overlapping or abutting polygons. Each can also be expanded ocean-ward by a buffer/gap
+    distance, which joins continents closer than it. It gives continent masks, contours and
+    the continental fragmentation index (the global ratio of perimeter to area). Used by
+    :func:`gplately.generate_passive_margins` and :class:`gplately.TopologySeafloorGrid`.
+
+    Distances are in radians and areas in steradians (on a sphere of unit radius: divide a
+    distance in km by the Earth's radius, and an area in km^2 by its square). Each threshold
+    can instead be a function of the time (Ma) returning one, so that it varies with time.
+
+    Parameters
+    ----------
+    rotation_model_or_features : pygplates.RotationModel, or any argument accepted by its constructor
+        The rotation model.
+    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument
+        The continental polygons to contour (regular features, not topologies).
+    continent_contouring_point_spacing_degrees : float
+        The spacing (degrees) of the grid of points that is contoured.
+    continent_contouring_area_threshold_steradians : float or callable, optional
+        Contoured continents smaller than this are excluded. None or 0 (the default)
+        excludes none.
+    continent_contouring_buffer_and_gap_distance_radians : float or callable, optional
+        Expand each contoured continent ocean-ward by this distance, which also joins
+        continents closer than it. None (the default) expands none. A function takes the
+        time, and optionally the (unexpanded) :class:`ContouredContinent` (to vary it by
+        continent, say by area), and optionally a list of the
+        ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (to vary it by their
+        features' properties, such as plate ID). Cannot be given with
+        `continent_polygon_buffer_and_gap_distance_radians`.
+    continent_exclusion_area_threshold_steradians : float or callable, optional
+        Holes of oceanic crust smaller than this (lakes inside a continent, say) are filled
+        in. None or 0 (the default) fills none.
+    continent_separation_distance_threshold_radians : float or callable, optional
+        Continental polygons closer than this belong to the same continent. The default,
+        1e-4 radians (about 0.6 km), stops polygons that abut but are a tiny distance apart
+        from being separate continents. None is the same as zero.
+    continent_polygon_buffer_and_gap_distance_radians : float or callable, optional
+        Expand each continental polygon ocean-ward by this distance instead (rather than each
+        contoured continent). A function takes the time, and optionally the
+        ``pygplates.ReconstructedFeatureGeometry`` of the polygon (to vary it by its feature's
+        properties, such as plate ID, or by its area). Cannot be given with
+        `continent_contouring_buffer_and_gap_distance_radians`.
     """
 
     def __init__(
         self,
-        rotaton_model_or_features,
-        continent_features,  # regular features (not topologies)
-        # The grid spacing (in degrees) between points in the grid used for contouring/aggregrating blocks of continental polygons.
+        rotation_model_or_features,
+        continent_features,
         continent_contouring_point_spacing_degrees,
-        # Optional parameter specifying a minimum area threshold (in square radians) for including contoured continents.
-        #
-        # Contoured continents with area smaller than this threshold will be excluded.
-        # If this parameter is not specified then no area threshold is applied.
-        #
-        # Can also be a function (accepting time in Ma) and returning the area threshold.
-        #
-        # Note: Units here are for normalised sphere (ie, steradians or square radians) so full Earth area is 4*pi.
-        #       So 0.1 covers an area of approximately 4,000,000 km^2 (ie, 0.1 * 6371^2, where Earth radius is 6371km).
-        #       Conversely 4,000,000 km^2 is equivalent to (4,000,000 / 6371^2) steradians.
         continent_contouring_area_threshold_steradians=None,
-        # Optional parameter specifying a distance (in radians) to expand contours ocean-ward - this also
-        # ensures small gaps between continents are ignored during contouring.
-        #
-        # The continent(s) will be expanded by a buffer of this distance (in radians) when contouring/aggregrating blocks of continental polygons.
-        # If this parameter is not specified then buffer expansion is not applied (to continent contours).
-        #
-        # This parameter can also be a function (that returns the distance).
-        # The function can have a single function argument, accepting time (in Ma).
-        # Or it can have two function arguments, with the second accepting the contoured continent (a 'ContouredContinent' object)
-        # of the (unexpanded) contoured continent that the buffer/gap distance will apply to.
-        # Or it can have three function arguments, with the third accepting a list of reconstructed polygons ('pygplates.ReconstructedFeatureGeometry' objects)
-        # used to contour the (unexpanded) contoured continent that the buffer/gap distance will apply to.
-        # Hence a function with *two* arguments means a different buffer/gap distance can be specified for each contoured continent (eg, based on its area).
-        # And a function with *three* arguments can also use the feature properties (eg, plate ID) of the reconstructed polygons in the contoured continent.
-        #
-        # Note: Units here are for normalised sphere (ie, radians).
-        #       So 1.0 radian is approximately 6371 km (where Earth radius is 6371 km).
-        #       Also 1.0 degree is approximately 110 km.
-        #
-        # NOTE: This cannot be specified if 'continent_polygon_buffer_and_gap_distance_radians' is specified.
-        #       You can only specify one or the other (or neither).
         continent_contouring_buffer_and_gap_distance_radians=None,
-        # Optional parameter specifying a minimum area threshold (in square radians) for contours that exclude continental crust.
-        #
-        # Polygon contours that exclude continental crust and have an area smaller than this threshold will be excluded
-        # (meaning they will now *include* continental crust, thus removing the contour).
-        # This is useful for removing small holes inside continents.
-        # If this parameter is not specified then no area threshold is applied.
-        #
-        # Can also be a function (accepting time in Ma) and returning the area threshold.
-        #
-        # Note: Units here are for normalised sphere (ie, steradians or square radians) so full Earth area is 4*pi.
-        #       So 0.1 covers an area of approximately 4,000,000 km^2 (ie, 0.1 * 6371^2, where Earth radius is 6371km).
-        #       Conversely 4,000,000 km^2 is equivalent to (4,000,000 / 6371^2) steradians.
         continent_exclusion_area_threshold_steradians=None,
-        # Optional parameter specifying the distance threshold (in radians) above which continents are separated.
-        #
-        # Any continent polygons separated by a distance that is less than this threshold will become part of the same continent.
-        #
-        # If this parameter is not specified then it defaults to a small value to avoid numerical tolerance issues when two
-        # continent polygons abutt each other but actually have a very tiny non-zero distance between them
-        # (which would cause them to belong to separate continents, for a zero threshold, when they probably should belong to the same continent).
-        #
-        # Specifying None is the same as specifying a zero distance threshold.
-        #
-        # Can also be a function (accepting time in Ma) and returning the distance threshold.
-        #
-        # Note: Units here are for normalised sphere (ie, radians).
-        #       So 1.0 radian is approximately 6371 km (where Earth radius is 6371 km).
-        #       Also 1.0 degree is approximately 110 km.
         continent_separation_distance_threshold_radians=DEFAULT_CONTINENT_SEPARATION_DISTANCE_THRESHOLD_RADIANS,
-        # Optional parameter specifying a distance (in radians) to expand each individual continental polygon ocean-ward - this also
-        # ensures small gaps between continents are ignored during contouring.
-        #
-        # NOTE: This is similar to 'continent_contouring_buffer_and_gap_distance_radians' except it applies to each continental polygon
-        #       (instead of applying to each aggregate block of continental polygons forming a continent contour).
-        #
-        # The continent polygons will be expanded by a buffer of this distance (in radians).
-        # If this parameter is not specified then buffer expansion is not applied (to continental polygons).
-        #
-        # This parameter can also be a function (that returns the distance).
-        # The function can have a single function argument, accepting time (in Ma).
-        # Or it can have two function arguments, with the second accepting the reconstructed continental feature polygon
-        # (a 'pygplates.ReconstructedFeatureGeometry' object) that the buffer/gap distance will apply to.
-        # Hence a function with *two* arguments means a different buffer/gap distance can be specified for each continental polygon.
-        # For example, you can use its feature properties (eg, plate ID), and/or its reconstructed polygon (eg, area).
-        #
-        # Note: Units here are for normalised sphere (ie, radians).
-        #       So 1.0 radian is approximately 6371 km (where Earth radius is 6371 km).
-        #       Also 1.0 degree is approximately 110 km.
-        #
-        # NOTE: This cannot be specified if 'continent_contouring_buffer_and_gap_distance_radians' is specified.
-        #       You can only specify one or the other (or neither).
         continent_polygon_buffer_and_gap_distance_radians=None,
     ):
 
-        self.rotation_model = pygplates.RotationModel(rotaton_model_or_features)
-        self.continent_features = continent_features
+        self.rotation_model = pygplates.RotationModel(rotation_model_or_features)
+        # Loaded once, rather than (if filenames) at every time they are reconstructed.
+        self.continent_features = pygplates.FeaturesFunctionArgument(
+            continent_features
+        ).get_features()
 
         if continent_contouring_area_threshold_steradians:
             # Convert area threshold to a function of time, if not already a function.
@@ -554,8 +583,13 @@ class ContinentContouring(object):
         )
 
     def get_fragmentation(self, age):
-        """
-        Calculate the continental fragmentation index (global perimeter-to-area ratio) at the specified time.
+        """The continental fragmentation index at `age` (Ma): the global ratio of perimeter to area.
+
+        Returns
+        -------
+        float
+            The total perimeter of the contoured continents divided by their total area
+            (1/radians; divide by the Earth's radius for 1/km), or 0 if there are none.
         """
 
         # Get the contoured continents representing the boundary(s) of the reconstructed continent polygons that overlap each other.
@@ -579,13 +613,14 @@ class ContinentContouring(object):
         return total_perimeter / total_area
 
     def get_continent_mask(self, age):
-        """
-        Reconstruct the continents (specified in constructor) and then find the latitude/longitude grid points that are inside them.
+        """Which points of the contouring grid are inside the contoured continents at `age` (Ma).
 
-        The grid spacing of these grid points was specified in the constructor.
-
-        Returns a 2D boolean numpy array of shape (num_latitudes, num_longitudes).
-        Note that when writing to a NetCDF grid file you can convert to floating-point (with "continent_mask.astype('float')").
+        Returns
+        -------
+        numpy.ndarray of bool
+            Of shape ``(num_latitudes, num_longitudes)``, from -90 to 90 and -180 to 180 at
+            the constructor's point spacing. (Convert it to floating point, with
+            ``astype("float")``, to write it to a netCDF grid.)
         """
 
         contoured_continents = self.get_contoured_continents(age)
@@ -593,10 +628,11 @@ class ContinentContouring(object):
         return self.calculate_continent_mask(contoured_continents)
 
     def get_contoured_continents(self, age):
-        """
-        Reconstruct the continents (specified in constructor) and then find their boundaries as contoured continents.
+        """The continents at `age` (Ma), contoured from the reconstructed continental polygons.
 
-        Returns a list of 'ContouredContinent'.
+        Returns
+        -------
+        list of ContouredContinent
         """
 
         reconstructed_continent_polygons = self.get_reconstructed_continent_polygons(
@@ -608,11 +644,13 @@ class ContinentContouring(object):
         )
 
     def get_continent_mask_and_contoured_continents(self, age):
-        """
-        Reconstruct the continents (specified in constructor) and then find both their boundaries as contoured continents and
-        the latitude/longitude grid points that are inside them.
+        """Both :meth:`get_continent_mask` and :meth:`get_contoured_continents` at `age` (Ma).
 
-        Returns a 2-tuple of (a 2D boolean numpy array of shape (num_latitudes, num_longitudes), a list of 'ContouredContinent').
+        Cheaper than calling both, which would contour the continents twice.
+
+        Returns
+        -------
+        tuple of (numpy.ndarray of bool, list of ContouredContinent)
         """
 
         contoured_continents = self.get_contoured_continents(age)
@@ -622,15 +660,13 @@ class ContinentContouring(object):
         return continent_mask, contoured_continents
 
     def get_reconstructed_continent_polygons(self, age):
-        """
-        Reconstruct the continents (specified in constructor).
+        """The continental polygons reconstructed to `age` (Ma), not contoured (so they can overlap).
 
-        Note that these are just the original continent polygons (but reconstructed).
-        They are NOT contoured, so they can still overlap/abutt each other.
-
-        Returns a list of 2-tuple ('pygplates.PolygonOnSphere', 'pygplates.ReconstructedFeatureGeometry') where
-        the polygon is obtained from the reconstructed feature geometry.
-        The reconstructed feature geometry can be used to query the associated 'pygplates.Feature' and its properties.
+        Returns
+        -------
+        list of tuple of (pygplates.PolygonOnSphere, pygplates.ReconstructedFeatureGeometry)
+            Each reconstructed polygon, with the reconstructed feature geometry it came from
+            (whose feature gives its properties).
         """
 
         # Reconstruct static continental polygons.
@@ -657,29 +693,30 @@ class ContinentContouring(object):
         ]
 
     def calculate_continent_mask(self, contoured_continents):
-        """
-        Find the latitude/longitude grid points that are inside the specified contoured continents.
+        """Which points of the contouring grid are inside any of `contoured_continents`.
 
-        The grid spacing of these grid points was specified in the constructor.
-
-        Returns a 2D boolean numpy array of shape (num_latitudes, num_longitudes).
-        Note that when writing to a NetCDF grid file you can convert to floating-point (with "continent_mask.astype('float')").
+        Returns
+        -------
+        numpy.ndarray of bool
+            Of shape ``(num_latitudes, num_longitudes)``, as :meth:`get_continent_mask`.
         """
 
         return self._find_grid_points_inside_contoured_continents(contoured_continents)
 
     def calculate_contoured_continents(self, continent_polygons, age=0):
-        """
-        Find the boundaries of the specified (potentially overlapping/abutting) continent polygons as contoured continents.
+        """Contour `continent_polygons` (which can overlap or abut) into continents.
 
-        Note that each continent polygon should be a 2-tuple ('pygplates.PolygonOnSphere', 'pygplates.ReconstructedFeatureGeometry').
+        Parameters
+        ----------
+        continent_polygons : sequence of tuple of (pygplates.PolygonOnSphere, pygplates.ReconstructedFeatureGeometry)
+            As :meth:`get_reconstructed_continent_polygons` returns them.
+        age : float, default: 0
+            The time (Ma) at which to evaluate thresholds that are functions of time.
 
-        Note that small contoured continent islands with area less than the area threshold will NOT get returned.
-
-        The 'age' is only used to look up the time-dependent thresholds (passed into constructor).
-        If threshold does not vary with time then 'age' does not need to be specified (defaults to present day).
-
-        Returns a list of 'ContouredContinent'.
+        Returns
+        -------
+        list of ContouredContinent
+            Excluding continents smaller than the area threshold.
         """
 
         # time1 = time.time()

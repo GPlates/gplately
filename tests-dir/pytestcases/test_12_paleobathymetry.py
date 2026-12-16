@@ -3571,6 +3571,7 @@ def test_generate_passive_margins(
     assert set(result.keys()) == {
         "continent_contour_features",
         "passive_margin_features",
+        "subduction_zone_features",
         "continent_masks",
     }
     assert len(result["continent_contour_features"]) > 0
@@ -3604,10 +3605,472 @@ def test_generate_passive_margins_output_directory(
 
     assert (output_dir / "continent_contour_features.gpmlz").is_file()
     assert (output_dir / "passive_margin_features.gpmlz").is_file()
+    assert (output_dir / "subduction_zone_features.gpmlz").is_file()
     assert (output_dir / "continent_mask_0.nc").is_file()
 
 
+# -- Thresholds that vary (#462) ------------------------------------------------
+
+
+def _feature_points(feature_collection):
+    return [
+        [point.to_lat_lon() for point in geometry.get_points()]
+        for feature in feature_collection
+        for geometry in feature.get_geometries()
+    ]
+
+
+@pytest.mark.parametrize("nprocs", [1, 2])
+def test_passive_margin_thresholds_can_be_functions(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries, nprocs
+):
+    """A function returning a number gives what the number does, in the same units.
+
+    On two processes too, so the (unpicklable by the standard library) lambdas reach them.
+    """
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    common = dict(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 10.0],
+        point_spacing_degrees=2.0,
+        nprocs=nprocs,
+    )
+    numbers = generate_passive_margins(
+        area_threshold_square_kms=100000.0,
+        buffer_and_gap_distance_kms=200.0,
+        exclusion_area_threshold_square_kms=500000.0,
+        separation_distance_threshold_radians=0.01,
+        **common,
+    )
+    functions = generate_passive_margins(
+        area_threshold_square_kms=lambda time: 100000.0,
+        buffer_and_gap_distance_kms=lambda time, continent, polygons: 200.0,
+        exclusion_area_threshold_square_kms=lambda time: 500000.0,
+        separation_distance_threshold_radians=lambda time: 0.01,
+        **common,
+    )
+    for key in ("continent_contour_features", "passive_margin_features"):
+        assert _feature_points(functions[key]) == _feature_points(numbers[key])
+    # And the buffer made a difference, so the comparison means something.
+    unbuffered = generate_passive_margins(
+        area_threshold_square_kms=100000.0,
+        exclusion_area_threshold_square_kms=500000.0,
+        separation_distance_threshold_radians=0.01,
+        **common,
+    )
+    assert _feature_points(unbuffered["continent_contour_features"]) != _feature_points(
+        numbers["continent_contour_features"]
+    )
+
+
+def test_threshold_functions_are_converted_keeping_their_arguments():
+    """The engine decides what to pass a function by how many arguments it takes."""
+    import inspect
+
+    from gplately.grids.passive_margins import _in_engine_units
+
+    class Schedule:
+        def __call__(self, time, continent, polygons):
+            return 3.0 * time
+
+    for function, arguments in (
+        (lambda time: 2.0 * time, (5.0,)),
+        (lambda time, continent: 2.0 * time, (5.0, None)),
+        (lambda time, continent, polygons: 2.0 * time, (5.0, None, None)),
+        (Schedule(), (5.0, None, None)),
+    ):
+        converted = _in_engine_units("distance_kms", function, 2.0, max_arguments=3)
+        assert len(inspect.signature(converted).parameters) == len(arguments)
+        assert converted(*arguments) == function(*arguments) / 2.0
+    assert _in_engine_units("distance_kms", 6.0, 2.0) == 3.0
+    assert _in_engine_units("distance_kms", None, 2.0) is None
+    # Anything that is a number, as before.
+    import decimal
+
+    assert _in_engine_units("distance_kms", np.array(6.0), 2.0) == 3.0
+    assert _in_engine_units("distance_kms", decimal.Decimal("6"), 2.0) == 3.0
+
+    with pytest.raises(TypeError, match="1 \\(the time\\)"):
+        _in_engine_units("area_kms", lambda time, continent: 1.0, 2.0)
+    with pytest.raises(TypeError, match="1 to 3"):
+        _in_engine_units("distance_kms", lambda a, b, c, d: 1.0, 2.0, max_arguments=3)
+    for bad in (-1.0, float("nan")):
+        with pytest.raises(ValueError, match="must not be negative"):
+            _in_engine_units("distance_kms", bad, 2.0)
+    for bad in (True, "100"):
+        with pytest.raises(TypeError, match="must be a number"):
+            _in_engine_units("distance_kms", bad, 2.0)
+
+    # What a function returns is checked as a number is, when it is called (in radians too).
+    for per_engine_unit in (2.0, 1.0):
+        negative = _in_engine_units("distance_kms", lambda time: -1.0, per_engine_unit)
+        with pytest.raises(ValueError, match="distance_kms's function, at 5.0 Ma"):
+            negative(5.0)
+        not_a_number = _in_engine_units(
+            "distance_kms", lambda time: "x", per_engine_unit
+        )
+        with pytest.raises(TypeError, match="not a number"):
+            not_a_number(5.0)
+
+
+def _simple_paleobathymetry_buffer_and_gap_ramp(ramp_cfg, earth_r):
+    """simple_paleobathymetry's _make_buffer_and_gap_ramp() (generate_continent_contours.py at
+    EarthByte/simple_paleobathymetry 32789a0), transcribed."""
+    pre_rad = math.radians(float(ramp_cfg.get("pre_pangea_distance_degrees", 2.5)))
+    post_rad = math.radians(float(ramp_cfg.get("post_pangea_distance_degrees", 0.0)))
+    pre_time = float(ramp_cfg.get("pre_pangea_time_ma", 300))
+    post_time = float(ramp_cfg.get("post_pangea_time_ma", 250))
+    area_threshold_sr = float(
+        ramp_cfg.get("small_continent_area_threshold_square_kms", 500000)
+    ) / (earth_r * earth_r)
+
+    def buffer_and_gap(time, contoured_continent):
+        if time > pre_time:
+            distance_rad = pre_rad
+        elif time < post_time:
+            distance_rad = post_rad
+        else:
+            interp = float(time - post_time) / (pre_time - post_time)
+            distance_rad = interp * pre_rad + (1 - interp) * post_rad
+
+        area_sr = contoured_continent.get_area()
+        if area_sr < area_threshold_sr:
+            distance_rad *= area_sr / area_threshold_sr
+        return distance_rad
+
+    return buffer_and_gap
+
+
+@pytest.mark.parametrize(
+    "ramp_cfg",
+    [
+        {},
+        {
+            "pre_pangea_time_ma": 1000,
+            "post_pangea_time_ma": 200,
+            "pre_pangea_distance_degrees": 3.0,
+            "post_pangea_distance_degrees": 0.5,
+            "small_continent_area_threshold_square_kms": 1000000,
+        },
+    ],
+)
+def test_buffer_and_gap_ramp_matches_simple_paleobathymetry(ramp_cfg):
+    import pickle
+
+    from gplately import buffer_and_gap_ramp
+
+    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+
+    class Continent:
+        def __init__(self, area_square_kms):
+            self.area_steradians = area_square_kms / earth_radius_km**2
+
+        def get_area(self):
+            return self.area_steradians
+
+    original = _simple_paleobathymetry_buffer_and_gap_ramp(ramp_cfg, earth_radius_km)
+    ramp = buffer_and_gap_ramp(
+        **{
+            name: ramp_cfg[key]
+            for name, key in (
+                ("pre_pangea_time", "pre_pangea_time_ma"),
+                ("post_pangea_time", "post_pangea_time_ma"),
+                ("pre_pangea_distance_degrees", "pre_pangea_distance_degrees"),
+                ("post_pangea_distance_degrees", "post_pangea_distance_degrees"),
+                (
+                    "small_continent_area_threshold_square_kms",
+                    "small_continent_area_threshold_square_kms",
+                ),
+            )
+            if key in ramp_cfg
+        }
+    )
+    # It pickles (with the standard library), and says what it is.
+    ramp = pickle.loads(pickle.dumps(ramp))
+    assert repr(ramp).startswith("buffer_and_gap_ramp(")
+    for time in (
+        0.0,
+        100.0,
+        199.0,
+        200.0,
+        249.0,
+        250.0,
+        275.0,
+        300.0,
+        301.0,
+        999.0,
+        1001.0,
+    ):
+        for area in (1.0e4, 2.5e5, 5.0e5, 8.0e5, 1.0e6, 2.0e7):
+            continent = Continent(area)
+            # In km, for buffer_and_gap_distance_kms.
+            assert ramp(time, continent) / earth_radius_km == pytest.approx(
+                original(time, continent), rel=1e-14, abs=1e-18
+            )
+
+
+def test_buffer_and_gap_ramp_checks_its_values():
+    from gplately import buffer_and_gap_ramp
+
+    with pytest.raises(ValueError, match="must be older"):
+        buffer_and_gap_ramp(pre_pangea_time=250.0, post_pangea_time=250.0)
+    with pytest.raises(ValueError, match="pre_pangea_distance_degrees"):
+        buffer_and_gap_ramp(pre_pangea_distance_degrees=-1.0)
+
+
+def test_passive_margins_take_a_buffer_per_polygon_or_per_continent_not_both(
+    monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    from gplately.grids import passive_margins as passive_margins_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    common = dict(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0],
+        point_spacing_degrees=2.0,
+        nprocs=1,
+    )
+    with pytest.raises(ValueError, match="not both"):
+        generate_passive_margins(
+            buffer_and_gap_distance_kms=100.0,
+            polygon_buffer_and_gap_distance_kms=100.0,
+            **common,
+        )
+    # The ramp scales by a contoured continent's area, so it is not for polygons.
+    with pytest.raises(TypeError, match="pass it as buffer_and_gap_distance_kms"):
+        generate_passive_margins(
+            polygon_buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+            **common,
+        )
+
+    # What the engine is given: the polygon buffer in radians, and no continent buffer.
+    given = []
+
+    class Stop(Exception):
+        pass
+
+    def record(rotation_model, continent_features, **kwargs):
+        given.append(kwargs)
+        raise Stop
+
+    monkeypatch.setattr(passive_margins_module, "ContinentContouring", record)
+    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+    for polygon_buffer in (111.0, lambda time, polygon: 111.0):
+        with pytest.raises(Stop):
+            generate_passive_margins(
+                polygon_buffer_and_gap_distance_kms=polygon_buffer, **common
+            )
+    for kwargs in given:
+        assert kwargs["continent_contouring_buffer_and_gap_distance_radians"] is None
+        polygon_buffer = kwargs["continent_polygon_buffer_and_gap_distance_radians"]
+        if callable(polygon_buffer):
+            polygon_buffer = polygon_buffer(0.0, None)
+        assert polygon_buffer == pytest.approx(111.0 / earth_radius_km)
+    monkeypatch.undo()
+
+    # And the engine takes it.
+    result = generate_passive_margins(
+        polygon_buffer_and_gap_distance_kms=lambda time, polygon: 50.0, **common
+    )
+    assert len(result["continent_contour_features"]) > 0
+
+
+def test_passive_margins_return_the_subduction_zones_that_made_margins_active(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    result = generate_passive_margins(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 10.0],
+        point_spacing_degrees=2.0,
+        time_step=10.0,
+        nprocs=1,
+    )
+    # One feature per subduction zone bounding plates at each time, as
+    # create_passive_margins.py writes them.
+    expected = 0
+    for time in (0.0, 10.0):
+        shared_boundary_sections = []
+        pygplates.resolve_topologies(
+            topology_features,
+            rotation_model,
+            [],
+            time,
+            shared_boundary_sections,
+        )
+        expected += sum(
+            section.get_feature().get_feature_type()
+            == pygplates.FeatureType.gpml_subduction_zone
+            for section in shared_boundary_sections
+        )
+    features = list(result["subduction_zone_features"])
+    assert len(features) == expected > 0
+    # Valid for their own time step, as the contours and margins are.
+    from gplately.grids.passive_margins import _VALID_TIME_EPSILON
+
+    begin, end = features[0].get_valid_time()
+    assert begin == pytest.approx(5.0 - _VALID_TIME_EPSILON)
+    assert end == pytest.approx(-5.0)
+
+
+def test_each_contour_arc_is_tested_against_the_subduction_zones_once():
+    """Finding an active edge and splitting the contour share each arc's test."""
+    from gplately.grids.passive_margins import passive_margin_polylines
+
+    class CountedLines(list):
+        iterations = 0
+
+        def __iter__(self):
+            CountedLines.iterations += 1
+            return super().__iter__()
+
+    # A closed ring of 8 arcs, the last two near a subduction zone.
+    ring = [(0.0, longitude) for longitude in range(0, 80, 10)]
+    contour = pygplates.PolylineOnSphere(ring + [ring[0]])
+    subduction_zone = pygplates.PolylineOnSphere([(-1.0, 65.0), (-1.0, 75.0)])
+    margins = passive_margin_polylines(contour, CountedLines([subduction_zone]), 0.01)
+    assert CountedLines.iterations == 8
+    assert len(margins) == 1
+
+
+def test_gpm_buffer_and_gap_ramp_options():
+    parser = _build_subparser(passive_margins_cmd.add_parser)
+
+    args = parser.parse_args(
+        ["gpm", "outdir", "--buffer-and-gap-ramp", "--ramp-pre-pangea-degrees", "3"]
+    )
+    ramp = passive_margins_cmd._buffer_and_gap(args)
+    assert ramp.pre_pangea_distance_degrees == 3.0
+    # The rest are buffer_and_gap_ramp()'s defaults.
+    assert (ramp.pre_pangea_time, ramp.post_pangea_time) == (300.0, 250.0)
+
+    # A constant distance otherwise.
+    args = parser.parse_args(["gpm", "outdir", "--buffer-and-gap-km", "50"])
+    assert passive_margins_cmd._buffer_and_gap(args) == 50.0
+
+    # Not both; and the ramp's values only with the ramp.
+    with pytest.raises(SystemExit):
+        parser.parse_args(
+            ["gpm", "outdir", "--buffer-and-gap-km", "50", "--buffer-and-gap-ramp"]
+        )
+    args = parser.parse_args(["gpm", "outdir", "--ramp-pre-pangea-time", "400"])
+    with pytest.raises(ValueError, match="--ramp-pre-pangea-time"):
+        passive_margins_cmd._buffer_and_gap(args)
+    # A bad value is reported in terms of the flags.
+    args = parser.parse_args(
+        ["gpm", "outdir", "--buffer-and-gap-ramp", "--ramp-pre-pangea-time", "200"]
+    )
+    with pytest.raises(
+        ValueError, match="--ramp-pre-pangea-time .* older than --ramp-post-pangea-time"
+    ):
+        passive_margins_cmd._buffer_and_gap(args)
+
+
+# -- The contouring engine (ContinentContouring) ----------------------------------
+
+
+def _continent_band(south, north):
+    """Continental polygons covering latitudes `south` to `north` all round the globe."""
+    features = []
+    for west in range(-180, 180, 45):
+        longitudes = np.arange(west, west + 45.5, 1.0)
+        polygon = pygplates.PolygonOnSphere(
+            [(south, lon) for lon in longitudes]
+            + [(north, lon) for lon in longitudes[::-1]]
+        )
+        feature = pygplates.Feature()
+        feature.set_geometry(polygon)
+        feature.set_reconstruction_plate_id(0)
+        features.append(feature)
+    return features
+
+
+@pytest.mark.parametrize(
+    "south, north, continent_polygons, ocean_polygons, inside, outside",
+    [
+        # A cap round the south pole, its contour crossing the dateline: one polygon.
+        (-90.0 + 1e-6, -70.0, 1, 0, [(-80.0, 179.0), (-89.0, 0.0)], [(0.0, 0.0)]),
+        # Bigger than a hemisphere: the globe except two oceanic caps.
+        (-40.0, 70.0, 0, 2, [(0.0, 179.0), (60.0, 0.0)], [(80.0, 0.0), (-60.0, 0.0)]),
+        # A band round the globe, smaller than a hemisphere but on the larger side of both
+        # its contours: likewise the globe except two caps.
+        (-20.0, 20.0, 0, 2, [(0.0, -179.0), (10.0, 90.0)], [(60.0, 0.0), (-60.0, 0.0)]),
+    ],
+)
+def test_continents_that_wrap_round_the_globe_are_contoured(
+    south, north, continent_polygons, ocean_polygons, inside, outside
+):
+    """pyGPlates 1.1 makes a ring's inside its smaller side, which the engine's polygons rely on."""
+    import gplately.ptt.continent_contours as continent_contours_module
+
+    # The engine, from where users find it.
+    assert gplately.ContinentContouring is continent_contours_module.ContinentContouring
+    assert gplately.ContouredContinent is continent_contours_module.ContouredContinent
+
+    contouring = gplately.ContinentContouring(
+        pygplates.RotationModel([]), _continent_band(south, north), 1.0
+    )
+    [continent] = contouring.get_contoured_continents(0.0)
+    assert len(continent.get_continent_polygons()) == continent_polygons
+    assert len(continent.get_ocean_polygons()) == ocean_polygons
+    assert len(continent.get_contours()) == continent_polygons + ocean_polygons
+
+    # Marching squares puts a contour midway between the grid points either side of it, so
+    # half a grid spacing (0.5 degrees) outside the polygons' edges.
+    contoured_south = max(south - 0.5, -90.0)
+    contoured_north = min(north + 0.5, 90.0)
+    contoured_area = (
+        2
+        * math.pi
+        * (
+            math.sin(math.radians(contoured_north))
+            - math.sin(math.radians(contoured_south))
+        )
+    )
+    assert continent.get_area() == pytest.approx(contoured_area, abs=0.005)
+    if ocean_polygons:
+        assert continent.get_area() == pytest.approx(
+            4 * math.pi
+            - sum(polygon.get_area() for polygon in continent.get_ocean_polygons())
+        )
+
+    # Without a spatial tree of the points, which used to fail.
+    points = [pygplates.PointOnSphere(*lat_lon) for lat_lon in inside + outside]
+    assert list(continent.are_points_inside(points)) == [True] * len(inside) + [
+        False
+    ] * len(outside)
+
+
+def test_contouring_reads_continental_polygons_from_files_once(tmp_path):
+    """Not at every time they are reconstructed."""
+    filename = str(tmp_path / "continents.gpml")
+    pygplates.FeatureCollection(_continent_band(-20.0, 20.0)).write(filename)
+    contouring = gplately.ContinentContouring(
+        pygplates.RotationModel([]), filename, 2.0
+    )
+    assert len(contouring.continent_features) == 8
+    assert all(
+        isinstance(feature, pygplates.Feature)
+        for feature in contouring.continent_features
+    )
+    [continent] = contouring.get_contoured_continents(0.0)
+    assert len(continent.get_ocean_polygons()) == 2
+
+
 def test_public_api_exports_passive_margins():
+    from gplately.grids import passive_margins as passive_margins_module
+
+    _assert_public("buffer_and_gap_ramp")
+    assert "buffer_and_gap_ramp" in passive_margins_module.__all__
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
 
@@ -4108,6 +4571,8 @@ def test_generate_passive_margins_parser_defaults():
     assert args.point_spacing == 0.25
     assert args.area_threshold_km2 == 0.0
     assert args.buffer_and_gap_km == 0.0
+    assert args.buffer_and_gap_ramp is False
+    assert args.pre_pangea_time is None
     assert args.exclusion_area_threshold_km2 == 800000.0
     assert args.max_distance_active_margin_km == 500.0
     assert args.anchor_plate_id is None

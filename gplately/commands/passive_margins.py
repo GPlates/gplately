@@ -16,18 +16,88 @@
 #
 
 import argparse
+import inspect
 import logging
 
 from plate_model_manager import PlateModelManager
 
-from ..grids.passive_margins import generate_passive_margins
+from ..grids.passive_margins import buffer_and_gap_ramp, generate_passive_margins
 from .sediment_thickness import _add_parallel_arguments, _time_range
 
 _logger = logging.getLogger("gplately")
 
 
+# The --ramp-* options: flag, destination (and buffer_and_gap_ramp() parameter), help, default.
+_RAMP_OPTIONS = [
+    (
+        "--ramp-pre-pangea-time",
+        "pre_pangea_time",
+        "the time (Ma) before which the pre-Pangea distance applies",
+        inspect.signature(buffer_and_gap_ramp).parameters["pre_pangea_time"].default,
+    ),
+    (
+        "--ramp-post-pangea-time",
+        "post_pangea_time",
+        "the time (Ma) after which the post-Pangea distance applies",
+        inspect.signature(buffer_and_gap_ramp).parameters["post_pangea_time"].default,
+    ),
+    (
+        "--ramp-pre-pangea-degrees",
+        "pre_pangea_distance_degrees",
+        "the buffer/gap distance (degrees) before Pangea",
+        inspect.signature(buffer_and_gap_ramp)
+        .parameters["pre_pangea_distance_degrees"]
+        .default,
+    ),
+    (
+        "--ramp-post-pangea-degrees",
+        "post_pangea_distance_degrees",
+        "the buffer/gap distance (degrees) after Pangea",
+        inspect.signature(buffer_and_gap_ramp)
+        .parameters["post_pangea_distance_degrees"]
+        .default,
+    ),
+    (
+        "--ramp-small-continent-area-km2",
+        "small_continent_area_threshold_square_kms",
+        "the area (km^2) below which a continent's distance is reduced in proportion",
+        inspect.signature(buffer_and_gap_ramp)
+        .parameters["small_continent_area_threshold_square_kms"]
+        .default,
+    ),
+]
+
+
+def _buffer_and_gap(args):
+    """The buffer/gap distance --buffer-and-gap-km or --buffer-and-gap-ramp asks for."""
+    ramp_values = {
+        dest: getattr(args, dest)
+        for _, dest, _, _ in _RAMP_OPTIONS
+        if getattr(args, dest) is not None
+    }
+    if not args.buffer_and_gap_ramp:
+        if ramp_values:
+            raise ValueError(
+                "The --ramp-* options need --buffer-and-gap-ramp: "
+                + ", ".join(
+                    flag for flag, dest, _, _ in _RAMP_OPTIONS if dest in ramp_values
+                )
+            )
+        return args.buffer_and_gap_km
+    try:
+        return buffer_and_gap_ramp(**ramp_values)
+    except ValueError as error:
+        # In the terms of the command line.
+        message = str(error)
+        for flag, dest, _, _ in _RAMP_OPTIONS:
+            message = message.replace(dest, flag)
+        raise ValueError(message) from None
+
+
 def _run_generate_passive_margins(args):
     times = _time_range(args.min_time, args.max_time, args.time_step)
+    # Checked before anything is loaded.
+    buffer_and_gap_distance_kms = _buffer_and_gap(args)
 
     plate_model = None
     if args.model_name:
@@ -82,7 +152,7 @@ def _run_generate_passive_margins(args):
         times=times,
         point_spacing_degrees=args.point_spacing,
         area_threshold_square_kms=args.area_threshold_km2,
-        buffer_and_gap_distance_kms=args.buffer_and_gap_km,
+        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
         exclusion_area_threshold_square_kms=args.exclusion_area_threshold_km2,
         max_distance_of_subduction_from_active_margin_kms=args.max_distance_active_margin_km,
         anchor_plate_id=args.anchor_plate_id or 0,
@@ -92,7 +162,10 @@ def _run_generate_passive_margins(args):
         nprocs=args.nprocs,
         max_memory_usage_in_gb=args.max_memory_usage_in_gb,
     )
-    _logger.info(f"Passive margins written to {args.output_dir}")
+    _logger.info(
+        f"Passive margins, continent contours and subduction zones written to "
+        f"{args.output_dir}"
+    )
 
 
 def add_parser(parser):
@@ -217,7 +290,8 @@ def add_parser(parser):
         dest="area_threshold_km2",
         help="exclude contoured continents smaller than this (km^2); default: 0",
     )
-    cmd.add_argument(
+    buffer_and_gap = cmd.add_mutually_exclusive_group()
+    buffer_and_gap.add_argument(
         "--buffer-and-gap-km",
         metavar="buffer_and_gap_km",
         type=float,
@@ -226,6 +300,26 @@ def add_parser(parser):
         help="expand continents ocean-ward by this distance (km) before contouring; "
         "default: 0",
     )
+    buffer_and_gap.add_argument(
+        "--buffer-and-gap-ramp",
+        action="store_true",
+        dest="buffer_and_gap_ramp",
+        help="instead, a buffer/gap distance that ramps down through Pangea's assembly, "
+        "for deep-time runs (simple_paleobathymetry's buffer_and_gap_mode: ramp): see "
+        "the --ramp-* options for its values",
+    )
+    for flag, dest, help_text, default in _RAMP_OPTIONS:
+        cmd.add_argument(
+            flag,
+            # Its units.
+            metavar=(
+                flag.rsplit("-", 1)[-1] if flag.endswith(("degrees", "km2")) else "ma"
+            ),
+            type=float,
+            default=None,
+            dest=dest,
+            help=f"with --buffer-and-gap-ramp, {help_text}; default: {default:g}",
+        )
     cmd.add_argument(
         "--exclusion-area-threshold-km2",
         metavar="exclusion_area_threshold_km2",
