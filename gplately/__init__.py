@@ -68,6 +68,7 @@ from .grids.sediment_thickness import (
 )
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
 from .grids.passive_margins import (
+    buffer_and_gap_ramp,
     passive_margin_polylines,
     generate_passive_margins,
 )
@@ -176,6 +177,7 @@ __all__ = [
     "generate_input_points_grid",
     "generate_distance_grids",
     "generate_passive_margins",
+    "buffer_and_gap_ramp",
     "passive_margin_polylines",
     "generate_sediment_thickness_grids",
     "dutkiewicz_2017_sediment_thickness",
@@ -197,7 +199,9 @@ def __getattr__(name):
         import warnings
         from .grids.topology_seafloor_grid import SEAFLOOR_GRID_DEPRECATION_MESSAGE
 
-        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
+        warnings.warn(
+            SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2
+        )
         return TopologySeafloorGrid
     # 'gplately.oceans' is in 'sys.modules' (above), but importing it that way doesn't make it an attribute.
     if name == "oceans":
