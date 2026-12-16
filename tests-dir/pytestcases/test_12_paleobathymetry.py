@@ -3945,6 +3945,81 @@ def test_gpm_buffer_and_gap_ramp_options():
         passive_margins_cmd._buffer_and_gap(args)
 
 
+# -- The contouring engine (ContinentContouring) ----------------------------------
+
+
+def _continent_band(south, north):
+    """Continental polygons covering latitudes `south` to `north` all round the globe."""
+    features = []
+    for west in range(-180, 180, 45):
+        longitudes = np.arange(west, west + 45.5, 1.0)
+        polygon = pygplates.PolygonOnSphere(
+            [(south, lon) for lon in longitudes]
+            + [(north, lon) for lon in longitudes[::-1]]
+        )
+        feature = pygplates.Feature()
+        feature.set_geometry(polygon)
+        feature.set_reconstruction_plate_id(0)
+        features.append(feature)
+    return features
+
+
+@pytest.mark.parametrize(
+    "south, north, continent_polygons, ocean_polygons, inside, outside",
+    [
+        # A cap round the south pole, its contour crossing the dateline: one polygon.
+        (-90.0 + 1e-6, -70.0, 1, 0, [(-80.0, 179.0), (-89.0, 0.0)], [(0.0, 0.0)]),
+        # Bigger than a hemisphere: the globe except two oceanic caps.
+        (-40.0, 70.0, 0, 2, [(0.0, 179.0), (60.0, 0.0)], [(80.0, 0.0), (-60.0, 0.0)]),
+        # A band round the globe, smaller than a hemisphere but on the larger side of both
+        # its contours: likewise the globe except two caps.
+        (-20.0, 20.0, 0, 2, [(0.0, -179.0), (10.0, 90.0)], [(60.0, 0.0), (-60.0, 0.0)]),
+    ],
+)
+def test_continents_that_wrap_round_the_globe_are_contoured(
+    south, north, continent_polygons, ocean_polygons, inside, outside
+):
+    """pyGPlates 1.1 makes a ring's inside its smaller side, which the engine's polygons rely on."""
+    import gplately.ptt.continent_contours as continent_contours_module
+
+    # The engine, from where users find it.
+    assert gplately.ContinentContouring is continent_contours_module.ContinentContouring
+    assert gplately.ContouredContinent is continent_contours_module.ContouredContinent
+
+    contouring = gplately.ContinentContouring(
+        pygplates.RotationModel([]), _continent_band(south, north), 1.0
+    )
+    [continent] = contouring.get_contoured_continents(0.0)
+    assert len(continent.get_continent_polygons()) == continent_polygons
+    assert len(continent.get_ocean_polygons()) == ocean_polygons
+    assert len(continent.get_contours()) == continent_polygons + ocean_polygons
+
+    # Marching squares puts a contour midway between the grid points either side of it, so
+    # half a grid spacing (0.5 degrees) outside the polygons' edges.
+    contoured_south = max(south - 0.5, -90.0)
+    contoured_north = min(north + 0.5, 90.0)
+    contoured_area = (
+        2
+        * math.pi
+        * (
+            math.sin(math.radians(contoured_north))
+            - math.sin(math.radians(contoured_south))
+        )
+    )
+    assert continent.get_area() == pytest.approx(contoured_area, abs=0.005)
+    if ocean_polygons:
+        assert continent.get_area() == pytest.approx(
+            4 * math.pi
+            - sum(polygon.get_area() for polygon in continent.get_ocean_polygons())
+        )
+
+    # Without a spatial tree of the points, which used to fail.
+    points = [pygplates.PointOnSphere(*lat_lon) for lat_lon in inside + outside]
+    assert list(continent.are_points_inside(points)) == [True] * len(inside) + [
+        False
+    ] * len(outside)
+
+
 def test_public_api_exports_passive_margins():
     _assert_public("buffer_and_gap_ramp")
     for name in ("generate_passive_margins", "passive_margin_polylines"):

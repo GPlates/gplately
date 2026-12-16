@@ -93,6 +93,7 @@ from .grids.isochron_seafloor_grid import IsochronSeafloorGrid, OutputScalarType
 
 from .plot import PlotTopologies
 from .points import Points
+from .ptt.continent_contours import ContinentContouring, ContouredContinent
 from .ptt.resolve_topologies import (
     resolve_topological_snapshot,
     resolve_topological_snapshot_into_features,
@@ -154,6 +155,8 @@ __all__ = [
     "IsochronSeafloorGrid",
     "TopologySeafloorGrid",
     # other classes
+    "ContinentContouring",
+    "ContouredContinent",
     "PlateModel",
     "PlateModelManager",
     "PresentDayRasterManager",

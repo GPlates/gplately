@@ -20,7 +20,7 @@
 A port of `simple_paleobathymetry
 <https://github.com/EarthByte/simple_paleobathymetry>`__'s
 ``generate_continent_contours.py``, built entirely on gplately's own continent-contouring
-engine (:class:`gplately.ptt.continent_contours.ContinentContouring`). See `gplately#446
+engine (:class:`gplately.ContinentContouring`). See `gplately#446
 <https://github.com/GPlates/gplately/issues/446>`__.
 
 The same use case exists in EarthByte's `continent-contouring
@@ -39,7 +39,7 @@ parameter defaults here likewise follow the `paleobathymetry-workflow
 defensible against that set, and differ from ``create_passive_margins.py``'s.
 
 For each requested time, reconstructed continental polygons are contoured into continents
-(:class:`gplately.ptt.continent_contours.ContouredContinent` -- see that engine); each contour
+(:class:`gplately.ContouredContinent` -- see that engine); each contour
 is then split into **passive margin** segments by removing the parts that lie close to a
 subduction zone (those are **active** margins). This is also what
 `simple_paleobathymetry <https://github.com/EarthByte/simple_paleobathymetry>`__ uses as its
@@ -52,7 +52,7 @@ margins that existed in the past but not at present day.
 * :func:`passive_margin_polylines` -- split one continent-contour polyline into its
   passive-margin segments (the core "use case" logic).
 * :func:`generate_passive_margins` -- the full driver: contour continents through time and
-  split each contour, using :class:`gplately.ptt.continent_contours.ContinentContouring`.
+  split each contour, using :class:`gplately.ContinentContouring`.
 * :func:`buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's
   assembly, for deep-time runs.
 """
@@ -108,7 +108,7 @@ def passive_margin_polylines(
     ----------
     contour_polyline : pygplates.PolylineOnSphere
         One contour of a contoured continent (see
-        :meth:`gplately.ptt.continent_contours.ContouredContinent.get_contours`).
+        :meth:`gplately.ContouredContinent.get_contours`).
     subduction_zone_lines : sequence of pygplates.GeometryOnSphere
         Resolved subduction-zone geometries at the same reconstruction time.
     max_distance_radians : float
@@ -223,7 +223,7 @@ def generate_passive_margins(
     distances, by continent or polygon). They are given in km and km² (the separation
     distance in radians), as in *simple_paleobathymetry*, and a function returns the same
     units. They are converted to radians and steradians, the units of
-    :class:`gplately.ptt.continent_contours.ContinentContouring`, with the Earth's mean radius
+    :class:`gplately.ContinentContouring`, with the Earth's mean radius
     (:data:`pygplates.Earth.mean_radius_in_kms`, 6371.009 km).
 
     Parameters
@@ -232,7 +232,7 @@ def generate_passive_margins(
         The rotation model.
     continent_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The continental polygons (or cratons) to contour -- *not* COB line segments or
-        boundaries; see :class:`gplately.ptt.continent_contours.ContinentContouring`.
+        boundaries; see :class:`gplately.ContinentContouring`.
     topological_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The topological plate boundary / network features, used to resolve subduction zones
         (which mark active margins) at each time.
@@ -247,7 +247,7 @@ def generate_passive_margins(
         Expand each contoured continent ocean-ward by this distance (also closing small gaps
         between nearby continents) before contouring. None, the default, is no buffer. A
         function takes the time (Ma), and optionally the contoured continent
-        (:class:`gplately.ptt.continent_contours.ContouredContinent`), and optionally a list of
+        (:class:`gplately.ContouredContinent`), and optionally a list of
         the ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (whose features give
         their plate IDs). :func:`buffer_and_gap_ramp` makes one that ramps down through Pangea's
         assembly, for deep-time runs.
@@ -262,9 +262,8 @@ def generate_passive_margins(
         (Ma).
     separation_distance_threshold_radians : float or callable, optional
         Continental polygons closer than this are merged into the same continent. A function
-        takes the time (Ma). Defaults to
-        :data:`gplately.ptt.continent_contours.DEFAULT_CONTINENT_SEPARATION_DISTANCE_THRESHOLD_RADIANS`
-        (a small numerical-tolerance value) if not given.
+        takes the time (Ma). Defaults to :class:`gplately.ContinentContouring`'s default,
+        1e-4 radians (about 0.6 km), a numerical tolerance for polygons that abut.
     max_distance_of_subduction_from_active_margin_kms : float, default: 500.0
         A contour segment within this distance of a subduction zone is an active margin;
         everything else is a passive margin (see :func:`passive_margin_polylines`).
