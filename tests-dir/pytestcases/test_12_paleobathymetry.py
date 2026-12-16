@@ -3687,17 +3687,33 @@ def test_threshold_functions_are_converted_keeping_their_arguments():
         assert converted(*arguments) == function(*arguments) / 2.0
     assert _in_engine_units("distance_kms", 6.0, 2.0) == 3.0
     assert _in_engine_units("distance_kms", None, 2.0) is None
-    # Radians already: the function itself.
-    separation = lambda time: 0.1  # noqa: E731
-    assert _in_engine_units("separation", separation, 1.0) is separation
+    # Anything that is a number, as before.
+    import decimal
+
+    assert _in_engine_units("distance_kms", np.array(6.0), 2.0) == 3.0
+    assert _in_engine_units("distance_kms", decimal.Decimal("6"), 2.0) == 3.0
 
     with pytest.raises(TypeError, match="1 \\(the time\\)"):
         _in_engine_units("area_kms", lambda time, continent: 1.0, 2.0)
     with pytest.raises(TypeError, match="1 to 3"):
         _in_engine_units("distance_kms", lambda a, b, c, d: 1.0, 2.0, max_arguments=3)
-    for bad in (-1.0, float("nan"), True, "100"):
+    for bad in (-1.0, float("nan")):
         with pytest.raises(ValueError, match="must not be negative"):
             _in_engine_units("distance_kms", bad, 2.0)
+    for bad in (True, "100"):
+        with pytest.raises(TypeError, match="must be a number"):
+            _in_engine_units("distance_kms", bad, 2.0)
+
+    # What a function returns is checked as a number is, when it is called (in radians too).
+    for per_engine_unit in (2.0, 1.0):
+        negative = _in_engine_units("distance_kms", lambda time: -1.0, per_engine_unit)
+        with pytest.raises(ValueError, match="distance_kms's function, at 5.0 Ma"):
+            negative(5.0)
+        not_a_number = _in_engine_units(
+            "distance_kms", lambda time: "x", per_engine_unit
+        )
+        with pytest.raises(TypeError, match="not a number"):
+            not_a_number(5.0)
 
 
 def _simple_paleobathymetry_buffer_and_gap_ramp(ramp_cfg, earth_r):
@@ -3826,6 +3842,12 @@ def test_passive_margins_take_a_buffer_per_polygon_or_per_continent_not_both(
             polygon_buffer_and_gap_distance_kms=100.0,
             **common,
         )
+    # The ramp scales by a contoured continent's area, so it is not for polygons.
+    with pytest.raises(TypeError, match="pass it as buffer_and_gap_distance_kms"):
+        generate_passive_margins(
+            polygon_buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+            **common,
+        )
 
     # What the engine is given: the polygon buffer in radians, and no continent buffer.
     given = []
@@ -3943,6 +3965,14 @@ def test_gpm_buffer_and_gap_ramp_options():
     args = parser.parse_args(["gpm", "outdir", "--ramp-pre-pangea-time", "400"])
     with pytest.raises(ValueError, match="--ramp-pre-pangea-time"):
         passive_margins_cmd._buffer_and_gap(args)
+    # A bad value is reported in terms of the flags.
+    args = parser.parse_args(
+        ["gpm", "outdir", "--buffer-and-gap-ramp", "--ramp-pre-pangea-time", "200"]
+    )
+    with pytest.raises(
+        ValueError, match="--ramp-pre-pangea-time .* older than --ramp-post-pangea-time"
+    ):
+        passive_margins_cmd._buffer_and_gap(args)
 
 
 # -- The contouring engine (ContinentContouring) ----------------------------------
@@ -4020,8 +4050,27 @@ def test_continents_that_wrap_round_the_globe_are_contoured(
     ] * len(outside)
 
 
+def test_contouring_reads_continental_polygons_from_files_once(tmp_path):
+    """Not at every time they are reconstructed."""
+    filename = str(tmp_path / "continents.gpml")
+    pygplates.FeatureCollection(_continent_band(-20.0, 20.0)).write(filename)
+    contouring = gplately.ContinentContouring(
+        pygplates.RotationModel([]), filename, 2.0
+    )
+    assert len(contouring.continent_features) == 8
+    assert all(
+        isinstance(feature, pygplates.Feature)
+        for feature in contouring.continent_features
+    )
+    [continent] = contouring.get_contoured_continents(0.0)
+    assert len(continent.get_ocean_polygons()) == 2
+
+
 def test_public_api_exports_passive_margins():
+    from gplately.grids import passive_margins as passive_margins_module
+
     _assert_public("buffer_and_gap_ramp")
+    assert "buffer_and_gap_ramp" in passive_margins_module.__all__
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
 

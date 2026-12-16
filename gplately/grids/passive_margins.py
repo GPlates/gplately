@@ -61,9 +61,9 @@ import inspect
 import itertools
 import logging
 import math
-import numbers
 import os
 
+import numpy as np
 import pygplates
 
 from ._grids import write_netcdf_grid
@@ -86,7 +86,11 @@ logger = logging.getLogger("gplately")
 # sets of margins drawn on top of each other at every interval boundary.
 _VALID_TIME_EPSILON = 1e-4
 
-__all__ = ["passive_margin_polylines", "generate_passive_margins"]
+__all__ = [
+    "passive_margin_polylines",
+    "generate_passive_margins",
+    "buffer_and_gap_ramp",
+]
 
 # A contouring process's memory, generously: measured with Muller et al. (2019) at 0.25 degree
 # spacing, a process peaks at about 0.6 GB -- about 0.3 GB for Python, gplately and the
@@ -370,6 +374,12 @@ def generate_passive_margins(
             "Give buffer_and_gap_distance_kms (per contoured continent) or "
             "polygon_buffer_and_gap_distance_kms (per continental polygon), not both."
         )
+    if isinstance(polygon_buffer_and_gap_distance_kms, _BufferAndGapRamp):
+        raise TypeError(
+            "buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
+            "by a continent's area): pass it as buffer_and_gap_distance_kms, not "
+            "polygon_buffer_and_gap_distance_kms."
+        )
     radians = earth_radius_km
     steradians = earth_radius_km * earth_radius_km
     # Omitted rather than passed as None when unset, and it has to stay that way: the
@@ -503,7 +513,9 @@ def generate_passive_margins(
         ) in chunk_result:
             continent_masks[time] = continent_mask
             # One feature per subduction zone, with the parts of it that bound plates at this
-            # time, as create_passive_margins.py writes them.
+            # time. As create_passive_margins.py writes them (to show which margins were
+            # active, for checking): plain features, without the subduction zone's type,
+            # name or polarity.
             for subduction_zone_lines in subduction_zone_sections:
                 subduction_zone_feature = pygplates.Feature()
                 subduction_zone_feature.set_geometry(subduction_zone_lines)
@@ -682,50 +694,68 @@ def _in_engine_units(name, value, per_engine_unit, max_arguments=1):
     """`value` (a number, or a function returning one) in ContinentContouring's units.
 
     `per_engine_unit` is how many of `value`'s units make one of the engine's (km per radian,
-    say). A function is wrapped to convert what it returns, keeping its number of arguments,
-    which the engine reads to decide what to pass it.
+    say). A function is wrapped to check and convert what it returns, keeping its number of
+    arguments, which the engine reads to decide what to pass it.
     """
     if value is None:
         return None
-    if callable(value):
-        try:
-            num_arguments = len(inspect.signature(value).parameters)
-        except (TypeError, ValueError):
-            raise TypeError(
-                f"{name} is a function whose arguments cannot be told (from its signature)."
-            ) from None
-        if not 1 <= num_arguments <= max_arguments:
-            raise TypeError(
-                f"{name} is a function of {num_arguments} argument(s), not "
-                + ("1 (the time)." if max_arguments == 1 else f"1 to {max_arguments}.")
-            )
-        if per_engine_unit == 1.0:
-            return value
-        if num_arguments == 1:
-
-            def converted(time):
-                return value(time) / per_engine_unit
-
-        elif num_arguments == 2:
-
-            def converted(time, second):
-                return value(time, second) / per_engine_unit
-
-        else:
-
-            def converted(time, second, third):
-                return value(time, second, third) / per_engine_unit
-
-        return converted
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, numbers.Real)
-        or not (math.isfinite(value) and value >= 0)
-    ):
-        raise ValueError(
-            f"{name} must not be negative (a number, or a function), not {value!r}."
+    if not callable(value):
+        return _non_negative_number(name, value) / per_engine_unit
+    try:
+        num_arguments = len(inspect.signature(value).parameters)
+    except (TypeError, ValueError):
+        raise TypeError(
+            f"{name} is a function whose arguments cannot be told (from its signature)."
+        ) from None
+    if not 1 <= num_arguments <= max_arguments:
+        raise TypeError(
+            f"{name} is a function of {num_arguments} argument(s), not "
+            + ("1 (the time)." if max_arguments == 1 else f"1 to {max_arguments}.")
         )
-    return value / per_engine_unit
+
+    def checked(result, time):
+        return _non_negative_number(name, result, time) / per_engine_unit
+
+    if num_arguments == 1:
+
+        def converted(time):
+            return checked(value(time), time)
+
+    elif num_arguments == 2:
+
+        def converted(time, second):
+            return checked(value(time, second), time)
+
+    else:
+
+        def converted(time, second, third):
+            return checked(value(time, second, third), time)
+
+    return converted
+
+
+def _non_negative_number(name, value, time=None):
+    """`value` as a float, if it is a non-negative number (`time` if a function returned it)."""
+    what = name if time is None else f"{name}'s function, at {time} Ma,"
+    number = None
+    if not isinstance(value, (bool, np.bool_, str, bytes)):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            pass
+    if number is None:
+        raise TypeError(
+            f"{name} must be a number, or a function returning one, not {value!r}."
+            if time is None
+            else f"{what} returned {value!r}, not a number."
+        )
+    if not (math.isfinite(number) and number >= 0):
+        raise ValueError(
+            f"{name} must not be negative, not {value!r}."
+            if time is None
+            else f"{what} returned {value!r}, which must not be negative."
+        )
+    return number
 
 
 def _contour_times(setup, times):

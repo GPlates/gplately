@@ -344,7 +344,10 @@ class ContinentContouring(object):
     ):
 
         self.rotation_model = pygplates.RotationModel(rotation_model_or_features)
-        self.continent_features = continent_features
+        # Loaded once, rather than (if filenames) at every time they are reconstructed.
+        self.continent_features = pygplates.FeaturesFunctionArgument(
+            continent_features
+        ).get_features()
 
         if continent_contouring_area_threshold_steradians:
             # Convert area threshold to a function of time, if not already a function.

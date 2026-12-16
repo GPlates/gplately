@@ -65,6 +65,7 @@
 * *(pending)* Improved seafloor seed-point reconstruction algorithm — naturally deactivates seed points at convergent boundaries without empirical velocity/distance thresholds ([#413](https://github.com/GPlates/gplately/pull/413)).
 * ~~*(pending)* Continental polygon deformation support in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)).~~ Not in this release.
 * Paleobathymetry from seafloor age grids, ported from EarthByte's [simple_paleobathymetry](https://github.com/EarthByte/simple_paleobathymetry) workflow ([#449](https://github.com/GPlates/gplately/pull/449)). `simple_paleobathymetry()` (CLI: `gplately paleobathymetry`) runs it end to end, and its parts are also available on their own: age to basement depth, distance-to-passive-margin and sediment-thickness grids (`generate-distance-grids`, `generate-sediment-grids`), dynamically contoured passive margins (`generate-passive-margins`), and, with pyBacktrack installed, merging in the paleobathymetry of ocean floor that has since been subducted.
+* Continent contouring is documented, as `gplately.ContinentContouring` and `gplately.ContouredContinent` (from `gplately.ptt.continent_contours`), and gives continents as polygons as well as contours. `generate_passive_margins()`'s thresholds can vary with time, as in EarthByte's `create_passive_margins.py`, including simple_paleobathymetry's deep-time buffer/gap ramp (`buffer_and_gap_ramp()`, `gplately gpm --buffer-and-gap-ramp`), and it also returns the subduction zones that make margins active ([#462](https://github.com/GPlates/gplately/issues/462)).
 
 ### Bug Fixes (draft — to be expanded)
 
@@ -73,6 +74,7 @@
 
 ### Other Changes
 
+* `ContinentContouring`'s first parameter is renamed from `rotaton_model_or_features` (a misspelling) to `rotation_model_or_features`. Code that passes it by name needs the new name.
 * Adds joblib and psutil as dependencies, used by the paleobathymetry workflow to run in parallel within a memory limit.
 * Requires pyGPlates 1.1.0 or later. With conda, GPlately now needs Python 3.12 or later (conda-forge's rasterio can't be installed with pyGPlates 1.1 on earlier Pythons); with pip, Python 3.10 or later, as before.
 

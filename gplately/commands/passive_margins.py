@@ -84,7 +84,14 @@ def _buffer_and_gap(args):
                 )
             )
         return args.buffer_and_gap_km
-    return buffer_and_gap_ramp(**ramp_values)
+    try:
+        return buffer_and_gap_ramp(**ramp_values)
+    except ValueError as error:
+        # In the terms of the command line.
+        message = str(error)
+        for flag, dest, _, _ in _RAMP_OPTIONS:
+            message = message.replace(dest, flag)
+        raise ValueError(message) from None
 
 
 def _run_generate_passive_margins(args):
