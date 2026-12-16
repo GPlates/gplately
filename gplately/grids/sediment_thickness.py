@@ -823,10 +823,12 @@ def _choose_distance_tasks(
     if not plan.fits:
         logger.warning(
             "Step 2 may exceed the memory limit (%.1f GB): even one age grid per task, on one "
-            "process, needs about %.1f GB. Raise max_memory_usage_in_gb (--max-memory-gb), "
-            "or use a coarser internal_grid_spacing.",
+            "process, needs about %.1f GB, where %.1f GB is left (besides what this process "
+            "uses and holds). Raise max_memory_usage_in_gb (--max-memory-gb), or use a "
+            "coarser internal_grid_spacing.",
             limit_bytes / 1e9,
-            (plan.task_bytes + parent_bytes) / 1e9,
+            plan.task_bytes / 1e9,
+            budget_bytes / 1e9,
         )
 
     entries = [(filename, time) for filename, time, _ in age_grid_point_counts]

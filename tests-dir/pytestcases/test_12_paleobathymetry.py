@@ -1654,6 +1654,27 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
     ]
 
 
+def test_step_2_warns_when_even_one_age_grid_on_one_process_may_not_fit(
+    monkeypatch, gplately_caplog
+):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.utils import compute_resources
+
+    monkeypatch.setattr(
+        sediment_thickness_module,
+        "_measure_task_memory",
+        lambda setup, filename, time: (1e9, 1.4e9, 120.0, 650.0),
+    )
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(3)]
+    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+        {}, counts, 1, 0.1, num_points=260_000, num_output_points=0
+    )
+    assert not plan.fits
+    assert sum(len(task) for task in tasks) == 3
+    assert "Step 2 may exceed the memory limit (0.1 GB)" in gplately_caplog.text
+
+
 # -- What the process may use ---------------------------------------------------
 
 
@@ -1754,6 +1775,35 @@ def test_the_memory_available_is_the_smallest_of_the_limits(tmp_path):
 
 
 # -- Contouring in parallel ------------------------------------------------------
+
+
+def test_passive_margins_count_the_masks_they_keep_against_the_limit(
+    monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    from gplately.utils import compute_resources
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    reserved = []
+
+    class Stop(Exception):
+        pass
+
+    def record(max_memory_usage_in_gb, reserve_bytes=0):
+        reserved.append(reserve_bytes)
+        raise Stop
+
+    monkeypatch.setattr(compute_resources, "memory_limit_and_budget_bytes", record)
+    with pytest.raises(Stop):
+        generate_passive_margins(
+            rotation_model=rotation_model,
+            continent_features=continental_polygons,
+            topological_features=topology_features,
+            times=[0.0, 1.0, 2.0],
+            point_spacing_degrees=2.0,
+        )
+    # One byte per point of the 2-degree grid, per time.
+    assert reserved == [181 * 91 * 3]
 
 
 def test_passive_margins_contoured_in_worker_processes_equal_those_contoured_here(
@@ -2522,7 +2572,7 @@ def test_pybacktrack_is_called_on_consecutive_chunks_of_the_times(monkeypatch):
     pybacktrack = _FakePyBacktrack(monkeypatch)
     planned = []
 
-    def plan(times, grid_spacing, max_workers, budget_bytes):
+    def plan(times, grid_spacing, max_workers, budget_bytes, **kwargs):
         planned.append((times, max_workers))
         # Two times per call, on three workers.
         return [times[0:2], times[2:4], times[4:]], 3, True
@@ -2618,6 +2668,76 @@ def test_pybacktrack_arguments_set_here_are_those_passed(monkeypatch):
     assert passed == [set(module._PYBACKTRACK_ARGUMENTS_SET_HERE)]
 
 
+def test_pybacktracks_points_are_all_assumed_with_another_sediment_thickness_grid(
+    monkeypatch,
+):
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    _FakePyBacktrack(monkeypatch)
+    fractions = []
+
+    def plan(times, grid_spacing, max_workers, budget_bytes, point_fraction):
+        fractions.append(point_fraction)
+        return [times], 1, True
+
+    monkeypatch.setattr(module, "_plan_pybacktrack_calls", plan)
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=0.5, youngest_time=0.0, oldest_time=1.0
+    )
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=0.5,
+        youngest_time=0.0,
+        oldest_time=1.0,
+        total_sediment_thickness_filename="sediment.nc",
+    )
+    assert fractions == [module._PYBACKTRACK_POINT_FRACTION, 1.0]
+
+
+def test_pybacktracks_present_day_grid_is_written_by_the_first_call_only(monkeypatch):
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    monkeypatch.setattr(module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(
+        module,
+        "_plan_pybacktrack_calls",
+        lambda times, *args, **kwargs: ([[time] for time in times], 1, True),
+    )
+    written = []
+    monkeypatch.setattr(
+        module,
+        "_call_in_worker_process",
+        lambda function, output_file_prefix, processes_sharing_cpus, **kwargs: (
+            written.append(kwargs.get("output_rift_stretching_factor_grid_filename"))
+        ),
+    )
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=0.5,
+        youngest_time=0.0,
+        oldest_time=2.0,
+        output_rift_stretching_factor_grid_filename="stretching.nc",
+    )
+    assert written == ["stretching.nc", None, None]
+
+
+@pytest.mark.parametrize(
+    "output_file_prefix, template",
+    [
+        ("out/bathymetry_${time}Ma.nc", "bathymetry_{}Ma.nc"),
+        ("out/bathymetry_$time.nc", "bathymetry_{}.nc"),
+        # Not a template to pyBacktrack: "$time" at the end, or followed by more of a name.
+        ("out/bathymetry_$time", "bathymetry_$time_{}.nc"),
+        ("out/bathymetry_$timeMa", "bathymetry_$timeMa_{}.nc"),
+        ("out/bathymetry", "bathymetry_{}.nc"),
+    ],
+)
+def test_clashing_times_are_reported_with_pybacktracks_filenames(
+    output_file_prefix, template
+):
+    from gplately.grids.pybacktrack_paleobathymetry import _filename_template
+
+    assert _filename_template(output_file_prefix) == template
+
+
 def test_pybacktrack_kwargs_cannot_set_what_merge_sets(monkeypatch):
     pybacktrack = _FakePyBacktrack(monkeypatch)
     with pytest.raises(
@@ -2641,7 +2761,7 @@ def test_merge_pybacktrack_paleobathymetry_uses_all_cpus_but_one_by_default(
     _FakePyBacktrack(monkeypatch)
     most = []
 
-    def plan(times, grid_spacing, max_workers, budget_bytes):
+    def plan(times, grid_spacing, max_workers, budget_bytes, **kwargs):
         most.append(max_workers)
         return [times], 1, True
 
@@ -4082,7 +4202,7 @@ def test_pybacktrack_always_runs_in_a_separate_process(
     monkeypatch.setattr(
         pybacktrack_module,
         "_plan_pybacktrack_calls",
-        lambda times, grid_spacing, max_workers, budget_bytes: (
+        lambda times, grid_spacing, max_workers, budget_bytes, **kwargs: (
             [times],
             max_workers,
             True,
@@ -4319,6 +4439,20 @@ def test_no_more_calls_than_allowed_wait_to_be_handed_over():
             most_outstanding = max(most_outstanding, len(submitted) - len(handed_over))
     assert most_outstanding <= 3
     assert sorted(handed_over) == [2**exponent for exponent in range(10)]
+
+
+def test_at_least_one_call_must_be_allowed_in_flight():
+    import concurrent.futures
+
+    from gplately.utils import compute_resources
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        with pytest.raises(ValueError, match="max_in_flight"):
+            next(
+                compute_resources.results_as_completed(
+                    executor, pow, [(2, 1)], max_in_flight=0
+                )
+            )
 
 
 def test_workers_numerical_threads_are_limited_to_their_share(monkeypatch):

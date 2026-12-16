@@ -260,8 +260,8 @@ def generate_passive_margins(
         memory this process may use. A contouring process is reckoned at about 1 GB plus 250
         bytes per point of the contouring grid, which is generous: about 0.6 GB at the default
         spacing. If even one does not fit, a warning is logged and contouring goes ahead on
-        one. Every time's continent mask is kept, to be returned: about 1 MB per time at the
-        default spacing, and 6.5 MB at 0.1 degrees.
+        one. Every time's continent mask is kept, to be returned, and counted against the limit:
+        about 1 MB per time at the default spacing, and 6.5 MB at 0.1 degrees.
 
     Returns
     -------
@@ -358,9 +358,12 @@ def generate_passive_margins(
         ),
     }
     # As many processes as the memory allows.
-    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(max_memory_usage_in_gb)
     grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
         math.floor(180.0 / point_spacing_degrees) + 1
+    )
+    # Less the continent masks this process keeps, to return: one byte per point per time.
+    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
+        max_memory_usage_in_gb, reserve_bytes=grid_points * len(times)
     )
     process_bytes = _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
     processes_that_fit = int(budget_bytes // process_bytes)

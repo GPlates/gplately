@@ -313,8 +313,10 @@ def results_as_completed(executor, function, argument_tuples, max_in_flight=None
     """
     from concurrent.futures import FIRST_COMPLETED, wait
 
+    if max_in_flight is not None and max_in_flight < 1:
+        raise ValueError(f"max_in_flight must be at least 1, not {max_in_flight!r}")
     remaining = iter(argument_tuples)
-    limit = max_in_flight or float("inf")
+    limit = float("inf") if max_in_flight is None else max_in_flight
     pending = set()
 
     def submit_next():

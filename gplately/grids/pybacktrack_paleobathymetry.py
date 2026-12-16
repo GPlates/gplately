@@ -44,6 +44,7 @@ import logging
 import math
 import numbers
 import os
+import re
 from importlib.metadata import PackageNotFoundError, version
 
 import numpy as np
@@ -141,7 +142,12 @@ def _pybacktrack_point_share(time):
 
 
 def _plan_pybacktrack_calls(
-    times, grid_spacing, max_workers, budget_bytes, available_cpus=None
+    times,
+    grid_spacing,
+    max_workers,
+    budget_bytes,
+    available_cpus=None,
+    point_fraction=_PYBACKTRACK_POINT_FRACTION,
 ):
     """How to split `times` between pyBacktrack calls, and how many worker processes to use.
 
@@ -165,8 +171,7 @@ def _plan_pybacktrack_calls(
         math.floor(180.0 / grid_spacing) + 1
     )
     points = [
-        _PYBACKTRACK_POINT_FRACTION * grid_points * _pybacktrack_point_share(time)
-        for time in times
+        point_fraction * grid_points * _pybacktrack_point_share(time) for time in times
     ]
     # The measured run times are for 0.1 degrees; they scale with the number of points.
     seconds_scale = grid_points / ((3600 + 1) * (1800 + 1))
@@ -424,7 +429,11 @@ def merge_pybacktrack_paleobathymetry(
         recommended by pyBacktrack's documentation when swapping in a different plate model.
         Not those of its arguments this sets itself from the parameters above (such as
         ``age_grid_filename``, ``ocean_age_to_depth_model`` and
-        ``output_file_decimal_places_in_time``): those are a `TypeError`.
+        ``output_file_decimal_places_in_time``): those are a `TypeError`. The memory plan
+        assumes pyBacktrack's bundled sediment-thickness grid, which has values at about 70% of
+        the points; with another ``total_sediment_thickness_filename``, it assumes all of them.
+        ``output_rift_stretching_factor_grid_filename``, a present-day grid, is written by the
+        first call only.
 
     Raises
     ------
@@ -497,7 +506,17 @@ def merge_pybacktrack_paleobathymetry(
     # Planned once: pyBacktrack runs in a process of its own for each call (below), so what
     # this process uses does not change between calls.
     chunks, num_cpus, fits = _plan_pybacktrack_calls(
-        times, grid_spacing_degrees, max_cpus, budget_bytes
+        times,
+        grid_spacing_degrees,
+        max_cpus,
+        budget_bytes,
+        # pyBacktrack backtracks the points where the sediment-thickness grid has a value. Of
+        # its bundled grid's, that is measured; of another, it could be all of them.
+        point_fraction=(
+            1.0
+            if "total_sediment_thickness_filename" in pybacktrack_kwargs
+            else _PYBACKTRACK_POINT_FRACTION
+        ),
     )
     logger.info(
         "pyBacktrack: %d time(s) in %d call(s), on %d process(es)",
@@ -513,7 +532,11 @@ def merge_pybacktrack_paleobathymetry(
             limit_bytes / 1e9,
         )
 
-    for chunk in chunks:
+    for chunk_index, chunk in enumerate(chunks):
+        chunk_kwargs = dict(pybacktrack_kwargs)
+        if chunk_index > 0:
+            # A present-day grid, the same from every call: written by the first.
+            chunk_kwargs.pop("output_rift_stretching_factor_grid_filename", None)
         pybacktrack_call_kwargs = dict(
             grid_spacing_degrees=grid_spacing_degrees,
             # pyBacktrack regenerates the chunk's times from these, as above.
@@ -531,7 +554,7 @@ def merge_pybacktrack_paleobathymetry(
             output_positive_bathymetry_below_sea_level=False,
             output_file_decimal_places_in_time=decimal_places_in_time,
             use_all_cpus=num_cpus if num_cpus > 1 else False,
-            **pybacktrack_kwargs,
+            **chunk_kwargs,
         )
         # In a loky worker of its own, started for the call and stopped after it, even with
         # one process: pyBacktrack keeps every time's results until the call ends, and a
@@ -554,8 +577,10 @@ def merge_pybacktrack_paleobathymetry(
 def _filename_template(output_file_prefix):
     """`output_file_prefix`'s filenames, with ``{}`` where the time goes (for messages)."""
     name = os.path.basename(output_file_prefix).replace("{", "{{").replace("}", "}}")
-    if "${{time}}" in name:
-        return name.replace("${{time}}", "{}")
+    # As pyBacktrack decides whether it is a template: "${time}", or "$time" followed by a
+    # character that cannot continue a name.
+    if re.search(r"(\$\{time\}|\$time[^A-Za-z0-9_])", output_file_prefix):
+        return re.sub(r"\$\{\{time\}\}|\$time(?![A-Za-z0-9_])", "{}", name)
     return name + "_{}.nc"
 
 
