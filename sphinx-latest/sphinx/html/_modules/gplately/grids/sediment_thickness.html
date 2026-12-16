@@ -136,9 +136,9 @@
 <span class="sd">:func:`gplately.generate_passive_margins`) are supported.</span>
 <span class="sd">"""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -310,10 +310,6 @@
 <span class="c1"># building the obstacle grid and its distance grid -- is shared widely. From</span>
 <span class="c1"># ocean_basin_proximity.py's min_num_age_grids_per_task.</span>
 <span class="n">_MIN_AGE_GRIDS_PER_TASK</span> <span class="o">=</span> <span class="mi">10</span>
-
-<span class="c1"># The default memory limit is this fraction of the memory the process may use (see</span>
-<span class="c1"># gplately.utils.compute_resources.available_memory_bytes).</span>
-<span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">=</span> <span class="mf">0.75</span>
 
 <span class="c1"># A task's memory is estimated from these until it is measured, and is measured only when</span>
 <span class="c1"># these say memory might limit the plan. They are deliberately generous: the original</span>
@@ -838,18 +834,19 @@
 <span class="sd">    `kept_output_grids` (returning them) until the end. Returns ``(plan, tasks)``, where</span>
 <span class="sd">    `tasks` is a list of lists of ``(age_grid_filename, time)``.</span>
 <span class="sd">    """</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">available_memory_bytes</span><span class="p">,</span> <span class="n">process_memory_bytes</span>
-
-    <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">*</span> <span class="mf">1e9</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">*</span> <span class="n">available_memory_bytes</span><span class="p">()</span>
-    <span class="c1"># What the main process already uses, what it holds while finishing each grid, and the</span>
-    <span class="c1"># grids its caller keeps.</span>
-    <span class="n">parent_bytes</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span> <span class="o">+</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">num_output_points</span> <span class="o">*</span> <span class="p">(</span>
-        <span class="n">_PARENT_OUTPUT_GRIDS_HELD</span> <span class="o">+</span> <span class="n">kept_output_grids</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+        <span class="n">memory_limit_and_budget_bytes</span><span class="p">,</span>
+        <span class="n">worker_processes</span><span class="p">,</span>
     <span class="p">)</span>
-    <span class="n">budget_bytes</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">limit_bytes</span> <span class="o">-</span> <span class="n">parent_bytes</span><span class="p">)</span>
+
+    <span class="c1"># Less what the main process already uses, what it holds while finishing each grid, and</span>
+    <span class="c1"># the grids its caller keeps.</span>
+    <span class="n">limit_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">memory_limit_and_budget_bytes</span><span class="p">(</span>
+        <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+        <span class="n">reserve_bytes</span><span class="o">=</span><span class="mi">8</span>
+        <span class="o">*</span> <span class="n">num_output_points</span>
+        <span class="o">*</span> <span class="p">(</span><span class="n">_PARENT_OUTPUT_GRIDS_HELD</span> <span class="o">+</span> <span class="n">kept_output_grids</span><span class="p">),</span>
+    <span class="p">)</span>
 
     <span class="n">point_counts</span> <span class="o">=</span> <span class="p">[</span><span class="n">count</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">count</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span><span class="p">]</span>
     <span class="n">result_bytes_per_age_grid</span> <span class="o">=</span> <span class="mi">8</span> <span class="o">*</span> <span class="n">num_points</span>
@@ -866,7 +863,6 @@
         <span class="n">point_counts</span><span class="p">,</span> <span class="n">max_workers</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">),</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span>
     <span class="p">)</span>
     <span class="n">measured</span> <span class="o">=</span> <span class="kc">False</span>
-    <span class="n">measured_in_workers</span> <span class="o">=</span> <span class="kc">False</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">fits</span> <span class="ow">or</span> <span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">)</span> <span class="o">!=</span> <span class="p">(</span>
         <span class="n">unconstrained</span><span class="o">.</span><span class="n">batch_size</span><span class="p">,</span>
         <span class="n">unconstrained</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
@@ -878,16 +874,12 @@
             <span class="n">age_grid_point_counts</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span>
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">unconstrained</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="c1"># In a worker, so that the worker's own interpreter and imports are counted. Two</span>
-            <span class="c1"># workers rather than one: joblib runs a single job in this process. They are</span>
-            <span class="c1"># reused for the tasks, if the plan still has workers.</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Parallel</span><span class="p">,</span> <span class="n">delayed</span>
-
-            <span class="p">[</span><span class="n">measurement</span><span class="p">]</span> <span class="o">=</span> <span class="n">Parallel</span><span class="p">(</span><span class="n">n_jobs</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="s2">"loky"</span><span class="p">)(</span>
-                <span class="p">[</span><span class="n">delayed</span><span class="p">(</span><span class="n">_measure_task_memory</span><span class="p">)(</span><span class="n">setup</span><span class="p">,</span> <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span><span class="p">)]</span>
-            <span class="p">)</span>
-            <span class="n">_</span><span class="p">,</span> <span class="n">task_fixed_bytes</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">measurement</span>
-            <span class="n">measured_in_workers</span> <span class="o">=</span> <span class="kc">True</span>
+            <span class="c1"># In a worker, so that the worker's own interpreter and imports are counted, and</span>
+            <span class="c1"># with the thread limits the tasks' workers will have.</span>
+            <span class="k">with</span> <span class="n">worker_processes</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">unconstrained</span><span class="o">.</span><span class="n">num_workers</span><span class="p">)</span> <span class="k">as</span> <span class="n">executor</span><span class="p">:</span>
+                <span class="n">_</span><span class="p">,</span> <span class="n">task_fixed_bytes</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">executor</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span>
+                    <span class="n">_measure_task_memory</span><span class="p">,</span> <span class="n">setup</span><span class="p">,</span> <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">memory_at_start</span><span class="p">,</span> <span class="n">memory_after_setup</span><span class="p">,</span> <span class="n">held</span><span class="p">,</span> <span class="n">step</span> <span class="o">=</span> <span class="n">_measure_task_memory</span><span class="p">(</span>
                 <span class="n">setup</span><span class="p">,</span> <span class="n">largest_filename</span><span class="p">,</span> <span class="n">largest_time</span>
@@ -904,12 +896,6 @@
             <span class="n">result_bytes_per_age_grid</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">measured</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="k">if</span> <span class="n">measured_in_workers</span> <span class="ow">and</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="c1"># The tasks will run in this process, so stop the idle workers holding the</span>
-            <span class="c1"># memory the measurement used, rather than leave them to loky's idle timeout.</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib.externals.loky</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_reusable_executor</span>
-
-            <span class="n">get_reusable_executor</span><span class="p">()</span><span class="o">.</span><span class="n">shutdown</span><span class="p">(</span><span class="n">wait</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
     <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
         <span class="s2">"Step 2: </span><span class="si">%d</span><span class="s2"> age grid(s), </span><span class="si">%d</span><span class="s2"> per task, on </span><span class="si">%d</span><span class="s2"> process(es); </span><span class="si">%s</span><span class="s2"> </span><span class="si">%.1f</span><span class="s2"> GB per task, of "</span>
@@ -925,10 +911,12 @@
     <span class="k">if</span> <span class="ow">not</span> <span class="n">plan</span><span class="o">.</span><span class="n">fits</span><span class="p">:</span>
         <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
             <span class="s2">"Step 2 may exceed the memory limit (</span><span class="si">%.1f</span><span class="s2"> GB): even one age grid per task, on one "</span>
-            <span class="s2">"process, needs about </span><span class="si">%.1f</span><span class="s2"> GB. Raise max_memory_usage_in_gb (--max-memory-gb), "</span>
-            <span class="s2">"or use a coarser internal_grid_spacing."</span><span class="p">,</span>
+            <span class="s2">"process, needs about </span><span class="si">%.1f</span><span class="s2"> GB, where </span><span class="si">%.1f</span><span class="s2"> GB is left (besides what this process "</span>
+            <span class="s2">"uses and holds). Raise max_memory_usage_in_gb (--max-memory-gb), or use a "</span>
+            <span class="s2">"coarser internal_grid_spacing."</span><span class="p">,</span>
             <span class="n">limit_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
-            <span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">+</span> <span class="n">parent_bytes</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+            <span class="n">plan</span><span class="o">.</span><span class="n">task_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
+            <span class="n">budget_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="n">entries</span> <span class="o">=</span> <span class="p">[(</span><span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span><span class="p">]</span>
@@ -1188,8 +1176,10 @@
         <span class="n">kept_output_grids</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">output_path</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
-        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
+    <span class="c1"># Closed even if this fails, so Step 2's workers are stopped rather than left running.</span>
+    <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">closing</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">,</span> <span class="n">output_path</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+            <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
     <span class="c1"># In order of time, whatever order the tasks finished in.</span>
     <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">results</span><span class="o">.</span><span class="n">items</span><span class="p">()))</span></div>
 
@@ -1252,18 +1242,10 @@
             <span class="sa">f</span><span class="s2">"internal_grid_spacing must be positive or None, not </span><span class="si">{</span><span class="n">internal_grid_spacing</span><span class="si">!r}</span><span class="s2">."</span>
         <span class="p">)</span>
     <span class="n">upscale</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="n">grid_spacing</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_nprocs</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">resolve_nprocs</span>
 
     <span class="n">max_workers</span> <span class="o">=</span> <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Real</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">&gt;</span> <span class="mi">0</span>
-    <span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"max_memory_usage_in_gb must be positive or None, not "</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_memory_usage_in_gb</span><span class="si">!r}</span><span class="s2">."</span>
-        <span class="p">)</span>
+    <span class="n">check_max_memory_usage_in_gb</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
 
     <span class="n">age_grid_times</span> <span class="o">=</span> <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
     <span class="n">check_time_increment_covers_times</span><span class="p">(</span><span class="n">age_grid_times</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
@@ -1438,21 +1420,30 @@
             <span class="n">kept_output_grids</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">if</span> <span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-            <span class="n">task_results</span> <span class="o">=</span> <span class="p">(</span><span class="n">_distance_task</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="kn">from</span><span class="w"> </span><span class="nn">joblib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Parallel</span><span class="p">,</span> <span class="n">delayed</span>
+            <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">_distance_task</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">):</span>
+                    <span class="k">yield</span> <span class="n">finish</span><span class="p">(</span><span class="o">*</span><span class="n">entry</span><span class="p">)</span>
+            <span class="k">return</span>
 
+        <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">results_as_completed</span><span class="p">,</span> <span class="n">worker_processes</span>
+
+        <span class="c1"># Workers of this run's own, stopped when Step 2 is done (or abandoned).</span>
+        <span class="k">with</span> <span class="n">worker_processes</span><span class="p">(</span><span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">)</span> <span class="k">as</span> <span class="n">executor</span><span class="p">:</span>
             <span class="c1"># Each as soon as it is done, whatever the order, so that finished results do</span>
-            <span class="c1"># not wait behind a slower earlier task (holding memory) while later tasks run.</span>
-            <span class="n">task_results</span> <span class="o">=</span> <span class="n">Parallel</span><span class="p">(</span>
-                <span class="n">n_jobs</span><span class="o">=</span><span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
-                <span class="n">backend</span><span class="o">=</span><span class="s2">"loky"</span><span class="p">,</span>
-                <span class="n">batch_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
-                <span class="n">return_as</span><span class="o">=</span><span class="s2">"generator_unordered"</span><span class="p">,</span>
-            <span class="p">)(</span><span class="n">delayed</span><span class="p">(</span><span class="n">_distance_task</span><span class="p">)(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">task_result</span> <span class="ow">in</span> <span class="n">task_results</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distance_km</span> <span class="ow">in</span> <span class="n">task_result</span><span class="p">:</span>
-                <span class="k">yield</span> <span class="n">finish</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">mean_distance_km</span><span class="p">)</span>
+            <span class="c1"># not wait behind a slower earlier task (holding memory) while later tasks run;</span>
+            <span class="c1"># each released once handled; and no more than one task per worker submitted</span>
+            <span class="c1"># and not yet handled, so results cannot pile up here if this process falls</span>
+            <span class="c1"># behind (the plan allows for one waiting per worker).</span>
+            <span class="k">for</span> <span class="n">task_result</span> <span class="ow">in</span> <span class="n">results_as_completed</span><span class="p">(</span>
+                <span class="n">executor</span><span class="p">,</span>
+                <span class="n">_distance_task</span><span class="p">,</span>
+                <span class="p">[(</span><span class="n">setup</span><span class="p">,</span> <span class="n">task</span><span class="p">)</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">],</span>
+                <span class="n">max_in_flight</span><span class="o">=</span><span class="n">plan</span><span class="o">.</span><span class="n">num_workers</span><span class="p">,</span>
+            <span class="p">):</span>
+                <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">task_result</span><span class="p">:</span>
+                    <span class="k">yield</span> <span class="n">finish</span><span class="p">(</span><span class="o">*</span><span class="n">entry</span><span class="p">)</span>
+                <span class="c1"># Not held while waiting for the next.</span>
+                <span class="n">entry</span> <span class="o">=</span> <span class="n">task_result</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">return</span> <span class="n">skipped</span><span class="p">,</span> <span class="n">iterate</span><span class="p">()</span>
 
@@ -1482,9 +1473,11 @@
 <span class="sd">    age_grid_filenames_and_times : sequence of (str, float)</span>
 <span class="sd">        ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.</span>
 <span class="sd">    distance_grids : dict</span>
-<span class="sd">        The return value of :func:`generate_distance_grids` with ``return_grids=True`` (its</span>
-<span class="sd">        default): maps time to a ``(lon, lat, distance_km)`` tuple, on the grid that the</span>
-<span class="sd">        output sediment-thickness grid will also be on.</span>
+<span class="sd">        The return value of :func:`generate_distance_grids`: maps time to a</span>
+<span class="sd">        ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the</span>
+<span class="sd">        filename of a distance grid (with ``return_grids=False``), on the grid that the output</span>
+<span class="sd">        sediment-thickness grid will also be on. A file is read when its time comes, so only</span>
+<span class="sd">        one distance grid need be in memory at a time.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, write each time's grid to</span>
 <span class="sd">        ``&lt;output_directory&gt;/sediment_thickness_&lt;time&gt;Ma.nc``.</span>
@@ -1539,12 +1532,11 @@
                 <span class="s2">"input points fell inside it (check the log for a warning)."</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"distance_grids holds a filename for time </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span><span class="si">!r}</span><span class="s2">), "</span>
-                <span class="s2">"not a grid: generate_distance_grids() returns filenames when return_grids is "</span>
-                <span class="s2">"false. Pass its grids, or read the file with gplately.read_netcdf_grid()."</span>
+            <span class="n">distance_km</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+                <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
             <span class="p">)</span>
-        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
         <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
             <span class="n">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">),</span>
             <span class="n">distance_km</span><span class="p">,</span>

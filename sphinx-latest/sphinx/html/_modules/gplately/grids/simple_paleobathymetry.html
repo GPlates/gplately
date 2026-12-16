@@ -118,6 +118,8 @@
 <span class="sd">  paleobathymetry (requires the optional ``pybacktrack`` package).</span>
 <span class="sd">"""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
@@ -137,7 +139,9 @@
     <span class="n">uniform_time_step</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.pybacktrack_paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span><span class="p">,</span>
     <span class="n">_import_pybacktrack</span><span class="p">,</span>
+    <span class="n">_pybacktrack_cpus</span><span class="p">,</span>
     <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.sediment_thickness</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -272,12 +276,16 @@
 <span class="sd">        decimal place than the step needs and the question does not arise. The failure is</span>
 <span class="sd">        loud, not silent: Step 5 stops on the missing file.</span>
 
-<span class="sd">        Step 5 runs on one CPU unless `pybacktrack_kwargs` sets ``use_all_cpus`` (``True``</span>
-<span class="sd">        for every CPU, or a number), as ``gplately paleobathymetry --pybacktrack`` does. At</span>
-<span class="sd">        0.1 degrees pyBacktrack backtracks millions of points per time, so it is worth it,</span>
-<span class="sd">        but pyBacktrack then starts worker processes, which on Windows and macOS re-import</span>
-<span class="sd">        the calling script: a script doing this needs an ``if __name__ == "__main__":``</span>
-<span class="sd">        guard.</span>
+<span class="sd">        Step 5 uses at most as many processes as `nprocs` allows, as Step 2 does, unless</span>
+<span class="sd">        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a</span>
+<span class="sd">        negative one counting back from all of them as for `nprocs`). pyBacktrack runs in a</span>
+<span class="sd">        separate process, so the processes it starts need no ``if __name__ == "__main__":``</span>
+<span class="sd">        guard in the calling script.</span>
+
+<span class="sd">        Step 5 keeps within `max_memory_usage_in_gb` too: pyBacktrack keeps every time's</span>
+<span class="sd">        results in memory until it has done them all, so it is called on chunks of the times</span>
+<span class="sd">        (see :func:`gplately.merge_pybacktrack_paleobathymetry`), and may use fewer</span>
+<span class="sd">        processes if that is estimated to finish sooner.</span>
 <span class="sd">    static_polygon_filename : str, optional</span>
 <span class="sd">        Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if</span>
 <span class="sd">        `pybacktrack` is true.</span>
@@ -289,14 +297,21 @@
 <span class="sd">        instead, and keeps no grid once it is written, so it needs `output_directory`. Use</span>
 <span class="sd">        it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.</span>
 <span class="sd">    nprocs, max_memory_usage_in_gb</span>
-<span class="sd">        Passed to :func:`gplately.generate_distance_grids` (Step 2): the most processes to</span>
-<span class="sd">        compute distances in (default all CPUs but one), and the most memory to use (default</span>
-<span class="sd">        75% of what this process may use). Steps 1, 3 and 4 run in this process, on each age</span>
-<span class="sd">        grid as Step 2 finishes it, while later age grids are still being computed. Step 5</span>
-<span class="sd">        uses one CPU unless `pybacktrack_kwargs` says otherwise (see `pybacktrack`).</span>
+<span class="sd">        The most processes to use (default all CPUs but one), and the most memory (default</span>
+<span class="sd">        75% of what this process may use), in Step 2 (see</span>
+<span class="sd">        :func:`gplately.generate_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3</span>
+<span class="sd">        and 4 run in this process, on each age grid as Step 2 finishes it, while later age</span>
+<span class="sd">        grids are still being computed.</span>
 <span class="sd">    pybacktrack_kwargs : dict, optional</span>
-<span class="sd">        Extra keyword arguments passed to</span>
-<span class="sd">        :func:`gplately.merge_pybacktrack_paleobathymetry`.</span>
+<span class="sd">        Extra keyword arguments for pyBacktrack, passed on (through</span>
+<span class="sd">        :func:`gplately.merge_pybacktrack_paleobathymetry`) to</span>
+<span class="sd">        ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: for example, to override</span>
+<span class="sd">        pyBacktrack's bundled data. ``use_all_cpus`` is the most processes Step 5 may use, if</span>
+<span class="sd">        not `nprocs` (see `pybacktrack`). The rest of</span>
+<span class="sd">        :func:`gplately.merge_pybacktrack_paleobathymetry`'s arguments (Step 5's memory limit</span>
+<span class="sd">        among them), and the pyBacktrack arguments it sets itself (such as</span>
+<span class="sd">        ``age_grid_filename``), come from this function's own, so giving them here is a</span>
+<span class="sd">        `TypeError`.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -374,6 +389,32 @@
         <span class="c1"># Steps 1-4 have run is finding out too late. The module it returns is not kept, so</span>
         <span class="c1"># the `pybacktrack` parameter keeps its value.</span>
         <span class="n">_import_pybacktrack</span><span class="p">()</span>
+        <span class="c1"># Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's</span>
+        <span class="c1"># own arguments, other than those Step 5 sets itself from this function's own: the</span>
+        <span class="c1"># rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it</span>
+        <span class="c1"># sets. use_all_cpus may be given, as the most processes Step 5 may use.</span>
+        <span class="n">set_here</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
+            <span class="nb">set</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
+            <span class="o">&amp;</span> <span class="p">(</span>
+                <span class="p">{</span>
+                    <span class="n">name</span>
+                    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span>
+                        <span class="n">merge_pybacktrack_paleobathymetry</span>
+                    <span class="p">)</span><span class="o">.</span><span class="n">parameters</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                    <span class="k">if</span> <span class="n">parameter</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">VAR_KEYWORD</span>
+                <span class="p">}</span>
+                <span class="o">|</span> <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span>
+            <span class="p">)</span>
+            <span class="o">-</span> <span class="p">{</span><span class="s2">"use_all_cpus"</span><span class="p">}</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">set_here</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"pybacktrack_kwargs cannot set </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">set_here</span><span class="p">)</span><span class="si">}</span><span class="s2">: Step 5 sets them "</span>
+                <span class="s2">"itself, from simple_paleobathymetry()'s own parameters (its memory limit is "</span>
+                <span class="s2">"max_memory_usage_in_gb)."</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="n">pybacktrack_kwargs</span> <span class="ow">and</span> <span class="s2">"use_all_cpus"</span> <span class="ow">in</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
+            <span class="n">_pybacktrack_cpus</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">[</span><span class="s2">"use_all_cpus"</span><span class="p">])</span>
 
         <span class="c1"># pyBacktrack generates output at one increment between two times, rather than at a</span>
         <span class="c1"># list of times, so the times it is asked for must be describable that way.</span>
@@ -443,75 +484,87 @@
     <span class="c1"># distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB</span>
     <span class="c1"># for 101 times.</span>
     <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
-        <span class="c1"># Steps 1 and 3 both need the ages at the output grid's nodes.</span>
-        <span class="n">ages_on_output_grid</span> <span class="o">=</span> <span class="n">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
+    <span class="c1"># Closed even if a step fails, so Step 2's workers are stopped rather than left</span>
+    <span class="c1"># running.</span>
+    <span class="k">with</span> <span class="n">contextlib</span><span class="o">.</span><span class="n">closing</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+            <span class="c1"># Steps 1 and 3 both need the ages at the output grid's nodes.</span>
+            <span class="n">ages_on_output_grid</span> <span class="o">=</span> <span class="n">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
 
-        <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
-            <span class="n">ages_on_output_grid</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="o">**</span><span class="n">sediment_thickness_grid_kwargs</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="n">sediment_thickness_output_dir</span><span class="p">:</span>
-            <span class="n">write_netcdf_grid</span><span class="p">(</span>
-                <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                    <span class="n">sediment_thickness_output_dir</span><span class="p">,</span>
-                    <span class="n">_sediment_thickness_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">),</span>
-                <span class="p">),</span>
-                <span class="n">sediment_thickness_m</span><span class="p">,</span>
+            <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
+                <span class="n">ages_on_output_grid</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="o">**</span><span class="n">sediment_thickness_grid_kwargs</span>
             <span class="p">)</span>
+            <span class="k">if</span> <span class="n">sediment_thickness_output_dir</span><span class="p">:</span>
+                <span class="n">write_netcdf_grid</span><span class="p">(</span>
+                    <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                        <span class="n">sediment_thickness_output_dir</span><span class="p">,</span>
+                        <span class="n">_sediment_thickness_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">),</span>
+                    <span class="p">),</span>
+                    <span class="n">sediment_thickness_m</span><span class="p">,</span>
+                <span class="p">)</span>
 
-        <span class="n">basement_depth_m</span> <span class="o">=</span> <span class="n">age_to_basement_depth</span><span class="p">(</span>
-            <span class="n">ages_on_output_grid</span><span class="p">,</span>
-            <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
-            <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
-        <span class="p">)</span>
-        <span class="n">paleobathymetry_m</span> <span class="o">=</span> <span class="n">paleobathymetry</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
-
-        <span class="n">output_path</span> <span class="o">=</span> <span class="kc">None</span>
-        <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
-            <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                <span class="n">output_directory</span><span class="p">,</span>
-                <span class="s2">"paleobathymetry_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
-                    <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
-                <span class="p">),</span>
+            <span class="n">basement_depth_m</span> <span class="o">=</span> <span class="n">age_to_basement_depth</span><span class="p">(</span>
+                <span class="n">ages_on_output_grid</span><span class="p">,</span>
+                <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
+                <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">paleobathymetry_m</span><span class="p">)</span>
-        <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">paleobathymetry_m</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
+            <span class="n">paleobathymetry_m</span> <span class="o">=</span> <span class="n">paleobathymetry</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
+
+            <span class="n">output_path</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
+                <span class="n">output_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                    <span class="n">output_directory</span><span class="p">,</span>
+                    <span class="s2">"paleobathymetry_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
+                        <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+                    <span class="p">),</span>
+                <span class="p">)</span>
+                <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="n">paleobathymetry_m</span><span class="p">)</span>
+            <span class="n">results</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                <span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">paleobathymetry_m</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="n">output_path</span>
+            <span class="p">)</span>
 
     <span class="c1"># In order of time, whatever order Step 2's tasks finished in.</span>
     <span class="n">results</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">results</span><span class="o">.</span><span class="n">items</span><span class="p">()))</span>
 
     <span class="k">if</span> <span class="n">pybacktrack</span><span class="p">:</span>
-        <span class="n">times</span> <span class="o">=</span> <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
+        <span class="n">times</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
         <span class="n">pybacktrack_output_dir</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
             <span class="n">output_directory</span><span class="p">,</span> <span class="s2">"PaleobathymetryPyBacktrack"</span>
         <span class="p">)</span>
         <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">pybacktrack_output_dir</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
-        <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">(</span>
-            <span class="n">output_file_prefix</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                <span class="n">pybacktrack_output_dir</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
-            <span class="p">),</span>
-            <span class="n">merge_paleobathymetry_filename_format</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                <span class="n">output_directory</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
-            <span class="p">),</span>
-            <span class="n">rotation_filenames</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
-            <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>
-            <span class="n">present_day_age_grid_filename</span><span class="o">=</span><span class="n">present_day_age_grid_filename</span><span class="p">,</span>
-            <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
-            <span class="n">oldest_time</span><span class="o">=</span><span class="nb">max</span><span class="p">(</span><span class="n">times</span><span class="p">),</span>
-            <span class="n">youngest_time</span><span class="o">=</span><span class="nb">min</span><span class="p">(</span><span class="n">times</span><span class="p">),</span>
-            <span class="c1"># pyBacktrack's time_increment is the increment its *output* is generated at,</span>
-            <span class="c1"># between youngest_time and oldest_time -- not the increment Step 2 steps the</span>
-            <span class="c1"># reconstruction by. Passing the latter makes pyBacktrack generate a different</span>
-            <span class="c1"># set of times than Steps 1-4 did, and then look for Step 4 grids at times that</span>
-            <span class="c1"># were never written.</span>
-            <span class="n">time_increment</span><span class="o">=</span><span class="n">pybacktrack_time_increment</span><span class="p">,</span>
-            <span class="n">age_depth_model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
-            <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
-            <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
-            <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">requested_decimal_places_in_time</span><span class="p">,</span>
-            <span class="o">**</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{}),</span>
-        <span class="p">)</span>
+        <span class="c1"># At most as many processes as Step 2, unless pybacktrack_kwargs says otherwise.</span>
+        <span class="c1"># (Step 2's workers are gone by now: they were its own, stopped when it finished.)</span>
+        <span class="n">step_5_kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
+        <span class="n">step_5_kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"use_all_cpus"</span><span class="p">,</span> <span class="n">nprocs</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">times</span><span class="p">:</span>
+            <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">(</span>
+                <span class="n">output_file_prefix</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                    <span class="n">pybacktrack_output_dir</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
+                <span class="p">),</span>
+                <span class="n">merge_paleobathymetry_filename_format</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
+                    <span class="n">output_directory</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
+                <span class="p">),</span>
+                <span class="n">rotation_filenames</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
+                <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>
+                <span class="n">present_day_age_grid_filename</span><span class="o">=</span><span class="n">present_day_age_grid_filename</span><span class="p">,</span>
+                <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
+                <span class="n">oldest_time</span><span class="o">=</span><span class="n">times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span>
+                <span class="n">youngest_time</span><span class="o">=</span><span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
+                <span class="c1"># pyBacktrack's time_increment is the increment its *output* is generated at,</span>
+                <span class="c1"># between youngest_time and oldest_time -- not the increment Step 2 steps the</span>
+                <span class="c1"># reconstruction by. Passing the latter makes pyBacktrack generate a different</span>
+                <span class="c1"># set of times than Steps 1-4 did, and then look for Step 4 grids at times that</span>
+                <span class="c1"># were never written.</span>
+                <span class="n">time_increment</span><span class="o">=</span><span class="n">pybacktrack_time_increment</span><span class="p">,</span>
+                <span class="n">age_depth_model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
+                <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
+                <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+                <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">requested_decimal_places_in_time</span><span class="p">,</span>
+                <span class="c1"># The same memory limit as Steps 1-4.</span>
+                <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+                <span class="o">**</span><span class="n">step_5_kwargs</span><span class="p">,</span>
+            <span class="p">)</span>
 
     <span class="k">return</span> <span class="n">results</span></div>
 

@@ -138,8 +138,9 @@
 <span class="sd">  split each contour, using :class:`gplately.ptt.continent_contours.ContinentContouring`.</span>
 <span class="sd">"""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
@@ -152,6 +153,8 @@
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.continent_contours</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContinentContouring</span>
+
+<span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
 <span class="c1"># Subtracted from each feature's begin time so that a feature covering one time slice ends</span>
 <span class="c1"># just before the next slice's feature begins. Taken from continent-contouring's</span>
@@ -169,7 +172,6 @@
 <span class="c1"># features, and 170 bytes per point of the contouring grid. Used only to cap how many run.</span>
 <span class="n">_CONTOUR_PROCESS_BYTES</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">1e9</span><span class="p">)</span>
 <span class="n">_CONTOUR_BYTES_PER_GRID_POINT</span> <span class="o">=</span> <span class="mi">250</span>
-<span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">=</span> <span class="mf">0.75</span>
 
 
 <div class="viewcode-block" id="passive_margin_polylines">
@@ -343,10 +345,13 @@
 <span class="sd">        calling script. The results are the same however many run. Fewer run if there are</span>
 <span class="sd">        fewer times, or too little memory (see `max_memory_usage_in_gb`).</span>
 <span class="sd">    max_memory_usage_in_gb : float, optional</span>
-<span class="sd">        The most memory (GB) the contouring processes may use between them. Defaults to 75%</span>
-<span class="sd">        of the memory this process may use (as for :func:`gplately.generate_distance_grids`).</span>
-<span class="sd">        A process is reckoned at about 1 GB plus 250 bytes per point of the contouring grid,</span>
-<span class="sd">        which is generous: about 0.6 GB at the default spacing.</span>
+<span class="sd">        The most memory (GB) to use, counting this process's as well as the contouring</span>
+<span class="sd">        processes' (as for :func:`gplately.generate_distance_grids`). Defaults to 75% of the</span>
+<span class="sd">        memory this process may use. A contouring process is reckoned at about 1 GB plus 250</span>
+<span class="sd">        bytes per point of the contouring grid, which is generous: about 0.6 GB at the default</span>
+<span class="sd">        spacing. If even one does not fit, a warning is logged and contouring goes ahead on</span>
+<span class="sd">        one. Every time's continent mask is kept, to be returned, and counted against the limit:</span>
+<span class="sd">        about 1 MB per time at the default spacing, and 6.5 MB at 0.1 degrees.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -392,21 +397,14 @@
         <span class="p">),</span>
     <span class="p">)</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">available_memory_bytes</span><span class="p">,</span>
-        <span class="n">process_memory_bytes</span><span class="p">,</span>
+        <span class="n">check_max_memory_usage_in_gb</span><span class="p">,</span>
+        <span class="n">memory_limit_and_budget_bytes</span><span class="p">,</span>
         <span class="n">resolve_nprocs</span><span class="p">,</span>
+        <span class="n">worker_processes</span><span class="p">,</span>
     <span class="p">)</span>
 
     <span class="n">max_workers</span> <span class="o">=</span> <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
-        <span class="nb">isinstance</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Real</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">&gt;</span> <span class="mi">0</span>
-    <span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"max_memory_usage_in_gb must be positive or None, not "</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_memory_usage_in_gb</span><span class="si">!r}</span><span class="s2">."</span>
-        <span class="p">)</span>
+    <span class="n">check_max_memory_usage_in_gb</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
     <span class="c1"># Checked here, so a bad value is reported now, rather than from inside each process</span>
     <span class="c1"># after the features have been sent to it (or not at all, with no times).</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="ow">and</span> <span class="n">point_spacing_degrees</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
@@ -450,19 +448,23 @@
         <span class="p">),</span>
     <span class="p">}</span>
     <span class="c1"># As many processes as the memory allows.</span>
-    <span class="k">if</span> <span class="n">max_workers</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">max_memory_usage_in_gb</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">max_memory_usage_in_gb</span> <span class="o">*</span> <span class="mf">1e9</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">limit_bytes</span> <span class="o">=</span> <span class="n">_DEFAULT_MEMORY_FRACTION</span> <span class="o">*</span> <span class="n">available_memory_bytes</span><span class="p">()</span>
-        <span class="n">grid_points</span> <span class="o">=</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span>
-            <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">grid_points</span> <span class="o">=</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span>
+        <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="p">)</span>
+    <span class="c1"># Less the continent masks this process keeps, to return: one byte per point per time.</span>
+    <span class="n">limit_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">memory_limit_and_budget_bytes</span><span class="p">(</span>
+        <span class="n">max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">reserve_bytes</span><span class="o">=</span><span class="n">grid_points</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">process_bytes</span> <span class="o">=</span> <span class="n">_CONTOUR_PROCESS_BYTES</span> <span class="o">+</span> <span class="n">_CONTOUR_BYTES_PER_GRID_POINT</span> <span class="o">*</span> <span class="n">grid_points</span>
+    <span class="n">processes_that_fit</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">budget_bytes</span> <span class="o">//</span> <span class="n">process_bytes</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">times</span> <span class="ow">and</span> <span class="n">processes_that_fit</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+            <span class="s2">"Contouring may exceed the memory limit (</span><span class="si">%.1f</span><span class="s2"> GB) even on one process. Raise "</span>
+            <span class="s2">"max_memory_usage_in_gb (--max-memory-gb), or use a coarser "</span>
+            <span class="s2">"point_spacing_degrees."</span><span class="p">,</span>
+            <span class="n">limit_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">process_bytes</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_CONTOUR_PROCESS_BYTES</span> <span class="o">+</span> <span class="n">_CONTOUR_BYTES_PER_GRID_POINT</span> <span class="o">*</span> <span class="n">grid_points</span>
-        <span class="p">)</span>
-        <span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">limit_bytes</span> <span class="o">-</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
-        <span class="n">max_workers</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="n">max_workers</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">budget_bytes</span> <span class="o">//</span> <span class="n">process_bytes</span><span class="p">)))</span>
+    <span class="n">max_workers</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="n">max_workers</span><span class="p">,</span> <span class="n">processes_that_fit</span><span class="p">))</span>
 
     <span class="c1"># Chunks of consecutive times, two per process, so each process's setup (a contourer, and</span>
     <span class="c1"># the features sent to it) is shared by several times.</span>
@@ -472,21 +474,13 @@
         <span class="n">times</span><span class="p">[</span><span class="n">start</span> <span class="p">:</span> <span class="n">start</span> <span class="o">+</span> <span class="n">chunk_size</span><span class="p">]</span> <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">),</span> <span class="n">chunk_size</span><span class="p">)</span>
     <span class="p">]</span>
     <span class="n">num_workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">num_workers</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chunks</span><span class="p">))</span> <span class="k">if</span> <span class="n">chunks</span> <span class="k">else</span> <span class="mi">1</span>
-    <span class="k">if</span> <span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="n">chunk_results</span> <span class="o">=</span> <span class="p">(</span><span class="n">_contour_times</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">chunk</span><span class="p">)</span> <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">chunks</span><span class="p">)</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="kn">from</span><span class="w"> </span><span class="nn">joblib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Parallel</span><span class="p">,</span> <span class="n">delayed</span>
-
-        <span class="n">chunk_results</span> <span class="o">=</span> <span class="n">Parallel</span><span class="p">(</span>
-            <span class="n">n_jobs</span><span class="o">=</span><span class="n">num_workers</span><span class="p">,</span> <span class="n">backend</span><span class="o">=</span><span class="s2">"loky"</span><span class="p">,</span> <span class="n">batch_size</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">return_as</span><span class="o">=</span><span class="s2">"generator"</span>
-        <span class="p">)(</span><span class="n">delayed</span><span class="p">(</span><span class="n">_contour_times</span><span class="p">)(</span><span class="n">setup</span><span class="p">,</span> <span class="n">chunk</span><span class="p">)</span> <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">chunks</span><span class="p">)</span>
-
     <span class="c1"># Features are built here, in order of time, so the output is the same however many</span>
     <span class="c1"># processes contoured it.</span>
     <span class="n">contour_features</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="n">passive_margin_features</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="n">continent_masks</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">for</span> <span class="n">chunk_result</span> <span class="ow">in</span> <span class="n">chunk_results</span><span class="p">:</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="n">chunk_result</span><span class="p">):</span>
         <span class="k">for</span> <span class="n">time</span><span class="p">,</span> <span class="n">continent_mask</span><span class="p">,</span> <span class="n">contours_and_margins</span> <span class="ow">in</span> <span class="n">chunk_result</span><span class="p">:</span>
             <span class="n">continent_masks</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="n">continent_mask</span>
             <span class="k">for</span> <span class="n">contour</span><span class="p">,</span> <span class="n">margins</span> <span class="ow">in</span> <span class="n">contours_and_margins</span><span class="p">:</span>
@@ -513,6 +507,18 @@
                     <span class="p">),</span>
                 <span class="p">)</span>
                 <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">mask_path</span><span class="p">,</span> <span class="n">continent_mask</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float64"</span><span class="p">))</span>
+
+    <span class="k">if</span> <span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">chunks</span><span class="p">:</span>
+            <span class="n">add</span><span class="p">(</span><span class="n">_contour_times</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">chunk</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="c1"># Workers of this call's own, stopped when it is done (or fails). In order of time.</span>
+        <span class="c1"># (Every result is kept, so there is nothing to gain by limiting how many wait.)</span>
+        <span class="k">with</span> <span class="n">worker_processes</span><span class="p">(</span><span class="n">num_workers</span><span class="p">)</span> <span class="k">as</span> <span class="n">executor</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">chunk_result</span> <span class="ow">in</span> <span class="n">executor</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
+                <span class="n">_contour_times</span><span class="p">,</span> <span class="n">itertools</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chunks</span><span class="p">)),</span> <span class="n">chunks</span>
+            <span class="p">):</span>
+                <span class="n">add</span><span class="p">(</span><span class="n">chunk_result</span><span class="p">)</span>
     <span class="n">contour_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span><span class="n">contour_features</span><span class="p">)</span>
     <span class="n">passive_margin_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span>
         <span class="n">passive_margin_features</span>
