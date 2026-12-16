@@ -747,18 +747,18 @@ def _choose_distance_tasks(
     `tasks` is a list of lists of ``(age_grid_filename, time)``.
     """
     from ..utils.compute_resources import (
-        memory_limit_bytes,
-        process_memory_bytes,
+        memory_limit_and_budget_bytes,
         worker_processes,
     )
 
-    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
-    # What the main process already uses, what it holds while finishing each grid, and the
-    # grids its caller keeps.
-    parent_bytes = process_memory_bytes() + 8 * num_output_points * (
-        _PARENT_OUTPUT_GRIDS_HELD + kept_output_grids
+    # Less what the main process already uses, what it holds while finishing each grid, and
+    # the grids its caller keeps.
+    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
+        max_memory_usage_in_gb,
+        reserve_bytes=8
+        * num_output_points
+        * (_PARENT_OUTPUT_GRIDS_HELD + kept_output_grids),
     )
-    budget_bytes = max(0.0, limit_bytes - parent_bytes)
 
     point_counts = [count for _, _, count in age_grid_point_counts]
     result_bytes_per_age_grid = 8 * num_points
@@ -1378,9 +1378,11 @@ def generate_sediment_thickness_grids(
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.
     distance_grids : dict
-        The return value of :func:`generate_distance_grids` with ``return_grids=True`` (its
-        default): maps time to a ``(lon, lat, distance_km)`` tuple, on the grid that the
-        output sediment-thickness grid will also be on.
+        The return value of :func:`generate_distance_grids`: maps time to a
+        ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
+        filename of a distance grid (with ``return_grids=False``), on the grid that the output
+        sediment-thickness grid will also be on. A file is read when its time comes, so only
+        one distance grid need be in memory at a time.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/sediment_thickness_<time>Ma.nc``.
@@ -1435,12 +1437,11 @@ def generate_sediment_thickness_grids(
                 "input points fell inside it (check the log for a warning)."
             )
         if isinstance(distance_grids[time], (str, os.PathLike)):
-            raise TypeError(
-                f"distance_grids holds a filename for time {time} ({distance_grids[time]!r}), "
-                "not a grid: generate_distance_grids() returns filenames when return_grids is "
-                "false. Pass its grids, or read the file with gplately.read_netcdf_grid()."
+            distance_km, lon, lat = read_netcdf_grid(
+                distance_grids[time], return_grids=True
             )
-        lon, lat, distance_km = distance_grids[time]
+        else:
+            lon, lat, distance_km = distance_grids[time]
         sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
             _sample_ages_on_grid(age_grid_filename, lon, lat),
             distance_km,

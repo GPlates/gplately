@@ -22,11 +22,8 @@ import os
 
 from plate_model_manager import PlateModelManager
 
-from ..grids import read_netcdf_grid
 from ..grids._utils import (
-    DEFAULT_DECIMAL_PLACES_IN_TIME,
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
-    check_times_are_distinct_in_filenames,
     distance_grid_filename,
     resolve_decimal_places_in_time,
 )
@@ -59,8 +56,8 @@ def _nonzero_int(value):
     return number
 
 
-def _add_parallel_arguments(cmd, memory=True):
-    """-j/--n-jobs, as for 'gplately agegrid', and (for Step 2) --max-memory-gb."""
+def _add_parallel_arguments(cmd):
+    """-j/--n-jobs, as for 'gplately agegrid', and --max-memory-gb."""
     cmd.add_argument(
         "-j",
         "--n-jobs",
@@ -69,20 +66,19 @@ def _add_parallel_arguments(cmd, memory=True):
         default=-2,
         dest="nprocs",
         help="number of processes: a positive number, or -1 for all CPUs, -2 for all but "
-        "one, and so on; default: -2. Fewer run if there is too little work"
-        + (" or memory (see --max-memory-gb)" if memory else ""),
+        "one, and so on; default: -2. Fewer run if there is too little work or memory (see "
+        "--max-memory-gb)",
     )
-    if memory:
-        cmd.add_argument(
-            "--max-memory-gb",
-            metavar="max_memory_gb",
-            type=_positive_float,
-            default=None,
-            dest="max_memory_usage_in_gb",
-            help="most memory (GB) to use, across all processes; default: 75%% of the "
-            "memory available to this process (the machine's, or a cgroup or SLURM "
-            "allocation's, if smaller)",
-        )
+    cmd.add_argument(
+        "--max-memory-gb",
+        metavar="max_memory_gb",
+        type=_positive_float,
+        default=None,
+        dest="max_memory_usage_in_gb",
+        help="most memory (GB) to use, across all processes; default: 75%% of the "
+        "memory available to this process (the machine's, or a cgroup or SLURM "
+        "allocation's, if smaller)",
+    )
 
 
 def _time_range(min_time, max_time, time_step):
@@ -255,16 +251,6 @@ def _run_generate_distance_grids(args):
 def _run_generate_sediment_grids(args):
     age_grid_filenames_and_times, _ = _resolve_age_grid_filenames_and_times(args)
 
-    # Check the output names before reading anything. This is the only check: the library is
-    # called one time at a time below, so it never sees two times that would collide.
-    check_times_are_distinct_in_filenames(
-        [time for _, time in age_grid_filenames_and_times],
-        resolve_decimal_places_in_time(
-            args.decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
-        ),
-        "sediment_thickness_{}Ma.nc",
-    )
-
     # Must match the names generate_distance_grids() wrote, which default to one decimal
     # place of time rather than the zero used by the paleobathymetry grids.
     distance_grid_decimal_places = resolve_decimal_places_in_time(
@@ -302,17 +288,15 @@ def _run_generate_sediment_grids(args):
             if t in distance_paths
         ]
 
-    # One time at a time, so only one distance grid is in memory: at 0.1 degrees each is
-    # about 52 MB.
-    for filename, t in age_grid_filenames_and_times:
-        grid, lon, lat = read_netcdf_grid(distance_paths[t], return_grids=True)
-        generate_sediment_thickness_grids(
-            [(filename, t)],
-            {t: (lon, lat, grid)},
-            output_directory=args.output_dir,
-            decimal_places_in_time=args.decimal_places_in_time,
-            return_grids=False,
-        )
+    # Given filenames, the library reads one distance grid at a time (at 0.1 degrees each is
+    # about 52 MB), after checking the output names.
+    generate_sediment_thickness_grids(
+        age_grid_filenames_and_times,
+        distance_paths,
+        output_directory=args.output_dir,
+        decimal_places_in_time=args.decimal_places_in_time,
+        return_grids=False,
+    )
     _logger.info(f"Sediment thickness grids written to {args.output_dir}")
 
 

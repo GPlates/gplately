@@ -23,7 +23,6 @@ of the machine, enforced by CPU affinity and Linux cgroups (SLURM uses both), an
 to the whole machine would oversubscribe it.
 """
 
-import collections
 import contextlib
 import math
 import numbers
@@ -64,6 +63,18 @@ def memory_limit_bytes(max_memory_usage_in_gb=None):
     if max_memory_usage_in_gb is not None:
         return max_memory_usage_in_gb * 1e9
     return DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+
+
+def memory_limit_and_budget_bytes(max_memory_usage_in_gb=None, reserve_bytes=0):
+    """The memory limit (bytes), and what of it is left for new work.
+
+    The limit is `memory_limit_bytes`'s. It counts this process too, so what is left is the
+    limit less what this process already uses and the `reserve_bytes` more it will hold (at
+    least 0). Returns ``(limit_bytes, budget_bytes)``.
+    """
+    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
+    budget_bytes = max(0.0, limit_bytes - process_memory_bytes() - reserve_bytes)
+    return limit_bytes, budget_bytes
 
 
 # The environment variables that limit the threads of the numerical libraries a process may
@@ -324,28 +335,6 @@ def results_as_completed(executor, function, argument_tuples, max_in_flight=None
             del future
             yield result
             del result
-
-
-def results_in_order(executor, function, argument_tuples, max_in_flight=None):
-    """As `results_as_completed`, but yielding the results in the order of `argument_tuples`."""
-    remaining = iter(argument_tuples)
-    limit = max_in_flight or float("inf")
-    pending = collections.deque()
-
-    def submit_next():
-        for arguments in remaining:
-            pending.append(executor.submit(function, *arguments))
-            return
-
-    while len(pending) < limit and _submitted_another(pending, submit_next):
-        pass
-    while pending:
-        future = pending.popleft()
-        submit_next()
-        result = future.result()
-        del future
-        yield result
-        del result
 
 
 def _submitted_another(pending, submit_next):

@@ -189,11 +189,11 @@ def simple_paleobathymetry(
         decimal place than the step needs and the question does not arise. The failure is
         loud, not silent: Step 5 stops on the missing file.
 
-        Step 5 uses as many processes as `nprocs` allows, as Step 2 does, unless
+        Step 5 uses at most as many processes as `nprocs` allows, as Step 2 does, unless
         `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a
-        negative one counting back from all of them as for `nprocs`). With
-        more than one, pyBacktrack runs in a separate process, so the processes it starts need
-        no ``if __name__ == "__main__":`` guard in the calling script.
+        negative one counting back from all of them as for `nprocs`). pyBacktrack runs in a
+        separate process, so the processes it starts need no ``if __name__ == "__main__":``
+        guard in the calling script.
 
         Step 5 keeps within `max_memory_usage_in_gb` too: pyBacktrack keeps every time's
         results in memory until it has done them all, so it is called on chunks of the times

@@ -105,8 +105,9 @@ _PYBACKTRACK_CONTINENTAL_POINT_SHARE = 0.2
 _OLDEST_OCEAN_FLOOR_AGE = 180.0
 # Per point of the grid, in the main process, however many times (about 200 bytes measured).
 _PYBACKTRACK_BYTES_PER_GRID_POINT = 250
-# Per worker process, however many points or times (0.25-0.27 GB measured): its own
-# interpreter, imports and copies of the grids it samples.
+# Per process, however many points or times (0.25-0.27 GB measured), for the process hosting
+# pyBacktrack and each of its workers: its own interpreter, imports and copies of the grids
+# it samples.
 _PYBACKTRACK_WORKER_BYTES = int(0.3e9)
 # Per backtracked point per output time, in one process (about 190 bytes measured) ...
 _PYBACKTRACK_BYTES_PER_POINT_TIME = 250
@@ -121,11 +122,12 @@ _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS = 350
 _PYBACKTRACK_SETUP_SECONDS = 150
 _PYBACKTRACK_SETUP_SECONDS_PER_PROCESS = 600
 _PYBACKTRACK_SECONDS_PER_TIME = 100
-# With more than one process, each call also starts the process hosting pyBacktrack and its
-# processes, whatever the grid: about 5 s, plus 0.25 s per process (measured on Windows at 10
-# degrees: 2.7 s in this process, 8.3 s on 2 processes, 15.5 s on 31). Negligible at 0.1
-# degrees, it is what decides on small grids.
-_PYBACKTRACK_PROCESSES_START_SECONDS = 5.0
+# With more than one process, each call also starts pyBacktrack's own, whatever the grid:
+# about 3.3 s, plus 0.25 s per process (measured on Windows at 10 degrees, in the process
+# hosting pyBacktrack: 4.5 s on one process, 8.3 s on 2, 15.5 s on 31). Negligible at 0.1
+# degrees, it is what decides on small grids. (Starting the host, about 2 s, is the same
+# whatever the plan.)
+_PYBACKTRACK_PROCESSES_START_SECONDS = 3.3
 _PYBACKTRACK_START_SECONDS_PER_PROCESS = 0.25
 
 
@@ -143,8 +145,8 @@ def _plan_pybacktrack_calls(
 ):
     """How to split `times` between pyBacktrack calls, and how many worker processes to use.
 
-    A call's memory is the grid's and each worker's (fixed), plus the results of every time in
-    it, which shrink with age (fewer points). For each number of workers up to `max_workers`
+    A call's memory is the grid's, the host process's and each worker's (fixed), plus the
+    results of every time in it, which shrink with age (fewer points). For each number of workers up to `max_workers`
     (and no more than the CPUs, which more could not speed up), the times are taken in order
     and each call filled with as many as fit; of those plans, the one estimated to finish
     soonest. More workers backtrack faster but leave room for fewer times per call, and each
@@ -171,13 +173,13 @@ def _plan_pybacktrack_calls(
     cpus = available_cpus if available_cpus is not None else available_cpu_count()
 
     def plan_for(workers):
+        # The process hosting pyBacktrack (see merge_pybacktrack_paleobathymetry), and its
+        # workers if it has more than one, which cost about the same each.
         if workers > 1:
-            # The workers, and the process hosting pyBacktrack (see
-            # merge_pybacktrack_paleobathymetry), which costs about the same.
             fixed = _PYBACKTRACK_WORKER_BYTES * (workers + 1)
             bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME_WITH_WORKERS
         else:
-            fixed = 0
+            fixed = _PYBACKTRACK_WORKER_BYTES
             bytes_per_point = _PYBACKTRACK_BYTES_PER_POINT_TIME
         fixed += _PYBACKTRACK_BYTES_PER_GRID_POINT * grid_points
         chunks = []
@@ -402,9 +404,9 @@ def merge_pybacktrack_paleobathymetry(
         the CPUs (the default, -2, is all but one, as for `nprocs` elsewhere in GPlately);
         ``True`` for all of them, or ``False`` for one. Fewer may be used, if that is estimated
         to finish sooner within the memory limit (on a small grid, starting the processes
-        takes longer than they save). With more than one, pyBacktrack runs in a separate
-        (loky) process, so that the processes it starts need no
-        ``if __name__ == "__main__":`` guard in the calling script.
+        takes longer than they save). pyBacktrack runs in a separate (loky) process, started
+        for each call: the processes it starts then need no ``if __name__ == "__main__":``
+        guard in the calling script, and each call's memory is given back when it ends.
     max_memory_usage_in_gb : float, optional
         The memory (GB) pyBacktrack may use, counting this process's. Defaults to 75% of the
         memory available (the machine's, or less if a cgroup or SLURM job limits it).
@@ -449,7 +451,7 @@ def merge_pybacktrack_paleobathymetry(
             f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
             "merge_pybacktrack_paleobathymetry() sets them itself, from its own parameters."
         )
-    pybacktrack = _import_pybacktrack()
+    _import_pybacktrack()
 
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
@@ -460,9 +462,9 @@ def merge_pybacktrack_paleobathymetry(
     )
 
     max_cpus = _pybacktrack_cpus(use_all_cpus)
-    from ..utils.compute_resources import memory_limit_bytes, process_memory_bytes
+    from ..utils.compute_resources import memory_limit_and_budget_bytes
 
-    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
+    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(max_memory_usage_in_gb)
 
     # pyBacktrack's own checks, made before working out its times from them.
     if not grid_spacing_degrees > 0:
@@ -492,34 +494,26 @@ def merge_pybacktrack_paleobathymetry(
         times, decimal_places_in_time, _filename_template(output_file_prefix)
     )
 
-    # Planned again before each call, with this process's memory measured again: with one
-    # process pyBacktrack runs in this one, whose memory need not fall back after a call.
-    remaining = times
-    first_plan = True
-    while remaining:
-        chunks, num_cpus, fits = _plan_pybacktrack_calls(
-            remaining,
-            grid_spacing_degrees,
-            max_cpus,
-            limit_bytes - process_memory_bytes(),
+    # Planned once: pyBacktrack runs in a process of its own for each call (below), so what
+    # this process uses does not change between calls.
+    chunks, num_cpus, fits = _plan_pybacktrack_calls(
+        times, grid_spacing_degrees, max_cpus, budget_bytes
+    )
+    logger.info(
+        "pyBacktrack: %d time(s) in %d call(s), on %d process(es)",
+        len(times),
+        len(chunks),
+        num_cpus,
+    )
+    if not fits:
+        logger.warning(
+            "pyBacktrack may exceed the memory limit (%.1f GB) even one time at a time, on "
+            "one process. Raise max_memory_usage_in_gb (--max-memory-gb), or use a coarser "
+            "grid spacing.",
+            limit_bytes / 1e9,
         )
-        if first_plan:
-            logger.info(
-                "pyBacktrack: %d time(s) in %d call(s), on %d process(es)",
-                len(times),
-                len(chunks),
-                num_cpus,
-            )
-            if not fits:
-                logger.warning(
-                    "pyBacktrack may exceed the memory limit (%.1f GB) even one time at a "
-                    "time, on one process. Raise max_memory_usage_in_gb (--max-memory-gb), "
-                    "or use a coarser grid spacing.",
-                    limit_bytes / 1e9,
-                )
-            first_plan = False
-        chunk = chunks[0]
-        remaining = remaining[len(chunk) :]
+
+    for chunk in chunks:
         pybacktrack_call_kwargs = dict(
             grid_spacing_degrees=grid_spacing_degrees,
             # pyBacktrack regenerates the chunk's times from these, as above.
@@ -539,24 +533,22 @@ def merge_pybacktrack_paleobathymetry(
             use_all_cpus=num_cpus if num_cpus > 1 else False,
             **pybacktrack_kwargs,
         )
-        if num_cpus > 1:
-            # pyBacktrack 1.5 starts its processes with the standard library's
-            # multiprocessing, whose processes (with the 'spawn' and 'forkserver' start
-            # methods: on Windows and macOS, and on Linux from Python 3.14) re-import the
-            # __main__ module of the process that starts them. Run from here, that would be
-            # the caller's script, which would then need an `if __name__ == "__main__":`
-            # guard. Run from a loky worker, it is loky's own module instead.
-            _call_in_worker_process(
-                _reconstruct_paleo_bathymetry_grids,
-                output_file_prefix,
-                # pyBacktrack's processes share the CPUs, and start from this one.
-                processes_sharing_cpus=num_cpus,
-                **pybacktrack_call_kwargs,
-            )
-        else:
-            pybacktrack.reconstruct_paleo_bathymetry_grids(
-                output_file_prefix, **pybacktrack_call_kwargs
-            )
+        # In a loky worker of its own, started for the call and stopped after it, even with
+        # one process: pyBacktrack keeps every time's results until the call ends, and a
+        # process that ends gives all of its memory back, where this one need not. And
+        # pyBacktrack 1.5 starts its processes with the standard library's multiprocessing,
+        # whose processes (with the 'spawn' and 'forkserver' start methods: on Windows and
+        # macOS, and on Linux from Python 3.14) re-import the __main__ module of the process
+        # that starts them. Run from here, that would be the caller's script, which would
+        # then need an `if __name__ == "__main__":` guard; run from a loky worker, it is
+        # loky's own module instead.
+        _call_in_worker_process(
+            _reconstruct_paleo_bathymetry_grids,
+            output_file_prefix,
+            # pyBacktrack's processes share the CPUs, and start from this one.
+            processes_sharing_cpus=num_cpus,
+            **pybacktrack_call_kwargs,
+        )
 
 
 def _filename_template(output_file_prefix):
