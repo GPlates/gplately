@@ -1,0 +1,29 @@
+﻿gplately.ContouredContinent
+===========================
+
+.. currentmodule:: gplately
+
+.. autoclass:: ContouredContinent
+
+   
+   .. automethod:: __init__
+
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~ContouredContinent.__init__
+      ~ContouredContinent.are_points_inside
+      ~ContouredContinent.get_area
+      ~ContouredContinent.get_continent_polygons
+      ~ContouredContinent.get_contours
+      ~ContouredContinent.get_ocean_polygons
+      ~ContouredContinent.get_perimeter
+      ~ContouredContinent.get_perimeter_area_ratio
+   
+   
+
+   
+   
+   

@@ -1,0 +1,29 @@
+﻿gplately.ContinentContouring
+============================
+
+.. currentmodule:: gplately
+
+.. autoclass:: ContinentContouring
+
+   
+   .. automethod:: __init__
+
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+   
+      ~ContinentContouring.__init__
+      ~ContinentContouring.calculate_continent_mask
+      ~ContinentContouring.calculate_contoured_continents
+      ~ContinentContouring.get_continent_mask
+      ~ContinentContouring.get_continent_mask_and_contoured_continents
+      ~ContinentContouring.get_contoured_continents
+      ~ContinentContouring.get_fragmentation
+      ~ContinentContouring.get_reconstructed_continent_polygons
+   
+   
+
+   
+   
+   

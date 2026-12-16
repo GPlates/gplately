@@ -1,0 +1,329 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.ContinentContouring &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../_static/favicon.ico"/>
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="gplately.ContouredContinent" href="gplately.ContouredContinent.html" />
+    <link rel="prev" title="Other Classes" href="../secondaries.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../functions.html">Functions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1 current"><a class="reference internal" href="../secondaries.html">Other Classes</a><ul class="current">
+<li class="toctree-l2 current"><a class="current reference internal" href="#">gplately.ContinentContouring</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#gplately.ContinentContouring"><code class="docutils literal notranslate"><span class="pre">ContinentContouring</span></code></a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.__init__"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.__init__()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.calculate_continent_mask"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.calculate_continent_mask()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.calculate_contoured_continents"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.calculate_contoured_continents()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.get_continent_mask()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask_and_contoured_continents"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.get_continent_mask_and_contoured_continents()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.get_contoured_continents"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.get_contoured_continents()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.get_fragmentation"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.get_fragmentation()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.ContinentContouring.get_reconstructed_continent_polygons"><code class="docutils literal notranslate"><span class="pre">ContinentContouring.get_reconstructed_continent_polygons()</span></code></a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.ContouredContinent.html">gplately.ContouredContinent</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.PlateModel.html">gplately.PlateModel</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.PlateModelManager.html">gplately.PlateModelManager</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.PresentDayRasterManager.html">gplately.PresentDayRasterManager</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.PlotEngine.html">gplately.PlotEngine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.CartopyPlotEngine.html">gplately.CartopyPlotEngine</a></li>
+<li class="toctree-l2"><a class="reference internal" href="gplately.PygmtPlotEngine.html">gplately.PygmtPlotEngine</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../secondaries.html">Other Classes</a></li>
+      <li class="breadcrumb-item active">gplately.ContinentContouring</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/generated/gplately.ContinentContouring.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="gplately-continentcontouring">
+<h1>gplately.ContinentContouring<a class="headerlink" href="#gplately-continentcontouring" title="Link to this heading"></a></h1>
+<dl class="py class">
+<dt class="sig sig-object py" id="gplately.ContinentContouring">
+<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">ContinentContouring</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">rotation_model_or_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_point_spacing_degrees</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_area_threshold_steradians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_buffer_and_gap_distance_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_exclusion_area_threshold_steradians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_separation_distance_threshold_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0001</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_polygon_buffer_and_gap_distance_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring" title="Link to this definition"></a></dt>
+<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
+<p>Contour reconstructed continental polygons into continents, through time.</p>
+<p>At each time the continental polygons are reconstructed, and the points of a global
+latitude/longitude grid inside them are contoured (with marching squares, across the
+dateline and the poles) into <a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent"><code class="xref py py-class docutils literal notranslate"><span class="pre">ContouredContinent</span></code></a> objects: the outlines of groups
+of overlapping or abutting polygons. Each can also be expanded ocean-ward by a buffer/gap
+distance, which joins continents closer than it. It gives continent masks, contours and
+the continental fragmentation index (the global ratio of perimeter to area). Used by
+<a class="reference internal" href="gplately.generate_passive_margins.html#gplately.generate_passive_margins" title="gplately.generate_passive_margins"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margins()</span></code></a> and <a class="reference internal" href="gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid" title="gplately.TopologySeafloorGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.TopologySeafloorGrid</span></code></a>.</p>
+<p>Distances are in radians and areas in steradians (on a sphere of unit radius: divide a
+distance in km by the Earth’s radius, and an area in km^2 by its square). Each threshold
+can instead be a function of the time (Ma) returning one, so that it varies with time.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>rotation_model_or_features</strong> (<em>pygplates.RotationModel</em><em>, or </em><em>any argument accepted by its constructor</em>) – The rotation model.</p></li>
+<li><p><strong>continent_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em>) – The continental polygons to contour (regular features, not topologies).</p></li>
+<li><p><strong>continent_contouring_point_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – The spacing (degrees) of the grid of points that is contoured.</p></li>
+<li><p><strong>continent_contouring_area_threshold_steradians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Contoured continents smaller than this are excluded. None or 0 (the default)
+excludes none.</p></li>
+<li><p><strong>continent_contouring_buffer_and_gap_distance_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Expand each contoured continent ocean-ward by this distance, which also joins
+continents closer than it. None (the default) expands none. A function takes the
+time, and optionally the (unexpanded) <a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent"><code class="xref py py-class docutils literal notranslate"><span class="pre">ContouredContinent</span></code></a> (to vary it by
+continent, say by area), and optionally a list of the
+<code class="docutils literal notranslate"><span class="pre">pygplates.ReconstructedFeatureGeometry</span></code> polygons it contours (to vary it by their
+features’ properties, such as plate ID). Cannot be given with
+<cite>continent_polygon_buffer_and_gap_distance_radians</cite>.</p></li>
+<li><p><strong>continent_exclusion_area_threshold_steradians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Holes of oceanic crust smaller than this (lakes inside a continent, say) are filled
+in. None or 0 (the default) fills none.</p></li>
+<li><p><strong>continent_separation_distance_threshold_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Continental polygons closer than this belong to the same continent. The default,
+1e-4 radians (about 0.6 km), stops polygons that abut but are a tiny distance apart
+from being separate continents. None is the same as zero.</p></li>
+<li><p><strong>continent_polygon_buffer_and_gap_distance_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Expand each continental polygon ocean-ward by this distance instead (rather than each
+contoured continent). A function takes the time, and optionally the
+<code class="docutils literal notranslate"><span class="pre">pygplates.ReconstructedFeatureGeometry</span></code> of the polygon (to vary it by its feature’s
+properties, such as plate ID, or by its area). Cannot be given with
+<cite>continent_contouring_buffer_and_gap_distance_radians</cite>.</p></li>
+</ul>
+</dd>
+</dl>
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.__init__">
+<span class="sig-name descname"><span class="pre">__init__</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">rotation_model_or_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_point_spacing_degrees</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_area_threshold_steradians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_contouring_buffer_and_gap_distance_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_exclusion_area_threshold_steradians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_separation_distance_threshold_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0001</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_polygon_buffer_and_gap_distance_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.__init__"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.__init__" title="Link to this definition"></a></dt>
+<dd></dd></dl>
+
+<p class="rubric">Methods</p>
+<table class="autosummary longtable docutils align-default">
+<tbody>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.ContinentContouring.__init__" title="gplately.ContinentContouring.__init__"><code class="xref py py-obj docutils literal notranslate"><span class="pre">__init__</span></code></a>(rotation_model_or_features, ...[, ...])</p></td>
+<td><p></p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.ContinentContouring.calculate_continent_mask" title="gplately.ContinentContouring.calculate_continent_mask"><code class="xref py py-obj docutils literal notranslate"><span class="pre">calculate_continent_mask</span></code></a>(contoured_continents)</p></td>
+<td><p>Which points of the contouring grid are inside any of <cite>contoured_continents</cite>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.ContinentContouring.calculate_contoured_continents" title="gplately.ContinentContouring.calculate_contoured_continents"><code class="xref py py-obj docutils literal notranslate"><span class="pre">calculate_contoured_continents</span></code></a>(...[, age])</p></td>
+<td><p>Contour <cite>continent_polygons</cite> (which can overlap or abut) into continents.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask" title="gplately.ContinentContouring.get_continent_mask"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_continent_mask</span></code></a>(age)</p></td>
+<td><p>Which points of the contouring grid are inside the contoured continents at <cite>age</cite> (Ma).</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask_and_contoured_continents" title="gplately.ContinentContouring.get_continent_mask_and_contoured_continents"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_continent_mask_and_contoured_continents</span></code></a>(age)</p></td>
+<td><p>Both <a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask" title="gplately.ContinentContouring.get_continent_mask"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_continent_mask()</span></code></a> and <a class="reference internal" href="#gplately.ContinentContouring.get_contoured_continents" title="gplately.ContinentContouring.get_contoured_continents"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_contoured_continents()</span></code></a> at <cite>age</cite> (Ma).</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.ContinentContouring.get_contoured_continents" title="gplately.ContinentContouring.get_contoured_continents"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_contoured_continents</span></code></a>(age)</p></td>
+<td><p>The continents at <cite>age</cite> (Ma), contoured from the reconstructed continental polygons.</p></td>
+</tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="#gplately.ContinentContouring.get_fragmentation" title="gplately.ContinentContouring.get_fragmentation"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_fragmentation</span></code></a>(age)</p></td>
+<td><p>The continental fragmentation index at <cite>age</cite> (Ma): the global ratio of perimeter to area.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="#gplately.ContinentContouring.get_reconstructed_continent_polygons" title="gplately.ContinentContouring.get_reconstructed_continent_polygons"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_reconstructed_continent_polygons</span></code></a>(age)</p></td>
+<td><p>The continental polygons reconstructed to <cite>age</cite> (Ma), not contoured (so they can overlap).</p></td>
+</tr>
+</tbody>
+</table>
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.calculate_continent_mask">
+<span class="sig-name descname"><span class="pre">calculate_continent_mask</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">contoured_continents</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.calculate_continent_mask"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.calculate_continent_mask" title="Link to this definition"></a></dt>
+<dd><p>Which points of the contouring grid are inside any of <cite>contoured_continents</cite>.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Of shape <code class="docutils literal notranslate"><span class="pre">(num_latitudes,</span> <span class="pre">num_longitudes)</span></code>, as <a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask" title="gplately.ContinentContouring.get_continent_mask"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_continent_mask()</span></code></a>.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p>numpy.ndarray of <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)">bool</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.calculate_contoured_continents">
+<span class="sig-name descname"><span class="pre">calculate_contoured_continents</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">continent_polygons</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.calculate_contoured_continents"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.calculate_contoured_continents" title="Link to this definition"></a></dt>
+<dd><p>Contour <cite>continent_polygons</cite> (which can overlap or abut) into continents.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>continent_polygons</strong> (<em>sequence</em><em> of </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a><em> of </em><em>(</em><em>pygplates.PolygonOnSphere</em><em>, </em><em>pygplates.ReconstructedFeatureGeometry</em><em>)</em>) – As <a class="reference internal" href="#gplately.ContinentContouring.get_reconstructed_continent_polygons" title="gplately.ContinentContouring.get_reconstructed_continent_polygons"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_reconstructed_continent_polygons()</span></code></a> returns them.</p></li>
+<li><p><strong>age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0</em>) – The time (Ma) at which to evaluate thresholds that are functions of time.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Excluding continents smaller than the area threshold.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)">list</a> of <a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent">ContouredContinent</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.get_continent_mask">
+<span class="sig-name descname"><span class="pre">get_continent_mask</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.get_continent_mask"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.get_continent_mask" title="Link to this definition"></a></dt>
+<dd><p>Which points of the contouring grid are inside the contoured continents at <cite>age</cite> (Ma).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Of shape <code class="docutils literal notranslate"><span class="pre">(num_latitudes,</span> <span class="pre">num_longitudes)</span></code>, from -90 to 90 and -180 to 180 at
+the constructor’s point spacing. (Convert it to floating point, with
+<code class="docutils literal notranslate"><span class="pre">astype(&quot;float&quot;)</span></code>, to write it to a netCDF grid.)</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p>numpy.ndarray of <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)">bool</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.get_continent_mask_and_contoured_continents">
+<span class="sig-name descname"><span class="pre">get_continent_mask_and_contoured_continents</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.get_continent_mask_and_contoured_continents"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.get_continent_mask_and_contoured_continents" title="Link to this definition"></a></dt>
+<dd><p>Both <a class="reference internal" href="#gplately.ContinentContouring.get_continent_mask" title="gplately.ContinentContouring.get_continent_mask"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_continent_mask()</span></code></a> and <a class="reference internal" href="#gplately.ContinentContouring.get_contoured_continents" title="gplately.ContinentContouring.get_contoured_continents"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_contoured_continents()</span></code></a> at <cite>age</cite> (Ma).</p>
+<p>Cheaper than calling both, which would contour the continents twice.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)">tuple</a> of (numpy.ndarray of <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)">bool</a>, <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)">list</a> of <a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent">ContouredContinent</a>)</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.get_contoured_continents">
+<span class="sig-name descname"><span class="pre">get_contoured_continents</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.get_contoured_continents"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.get_contoured_continents" title="Link to this definition"></a></dt>
+<dd><p>The continents at <cite>age</cite> (Ma), contoured from the reconstructed continental polygons.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)">list</a> of <a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent">ContouredContinent</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.get_fragmentation">
+<span class="sig-name descname"><span class="pre">get_fragmentation</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.get_fragmentation"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.get_fragmentation" title="Link to this definition"></a></dt>
+<dd><p>The continental fragmentation index at <cite>age</cite> (Ma): the global ratio of perimeter to area.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>The total perimeter of the contoured continents divided by their total area
+(1/radians; divide by the Earth’s radius for 1/km), or 0 if there are none.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)">float</a></p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="gplately.ContinentContouring.get_reconstructed_continent_polygons">
+<span class="sig-name descname"><span class="pre">get_reconstructed_continent_polygons</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContinentContouring.get_reconstructed_continent_polygons"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContinentContouring.get_reconstructed_continent_polygons" title="Link to this definition"></a></dt>
+<dd><p>The continental polygons reconstructed to <cite>age</cite> (Ma), not contoured (so they can overlap).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Each reconstructed polygon, with the reconstructed feature geometry it came from
+(whose feature gives its properties).</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)">list</a> of <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)">tuple</a> of (pygplates.PolygonOnSphere, pygplates.ReconstructedFeatureGeometry)</p>
+</dd>
+</dl>
+</dd></dl>
+
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="../secondaries.html" class="btn btn-neutral float-left" title="Other Classes" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="gplately.ContouredContinent.html" class="btn btn-neutral float-right" title="gplately.ContouredContinent" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
