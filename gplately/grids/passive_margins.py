@@ -317,6 +317,39 @@ def generate_passive_margins(
         passive-margin subset of those contours, the subduction zones that made the rest
         active margins (one feature per subduction zone per time), and each time's
         continental-crust mask.
+
+    Examples
+    --------
+    *simple_paleobathymetry*'s deep-time buffer/gap ramp, for each contoured continent:
+
+    .. code-block:: python
+
+        margins = gplately.generate_passive_margins(
+            rotation_files,
+            continent_features=continental_polygons,
+            topological_features=topologies,
+            times=range(0, 410, 10),
+            time_step=10,
+            buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+        )
+
+    Or a buffer/gap for each continental polygon, from its plate ID (here 100 km for two
+    plates before 200 Ma, and none otherwise):
+
+    .. code-block:: python
+
+        def polygon_buffer_and_gap_kms(time, polygon):
+            plate_id = polygon.get_feature().get_reconstruction_plate_id()
+            return 100.0 if time > 200 and plate_id in (701, 714) else 0.0
+
+        margins = gplately.generate_passive_margins(
+            rotation_files,
+            continent_features=continental_polygons,
+            topological_features=topologies,
+            times=range(0, 410, 10),
+            time_step=10,
+            polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_kms,
+        )
     """
     earth_radius_km = pygplates.Earth.mean_radius_in_kms
 
