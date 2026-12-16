@@ -53,8 +53,9 @@ margins that existed in the past but not at present day.
   split each contour, using :class:`gplately.ptt.continent_contours.ContinentContouring`.
 """
 
+import itertools
+import logging
 import math
-import numbers
 import os
 
 import pygplates
@@ -67,6 +68,8 @@ from ._utils import (
     resolve_decimal_places_in_time,
 )
 from ..ptt.continent_contours import ContinentContouring
+
+logger = logging.getLogger("gplately")
 
 # Subtracted from each feature's begin time so that a feature covering one time slice ends
 # just before the next slice's feature begins. Taken from continent-contouring's
@@ -84,7 +87,6 @@ __all__ = ["passive_margin_polylines", "generate_passive_margins"]
 # features, and 170 bytes per point of the contouring grid. Used only to cap how many run.
 _CONTOUR_PROCESS_BYTES = int(1e9)
 _CONTOUR_BYTES_PER_GRID_POINT = 250
-_DEFAULT_MEMORY_FRACTION = 0.75
 
 
 def passive_margin_polylines(
@@ -253,10 +255,13 @@ def generate_passive_margins(
         calling script. The results are the same however many run. Fewer run if there are
         fewer times, or too little memory (see `max_memory_usage_in_gb`).
     max_memory_usage_in_gb : float, optional
-        The most memory (GB) the contouring processes may use between them. Defaults to 75%
-        of the memory this process may use (as for :func:`gplately.generate_distance_grids`).
-        A process is reckoned at about 1 GB plus 250 bytes per point of the contouring grid,
-        which is generous: about 0.6 GB at the default spacing.
+        The most memory (GB) to use, counting this process's as well as the contouring
+        processes' (as for :func:`gplately.generate_distance_grids`). Defaults to 75% of the
+        memory this process may use. A contouring process is reckoned at about 1 GB plus 250
+        bytes per point of the contouring grid, which is generous: about 0.6 GB at the default
+        spacing. If even one does not fit, a warning is logged and contouring goes ahead on
+        one. Every time's continent mask is kept, to be returned, and counted against the limit:
+        about 1 MB per time at the default spacing, and 6.5 MB at 0.1 degrees.
 
     Returns
     -------
@@ -302,21 +307,14 @@ def generate_passive_margins(
         ),
     )
     from ..utils.compute_resources import (
-        available_memory_bytes,
-        process_memory_bytes,
+        check_max_memory_usage_in_gb,
+        memory_limit_and_budget_bytes,
         resolve_nprocs,
+        worker_processes,
     )
 
     max_workers = resolve_nprocs(nprocs)
-    if max_memory_usage_in_gb is not None and not (
-        isinstance(max_memory_usage_in_gb, numbers.Real)
-        and math.isfinite(max_memory_usage_in_gb)
-        and max_memory_usage_in_gb > 0
-    ):
-        raise ValueError(
-            "max_memory_usage_in_gb must be positive or None, not "
-            f"{max_memory_usage_in_gb!r}."
-        )
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
     # Checked here, so a bad value is reported now, rather than from inside each process
     # after the features have been sent to it (or not at all, with no times).
     if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
@@ -360,19 +358,23 @@ def generate_passive_margins(
         ),
     }
     # As many processes as the memory allows.
-    if max_workers > 1:
-        if max_memory_usage_in_gb is not None:
-            limit_bytes = max_memory_usage_in_gb * 1e9
-        else:
-            limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
-        grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
-            math.floor(180.0 / point_spacing_degrees) + 1
+    grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
+        math.floor(180.0 / point_spacing_degrees) + 1
+    )
+    # Less the continent masks this process keeps, to return: one byte per point per time.
+    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
+        max_memory_usage_in_gb, reserve_bytes=grid_points * len(times)
+    )
+    process_bytes = _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
+    processes_that_fit = int(budget_bytes // process_bytes)
+    if times and processes_that_fit < 1:
+        logger.warning(
+            "Contouring may exceed the memory limit (%.1f GB) even on one process. Raise "
+            "max_memory_usage_in_gb (--max-memory-gb), or use a coarser "
+            "point_spacing_degrees.",
+            limit_bytes / 1e9,
         )
-        process_bytes = (
-            _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
-        )
-        budget_bytes = limit_bytes - process_memory_bytes()
-        max_workers = max(1, min(max_workers, int(budget_bytes // process_bytes)))
+    max_workers = max(1, min(max_workers, processes_that_fit))
 
     # Chunks of consecutive times, two per process, so each process's setup (a contourer, and
     # the features sent to it) is shared by several times.
@@ -382,21 +384,13 @@ def generate_passive_margins(
         times[start : start + chunk_size] for start in range(0, len(times), chunk_size)
     ]
     num_workers = min(num_workers, len(chunks)) if chunks else 1
-    if num_workers == 1:
-        chunk_results = (_contour_times(setup, chunk) for chunk in chunks)
-    else:
-        from joblib import Parallel, delayed
-
-        chunk_results = Parallel(
-            n_jobs=num_workers, backend="loky", batch_size=1, return_as="generator"
-        )(delayed(_contour_times)(setup, chunk) for chunk in chunks)
-
     # Features are built here, in order of time, so the output is the same however many
     # processes contoured it.
     contour_features = []
     passive_margin_features = []
     continent_masks = {}
-    for chunk_result in chunk_results:
+
+    def add(chunk_result):
         for time, continent_mask, contours_and_margins in chunk_result:
             continent_masks[time] = continent_mask
             for contour, margins in contours_and_margins:
@@ -423,6 +417,18 @@ def generate_passive_margins(
                     ),
                 )
                 write_netcdf_grid(mask_path, continent_mask.astype("float64"))
+
+    if num_workers == 1:
+        for chunk in chunks:
+            add(_contour_times(setup, chunk))
+    else:
+        # Workers of this call's own, stopped when it is done (or fails). In order of time.
+        # (Every result is kept, so there is nothing to gain by limiting how many wait.)
+        with worker_processes(num_workers) as executor:
+            for chunk_result in executor.map(
+                _contour_times, itertools.repeat(setup, len(chunks)), chunks
+            ):
+                add(chunk_result)
     contour_feature_collection = pygplates.FeatureCollection(contour_features)
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features

@@ -23,11 +23,106 @@ of the machine, enforced by CPU affinity and Linux cgroups (SLURM uses both), an
 to the whole machine would oversubscribe it.
 """
 
+import contextlib
+import math
 import numbers
 import os
 
+import numpy as np
+
 # Linux cgroup v1 reports "no limit" as a huge number rather than a word.
 _CGROUP_V1_UNLIMITED = 1 << 60
+
+#: The default memory limit for parallel work, as a fraction of the memory this process may
+#: use (see `available_memory_bytes`).
+DEFAULT_MEMORY_FRACTION = 0.75
+
+
+def check_max_memory_usage_in_gb(max_memory_usage_in_gb):
+    """Raise ValueError unless `max_memory_usage_in_gb` is None or a positive number."""
+    if max_memory_usage_in_gb is not None and not (
+        not isinstance(max_memory_usage_in_gb, (bool, np.bool_))
+        and isinstance(max_memory_usage_in_gb, numbers.Real)
+        and math.isfinite(max_memory_usage_in_gb)
+        and max_memory_usage_in_gb > 0
+    ):
+        raise ValueError(
+            "max_memory_usage_in_gb must be positive or None, not "
+            f"{max_memory_usage_in_gb!r}."
+        )
+
+
+def memory_limit_bytes(max_memory_usage_in_gb=None):
+    """The memory limit (bytes) for parallel work.
+
+    `max_memory_usage_in_gb` if given, otherwise `DEFAULT_MEMORY_FRACTION` of the memory this
+    process may use. Raises `ValueError` if `max_memory_usage_in_gb` is not a positive number
+    (see `check_max_memory_usage_in_gb`).
+    """
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
+    if max_memory_usage_in_gb is not None:
+        return max_memory_usage_in_gb * 1e9
+    return DEFAULT_MEMORY_FRACTION * available_memory_bytes()
+
+
+def memory_limit_and_budget_bytes(max_memory_usage_in_gb=None, reserve_bytes=0):
+    """The memory limit (bytes), and what of it is left for new work.
+
+    The limit is `memory_limit_bytes`'s. It counts this process too, so what is left is the
+    limit less what this process already uses and the `reserve_bytes` more it will hold (at
+    least 0). Returns ``(limit_bytes, budget_bytes)``.
+    """
+    limit_bytes = memory_limit_bytes(max_memory_usage_in_gb)
+    budget_bytes = max(0.0, limit_bytes - process_memory_bytes() - reserve_bytes)
+    return limit_bytes, budget_bytes
+
+
+# The environment variables that limit the threads of the numerical libraries a process may
+# use (OpenMP, and the BLAS implementations), as joblib's loky backend sets for its workers.
+_THREAD_LIMIT_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
+
+
+@contextlib.contextmanager
+def worker_processes(num_workers, num_processes_sharing_cpus=None):
+    """A loky process pool of its own, stopped when the ``with`` block is left.
+
+    loky's workers do not re-run the calling script (so it needs no
+    ``if __name__ == "__main__":`` guard), take closures (cloudpickle), and are not daemonic
+    (so they may start processes of their own). This pool is not joblib's shared, reusable one:
+    its workers do not outlive the work (where idle reusable workers would hold their memory
+    until loky's timeout), they start in the caller's current working directory, and stopping
+    them stops nothing of anyone else's. Leaving the block by an exception (or by closing a
+    generator that holds it) kills the workers rather than waiting for their work.
+
+    As joblib does, the threads each worker's numerical libraries may start are limited to its
+    share of the CPUs (unless the caller has set the limits itself), so that the workers do
+    not oversubscribe them between them. `num_processes_sharing_cpus` is how many processes
+    share the CPUs, if not `num_workers` (a worker that starts processes of its own, say).
+    """
+    from joblib.externals.loky import ProcessPoolExecutor
+
+    threads = max(
+        1, available_cpu_count() // max(1, num_processes_sharing_cpus or num_workers)
+    )
+    env = {
+        variable: str(threads)
+        for variable in _THREAD_LIMIT_VARIABLES
+        if variable not in os.environ
+    }
+    executor = ProcessPoolExecutor(max_workers=num_workers, env=env)
+    try:
+        yield executor
+    except BaseException:
+        executor.shutdown(wait=True, kill_workers=True)
+        raise
+    executor.shutdown(wait=True)
 
 
 def available_cpu_count():
@@ -204,3 +299,48 @@ def _slurm_memory_limit_bytes(environ):
     except ValueError:
         return None
     return limit if limit > 0 else None
+
+
+def results_as_completed(executor, function, argument_tuples, max_in_flight=None):
+    """Run ``function(*arguments)`` on `executor` for each of `argument_tuples`, and yield each
+    result as soon as it is done, in whatever order.
+
+    Besides the result being handed over, at most `max_in_flight` calls are submitted and not
+    yet handed over at a time (all of them, if None): each is replaced as its result is handed
+    over (just before, so its worker stays busy), so if the caller is slower than the workers,
+    finished results wait for it in bounded numbers rather than piling up. A result is not
+    kept here once it has been handed over and the caller has moved on.
+    """
+    from concurrent.futures import FIRST_COMPLETED, wait
+
+    if max_in_flight is not None and max_in_flight < 1:
+        raise ValueError(f"max_in_flight must be at least 1, not {max_in_flight!r}")
+    remaining = iter(argument_tuples)
+    limit = float("inf") if max_in_flight is None else max_in_flight
+    pending = set()
+
+    def submit_next():
+        for arguments in remaining:
+            pending.add(executor.submit(function, *arguments))
+            return
+
+    while len(pending) < limit and _submitted_another(pending, submit_next):
+        pass
+    while pending:
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        pending.difference_update(done)
+        while done:
+            future = done.pop()
+            # Replace it before handing its result over, so its worker stays busy.
+            submit_next()
+            result = future.result()
+            del future
+            yield result
+            del result
+
+
+def _submitted_another(pending, submit_next):
+    """Submit the next call, if there is one; return whether there was."""
+    before = len(pending)
+    submit_next()
+    return len(pending) > before

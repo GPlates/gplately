@@ -96,10 +96,6 @@ def _run_paleobathymetry_in(args, scratch_dir):
             pybacktrack=True,
             static_polygon_filename=static_polygon_filename,
             present_day_age_grid_filename=present_day_age_grid_filename,
-            # Every CPU: at 0.1 degrees pyBacktrack backtracks millions of points per time.
-            # (The library defaults to one, because worker processes re-import the calling
-            # script on Windows and macOS; this entry point is guarded against that.)
-            pybacktrack_kwargs={"use_all_cpus": True},
         )
 
     simple_paleobathymetry(
@@ -177,7 +173,8 @@ def add_parser(parser):
         help="also run Step 5: merge in pyBacktrack's present-day paleobathymetry, to also "
         "cover submerged continental crust and crust that has since subducted. Requires the "
         "optional 'pybacktrack' package, 1.5 or later (pip install 'pybacktrack>=1.5', or "
-        "gplately[paleobathymetry]). Uses every CPU.",
+        "gplately[paleobathymetry]). Uses the processes -j/--n-jobs allows, in chunks of "
+        "times sized to --max-memory-gb.",
     )
     cmd.add_argument(
         "--static-polygons",

@@ -51,9 +51,9 @@ segments, or the ``passive_margin_features`` from
 :func:`gplately.generate_passive_margins`) are supported.
 """
 
+import contextlib
 import logging
 import math
-import numbers
 import os
 
 import numpy as np
@@ -222,10 +222,6 @@ def _upscale_mean_distances(
 # building the obstacle grid and its distance grid -- is shared widely. From
 # ocean_basin_proximity.py's min_num_age_grids_per_task.
 _MIN_AGE_GRIDS_PER_TASK = 10
-
-# The default memory limit is this fraction of the memory the process may use (see
-# gplately.utils.compute_resources.available_memory_bytes).
-_DEFAULT_MEMORY_FRACTION = 0.75
 
 # A task's memory is estimated from these until it is measured, and is measured only when
 # these say memory might limit the plan. They are deliberately generous: the original
@@ -750,18 +746,19 @@ def _choose_distance_tasks(
     `kept_output_grids` (returning them) until the end. Returns ``(plan, tasks)``, where
     `tasks` is a list of lists of ``(age_grid_filename, time)``.
     """
-    from ..utils.compute_resources import available_memory_bytes, process_memory_bytes
-
-    if max_memory_usage_in_gb is not None:
-        limit_bytes = max_memory_usage_in_gb * 1e9
-    else:
-        limit_bytes = _DEFAULT_MEMORY_FRACTION * available_memory_bytes()
-    # What the main process already uses, what it holds while finishing each grid, and the
-    # grids its caller keeps.
-    parent_bytes = process_memory_bytes() + 8 * num_output_points * (
-        _PARENT_OUTPUT_GRIDS_HELD + kept_output_grids
+    from ..utils.compute_resources import (
+        memory_limit_and_budget_bytes,
+        worker_processes,
     )
-    budget_bytes = max(0.0, limit_bytes - parent_bytes)
+
+    # Less what the main process already uses, what it holds while finishing each grid, and
+    # the grids its caller keeps.
+    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
+        max_memory_usage_in_gb,
+        reserve_bytes=8
+        * num_output_points
+        * (_PARENT_OUTPUT_GRIDS_HELD + kept_output_grids),
+    )
 
     point_counts = [count for _, _, count in age_grid_point_counts]
     result_bytes_per_age_grid = 8 * num_points
@@ -778,7 +775,6 @@ def _choose_distance_tasks(
         point_counts, max_workers, float("inf"), 0, 0, 0
     )
     measured = False
-    measured_in_workers = False
     if not plan.fits or (plan.batch_size, plan.num_workers) != (
         unconstrained.batch_size,
         unconstrained.num_workers,
@@ -790,16 +786,12 @@ def _choose_distance_tasks(
             age_grid_point_counts, key=lambda entry: entry[2]
         )
         if unconstrained.num_workers > 1:
-            # In a worker, so that the worker's own interpreter and imports are counted. Two
-            # workers rather than one: joblib runs a single job in this process. They are
-            # reused for the tasks, if the plan still has workers.
-            from joblib import Parallel, delayed
-
-            [measurement] = Parallel(n_jobs=2, backend="loky")(
-                [delayed(_measure_task_memory)(setup, largest_filename, largest_time)]
-            )
-            _, task_fixed_bytes, held, step = measurement
-            measured_in_workers = True
+            # In a worker, so that the worker's own interpreter and imports are counted, and
+            # with the thread limits the tasks' workers will have.
+            with worker_processes(1, unconstrained.num_workers) as executor:
+                _, task_fixed_bytes, held, step = executor.submit(
+                    _measure_task_memory, setup, largest_filename, largest_time
+                ).result()
         else:
             memory_at_start, memory_after_setup, held, step = _measure_task_memory(
                 setup, largest_filename, largest_time
@@ -816,12 +808,6 @@ def _choose_distance_tasks(
             result_bytes_per_age_grid,
         )
         measured = True
-        if measured_in_workers and plan.num_workers == 1:
-            # The tasks will run in this process, so stop the idle workers holding the
-            # memory the measurement used, rather than leave them to loky's idle timeout.
-            from joblib.externals.loky import get_reusable_executor
-
-            get_reusable_executor().shutdown(wait=True)
 
     logger.info(
         "Step 2: %d age grid(s), %d per task, on %d process(es); %s %.1f GB per task, of "
@@ -837,10 +823,12 @@ def _choose_distance_tasks(
     if not plan.fits:
         logger.warning(
             "Step 2 may exceed the memory limit (%.1f GB): even one age grid per task, on one "
-            "process, needs about %.1f GB. Raise max_memory_usage_in_gb (--max-memory-gb), "
-            "or use a coarser internal_grid_spacing.",
+            "process, needs about %.1f GB, where %.1f GB is left (besides what this process "
+            "uses and holds). Raise max_memory_usage_in_gb (--max-memory-gb), or use a "
+            "coarser internal_grid_spacing.",
             limit_bytes / 1e9,
-            (plan.task_bytes + parent_bytes) / 1e9,
+            plan.task_bytes / 1e9,
+            budget_bytes / 1e9,
         )
 
     entries = [(filename, time) for filename, time, _ in age_grid_point_counts]
@@ -1098,8 +1086,10 @@ def generate_distance_grids(
         kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
     )
     results = {}
-    for _, time, lon, lat, grid, output_path in distance_grids:
-        results[time] = (lon, lat, grid) if return_grids else output_path
+    # Closed even if this fails, so Step 2's workers are stopped rather than left running.
+    with contextlib.closing(distance_grids):
+        for _, time, lon, lat, grid, output_path in distance_grids:
+            results[time] = (lon, lat, grid) if return_grids else output_path
     # In order of time, whatever order the tasks finished in.
     return dict(sorted(results.items()))
 
@@ -1161,18 +1151,10 @@ def _distance_grids(
             f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
         )
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
-    from ..utils.compute_resources import resolve_nprocs
+    from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 
     max_workers = resolve_nprocs(nprocs)
-    if max_memory_usage_in_gb is not None and not (
-        isinstance(max_memory_usage_in_gb, numbers.Real)
-        and math.isfinite(max_memory_usage_in_gb)
-        and max_memory_usage_in_gb > 0
-    ):
-        raise ValueError(
-            "max_memory_usage_in_gb must be positive or None, not "
-            f"{max_memory_usage_in_gb!r}."
-        )
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
 
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
     check_time_increment_covers_times(age_grid_times, time_increment)
@@ -1347,21 +1329,30 @@ def _distance_grids(
             kept_output_grids,
         )
         if plan.num_workers == 1:
-            task_results = (_distance_task(setup, task) for task in tasks)
-        else:
-            from joblib import Parallel, delayed
+            for task in tasks:
+                for entry in _distance_task(setup, task):
+                    yield finish(*entry)
+            return
 
+        from ..utils.compute_resources import results_as_completed, worker_processes
+
+        # Workers of this run's own, stopped when Step 2 is done (or abandoned).
+        with worker_processes(plan.num_workers) as executor:
             # Each as soon as it is done, whatever the order, so that finished results do
-            # not wait behind a slower earlier task (holding memory) while later tasks run.
-            task_results = Parallel(
-                n_jobs=plan.num_workers,
-                backend="loky",
-                batch_size=1,
-                return_as="generator_unordered",
-            )(delayed(_distance_task)(setup, task) for task in tasks)
-        for task_result in task_results:
-            for age_grid_filename, age_grid_time, mean_distance_km in task_result:
-                yield finish(age_grid_filename, age_grid_time, mean_distance_km)
+            # not wait behind a slower earlier task (holding memory) while later tasks run;
+            # each released once handled; and no more than one task per worker submitted
+            # and not yet handled, so results cannot pile up here if this process falls
+            # behind (the plan allows for one waiting per worker).
+            for task_result in results_as_completed(
+                executor,
+                _distance_task,
+                [(setup, task) for task in tasks],
+                max_in_flight=plan.num_workers,
+            ):
+                for entry in task_result:
+                    yield finish(*entry)
+                # Not held while waiting for the next.
+                entry = task_result = None
 
     return skipped, iterate()
 
@@ -1389,9 +1380,11 @@ def generate_sediment_thickness_grids(
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.
     distance_grids : dict
-        The return value of :func:`generate_distance_grids` with ``return_grids=True`` (its
-        default): maps time to a ``(lon, lat, distance_km)`` tuple, on the grid that the
-        output sediment-thickness grid will also be on.
+        The return value of :func:`generate_distance_grids`: maps time to a
+        ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
+        filename of a distance grid (with ``return_grids=False``), on the grid that the output
+        sediment-thickness grid will also be on. A file is read when its time comes, so only
+        one distance grid need be in memory at a time.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/sediment_thickness_<time>Ma.nc``.
@@ -1446,12 +1439,11 @@ def generate_sediment_thickness_grids(
                 "input points fell inside it (check the log for a warning)."
             )
         if isinstance(distance_grids[time], (str, os.PathLike)):
-            raise TypeError(
-                f"distance_grids holds a filename for time {time} ({distance_grids[time]!r}), "
-                "not a grid: generate_distance_grids() returns filenames when return_grids is "
-                "false. Pass its grids, or read the file with gplately.read_netcdf_grid()."
+            distance_km, lon, lat = read_netcdf_grid(
+                distance_grids[time], return_grids=True
             )
-        lon, lat, distance_km = distance_grids[time]
+        else:
+            lon, lat, distance_km = distance_grids[time]
         sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
             _sample_ages_on_grid(age_grid_filename, lon, lat),
             distance_km,

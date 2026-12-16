@@ -33,6 +33,8 @@ optionally Step 5, over a series of seafloor-age grids:
   paleobathymetry (requires the optional ``pybacktrack`` package).
 """
 
+import contextlib
+import inspect
 import logging
 import os
 
@@ -52,7 +54,9 @@ from ._utils import (
     uniform_time_step,
 )
 from .pybacktrack_paleobathymetry import (
+    _PYBACKTRACK_ARGUMENTS_SET_HERE,
     _import_pybacktrack,
+    _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
 from .sediment_thickness import (
@@ -185,12 +189,16 @@ def simple_paleobathymetry(
         decimal place than the step needs and the question does not arise. The failure is
         loud, not silent: Step 5 stops on the missing file.
 
-        Step 5 runs on one CPU unless `pybacktrack_kwargs` sets ``use_all_cpus`` (``True``
-        for every CPU, or a number), as ``gplately paleobathymetry --pybacktrack`` does. At
-        0.1 degrees pyBacktrack backtracks millions of points per time, so it is worth it,
-        but pyBacktrack then starts worker processes, which on Windows and macOS re-import
-        the calling script: a script doing this needs an ``if __name__ == "__main__":``
-        guard.
+        Step 5 uses at most as many processes as `nprocs` allows, as Step 2 does, unless
+        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a
+        negative one counting back from all of them as for `nprocs`). pyBacktrack runs in a
+        separate process, so the processes it starts need no ``if __name__ == "__main__":``
+        guard in the calling script.
+
+        Step 5 keeps within `max_memory_usage_in_gb` too: pyBacktrack keeps every time's
+        results in memory until it has done them all, so it is called on chunks of the times
+        (see :func:`gplately.merge_pybacktrack_paleobathymetry`), and may use fewer
+        processes if that is estimated to finish sooner.
     static_polygon_filename : str, optional
         Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if
         `pybacktrack` is true.
@@ -202,14 +210,21 @@ def simple_paleobathymetry(
         instead, and keeps no grid once it is written, so it needs `output_directory`. Use
         it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.
     nprocs, max_memory_usage_in_gb
-        Passed to :func:`gplately.generate_distance_grids` (Step 2): the most processes to
-        compute distances in (default all CPUs but one), and the most memory to use (default
-        75% of what this process may use). Steps 1, 3 and 4 run in this process, on each age
-        grid as Step 2 finishes it, while later age grids are still being computed. Step 5
-        uses one CPU unless `pybacktrack_kwargs` says otherwise (see `pybacktrack`).
+        The most processes to use (default all CPUs but one), and the most memory (default
+        75% of what this process may use), in Step 2 (see
+        :func:`gplately.generate_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3
+        and 4 run in this process, on each age grid as Step 2 finishes it, while later age
+        grids are still being computed.
     pybacktrack_kwargs : dict, optional
-        Extra keyword arguments passed to
-        :func:`gplately.merge_pybacktrack_paleobathymetry`.
+        Extra keyword arguments for pyBacktrack, passed on (through
+        :func:`gplately.merge_pybacktrack_paleobathymetry`) to
+        ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: for example, to override
+        pyBacktrack's bundled data. ``use_all_cpus`` is the most processes Step 5 may use, if
+        not `nprocs` (see `pybacktrack`). The rest of
+        :func:`gplately.merge_pybacktrack_paleobathymetry`'s arguments (Step 5's memory limit
+        among them), and the pyBacktrack arguments it sets itself (such as
+        ``age_grid_filename``), come from this function's own, so giving them here is a
+        `TypeError`.
 
     Returns
     -------
@@ -287,6 +302,32 @@ def simple_paleobathymetry(
         # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
         # the `pybacktrack` parameter keeps its value.
         _import_pybacktrack()
+        # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
+        # own arguments, other than those Step 5 sets itself from this function's own: the
+        # rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it
+        # sets. use_all_cpus may be given, as the most processes Step 5 may use.
+        set_here = sorted(
+            set(pybacktrack_kwargs or {})
+            & (
+                {
+                    name
+                    for name, parameter in inspect.signature(
+                        merge_pybacktrack_paleobathymetry
+                    ).parameters.items()
+                    if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+                }
+                | _PYBACKTRACK_ARGUMENTS_SET_HERE
+            )
+            - {"use_all_cpus"}
+        )
+        if set_here:
+            raise TypeError(
+                f"pybacktrack_kwargs cannot set {', '.join(set_here)}: Step 5 sets them "
+                "itself, from simple_paleobathymetry()'s own parameters (its memory limit is "
+                "max_memory_usage_in_gb)."
+            )
+        if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
+            _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
@@ -356,74 +397,86 @@ def simple_paleobathymetry(
     # distance, sediment-thickness and paleobathymetry grids until the end took about 16 GB
     # for 101 times.
     results = {}
-    for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
-        # Steps 1 and 3 both need the ages at the output grid's nodes.
-        ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
+    # Closed even if a step fails, so Step 2's workers are stopped rather than left
+    # running.
+    with contextlib.closing(distance_grids):
+        for age_grid_filename, time, lon, lat, distance_km, _ in distance_grids:
+            # Steps 1 and 3 both need the ages at the output grid's nodes.
+            ages_on_output_grid = _sample_ages_on_grid(age_grid_filename, lon, lat)
 
-        sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
-            ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
-        )
-        if sediment_thickness_output_dir:
-            write_netcdf_grid(
-                os.path.join(
-                    sediment_thickness_output_dir,
-                    _sediment_thickness_filename(time, decimal_places_in_time),
-                ),
-                sediment_thickness_m,
+            sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
+                ages_on_output_grid, distance_km, **sediment_thickness_grid_kwargs
             )
+            if sediment_thickness_output_dir:
+                write_netcdf_grid(
+                    os.path.join(
+                        sediment_thickness_output_dir,
+                        _sediment_thickness_filename(time, decimal_places_in_time),
+                    ),
+                    sediment_thickness_m,
+                )
 
-        basement_depth_m = age_to_basement_depth(
-            ages_on_output_grid,
-            model=age_depth_model,
-            richards_table_filename=richards_table_filename,
-        )
-        paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
-
-        output_path = None
-        if output_directory:
-            output_path = os.path.join(
-                output_directory,
-                "paleobathymetry_{}Ma.nc".format(
-                    format_time_in_filename(time, decimal_places_in_time)
-                ),
+            basement_depth_m = age_to_basement_depth(
+                ages_on_output_grid,
+                model=age_depth_model,
+                richards_table_filename=richards_table_filename,
             )
-            write_netcdf_grid(output_path, paleobathymetry_m)
-        results[time] = (lon, lat, paleobathymetry_m) if return_grids else output_path
+            paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
+
+            output_path = None
+            if output_directory:
+                output_path = os.path.join(
+                    output_directory,
+                    "paleobathymetry_{}Ma.nc".format(
+                        format_time_in_filename(time, decimal_places_in_time)
+                    ),
+                )
+                write_netcdf_grid(output_path, paleobathymetry_m)
+            results[time] = (
+                (lon, lat, paleobathymetry_m) if return_grids else output_path
+            )
 
     # In order of time, whatever order Step 2's tasks finished in.
     results = dict(sorted(results.items()))
 
     if pybacktrack:
-        times = [time for _, time in age_grid_filenames_and_times]
+        times = sorted(time for _, time in age_grid_filenames_and_times)
         pybacktrack_output_dir = os.path.join(
             output_directory, "PaleobathymetryPyBacktrack"
         )
         os.makedirs(pybacktrack_output_dir, exist_ok=True)
 
-        merge_pybacktrack_paleobathymetry(
-            output_file_prefix=os.path.join(
-                pybacktrack_output_dir, "paleobathymetry_${time}Ma.nc"
-            ),
-            merge_paleobathymetry_filename_format=os.path.join(
-                output_directory, "paleobathymetry_${time}Ma.nc"
-            ),
-            rotation_filenames=rotation_model,
-            static_polygon_filename=static_polygon_filename,
-            present_day_age_grid_filename=present_day_age_grid_filename,
-            grid_spacing_degrees=grid_spacing,
-            oldest_time=max(times),
-            youngest_time=min(times),
-            # pyBacktrack's time_increment is the increment its *output* is generated at,
-            # between youngest_time and oldest_time -- not the increment Step 2 steps the
-            # reconstruction by. Passing the latter makes pyBacktrack generate a different
-            # set of times than Steps 1-4 did, and then look for Step 4 grids at times that
-            # were never written.
-            time_increment=pybacktrack_time_increment,
-            age_depth_model=age_depth_model,
-            richards_table_filename=richards_table_filename,
-            anchor_plate_id=anchor_plate_id,
-            decimal_places_in_time=requested_decimal_places_in_time,
-            **(pybacktrack_kwargs or {}),
-        )
+        # At most as many processes as Step 2, unless pybacktrack_kwargs says otherwise.
+        # (Step 2's workers are gone by now: they were its own, stopped when it finished.)
+        step_5_kwargs = dict(pybacktrack_kwargs or {})
+        step_5_kwargs.setdefault("use_all_cpus", nprocs)
+        if times:
+            merge_pybacktrack_paleobathymetry(
+                output_file_prefix=os.path.join(
+                    pybacktrack_output_dir, "paleobathymetry_${time}Ma.nc"
+                ),
+                merge_paleobathymetry_filename_format=os.path.join(
+                    output_directory, "paleobathymetry_${time}Ma.nc"
+                ),
+                rotation_filenames=rotation_model,
+                static_polygon_filename=static_polygon_filename,
+                present_day_age_grid_filename=present_day_age_grid_filename,
+                grid_spacing_degrees=grid_spacing,
+                oldest_time=times[-1],
+                youngest_time=times[0],
+                # pyBacktrack's time_increment is the increment its *output* is generated at,
+                # between youngest_time and oldest_time -- not the increment Step 2 steps the
+                # reconstruction by. Passing the latter makes pyBacktrack generate a different
+                # set of times than Steps 1-4 did, and then look for Step 4 grids at times that
+                # were never written.
+                time_increment=pybacktrack_time_increment,
+                age_depth_model=age_depth_model,
+                richards_table_filename=richards_table_filename,
+                anchor_plate_id=anchor_plate_id,
+                decimal_places_in_time=requested_decimal_places_in_time,
+                # The same memory limit as Steps 1-4.
+                max_memory_usage_in_gb=max_memory_usage_in_gb,
+                **step_5_kwargs,
+            )
 
     return results
