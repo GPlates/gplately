@@ -177,7 +177,16 @@ subducted.
 
 .. code:: console
 
-   $ gplately pb output -m muller2025 --proximity-features cobs.gpml -e 0 -s 10
+   $ gplately pb output -m muller2025 -e 0 -s 10
+
+The grids are at 0.1 degrees (``-r/--grid-spacing``), as in the original workflow; Step 2
+computes distances at 0.5 degrees (``--internal-grid-spacing``) and filters them up to that.
+
+Distances are measured to passive continental margins. Unless ``--proximity-features`` gives
+them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that
+the original workflow uses by default, which GPlately ships (Müller et al., 2016, made compatible
+with Zahirovic et al., 2022). ``--proximity-feature-types`` restricts the proximity features to
+some feature types (``gpml:PassiveContinentalBoundary``, say, for a file that also has isochrons).
 
 Distances route around continents by default, as in the original workflow, taking the
 continent geometries from the plate model's Coastlines layer (or from
@@ -188,14 +197,35 @@ great-circle distances, which are much faster but are not what the workflow comp
 
 .. code:: console
 
-   $ gplately pb output -m muller2025 --proximity-features cobs.gpml -e 0 -s 10 --no-route-around-continents --pybacktrack
+   $ gplately pb output -m muller2025 -e 0 -s 10 --no-route-around-continents --pybacktrack
 
 .. note::
 
-   The Plate Model Manager does not deliver passive-margin continent-ocean-boundary (COB) line
-   segments for most models, so ``--proximity-features`` is usually required (unless you generate
-   dynamically-contoured passive margins with ``gplately generate-passive-margins`` and pass those
-   instead).
+   The default COB line segments suit most EarthByte Mesozoic-Cenozoic plate models published
+   up to 2022, but not those whose continent-ocean boundaries differ substantially (the
+   Clennett and Alfonso families), and they do not capture passive margins from before
+   Pangea's breakup (beyond about 250 Ma). For those, give COB line segments that match the
+   plate model with ``--proximity-features``, or dynamically-contoured passive margins from
+   ``gplately generate-passive-margins``. The plate model's own COBs layer is not used: it
+   traces the whole continent-ocean boundary, active margins included.
+
+Step 2 (and Step 5) run on several processes, all CPUs but one by default (``-j/--n-jobs``),
+and need no ``if __name__ == "__main__":`` guard in a calling script. They stay within a memory
+limit, by default 75% of the memory available (the machine's, or a cgroup's or SLURM job's if
+less); ``--max-memory-gb`` sets it.
+
+Step 2 reconstructs ocean points no further back than the plate model's topologies resolve,
+and with ``-m/--model`` no further back than the model's stated oldest time;
+``--max-reconstruction-time`` sets an earlier limit.
+
+Step 2 is by far the slowest step (except Step 5). ``--distance-grids-dir`` reuses its grids
+from an earlier run, rather than computing them again.
+
+👉 redo Steps 1, 3 and 4, and add Step 5, using the distance grids of the run above
+
+.. code:: console
+
+   $ gplately pb output2 -m muller2025 -e 0 -s 10 --distance-grids-dir output/Distances --pybacktrack
 
 .. seealso::
 
@@ -208,19 +238,21 @@ generate-distance-grids (gdg)
 
 For each ocean point in a seafloor-age grid, reconstruct it backward through time and compute its
 lifetime-mean distance to the nearest passive continental margin (Step 2 of the paleobathymetry
-workflow, see ``gplately paleobathymetry``).
+workflow, see ``gplately paleobathymetry``, whose notes on the proximity features, processes,
+memory and reconstruction time apply here too).
 
 👉 generate distance-to-margin grids from 10 Ma to 0 Ma
 
 .. code:: console
 
-   $ gplately gdg output -m muller2025 --proximity-features cobs.gpml -e 0 -s 10
+   $ gplately gdg output -m muller2025 -e 0 -s 10
 
-👉 straight-line distances instead of routing around continents (routing is the default)
+👉 straight-line distances instead of routing around continents (routing is the default), to
+passive margins of your own
 
 .. code:: console
 
-   $ gplately gdg output -m muller2025 --proximity-features cobs.gpml -e 0 -s 10 --no-route-around-continents
+   $ gplately gdg output -m muller2025 -e 0 -s 10 --no-route-around-continents --proximity-features cobs.gpml
 
 generate-sediment-grids (gsg)
 ------------------------------
@@ -240,13 +272,26 @@ generate-passive-margins (gpm)
 
 Dynamically contour continents through time and split each contour into passive-margin segments,
 as an alternative to a static continent-ocean-boundary (COB) line-segment file for
-``gplately generate-distance-grids``/``gplately paleobathymetry``.
+``gplately generate-distance-grids``/``gplately paleobathymetry``. It writes the passive
+margins, the continent contours, the subduction zones that made the rest of each contour an
+active margin, and a continent mask for each time. Contouring runs on several processes within
+a memory limit, as ``gplately paleobathymetry`` does.
 
 👉 generate passive margins from 100 Ma to 0 Ma for the `muller2025` reconstruction model
 
 .. code:: console
 
    $ gplately gpm output -m muller2025 -e 0 -s 100
+
+For deep time, ``--buffer-and-gap-ramp`` expands each contoured continent by a distance that
+ramps down through Pangea's assembly (the original workflow's opt-in ramp: 2.5 degrees before
+300 Ma, down to 0 by 250 Ma, less for small continents), which the ``--ramp-*`` options adjust.
+
+👉 contour continents back to 400 Ma with the ramp
+
+.. code:: console
+
+   $ gplately gpm output -m merdith2021 -e 0 -s 400 --time-step 10 --buffer-and-gap-ramp
 
 fix-crossovers (fc)
 ---------------------

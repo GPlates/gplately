@@ -1016,14 +1016,18 @@ def generate_distance_grids(
         shared grid of multiples -- a time that does not land on that grid would be
         reconstructed from the wrong starting time. Must be positive.
     max_reconstruction_time : float, optional
-        Do not reconstruct any point older than this (Ma); each point's mean distance is then
-        over its time steps up to here. ``None`` means points are reconstructed back to their
-        formation age, but in either case no further back than the oldest time at which
-        `topological_features` resolve any topologies (with a warning): past that the points
-        would stop moving. A plate model can also have topologies past its stated oldest time
-        that are not meant to be used (overlapping, say), so if you know that time, give it
-        here. (``gplately paleobathymetry`` and ``generate-distance-grids`` do, with
-        ``-m/--model``.)
+        Reconstruct ocean points no further back than this (Ma); each point's mean distance
+        is then over its time steps up to here. ``None`` (the default) reconstructs them back
+        to their formation age. Either way, they are reconstructed no further back than the
+        oldest time at which `topological_features` resolve any topologies (with a
+        warning), since past that the points would stop moving. So this is for stopping
+        earlier: at a plate model's stated oldest time, where its topologies resolve past it
+        but are not meant to be used there (Müller et al. 2016's overlap past 230 Ma, for
+        instance), or to limit the reconstruction for any other reason. That oldest time
+        assumes the topologies cover the globe at every time they resolve: one whose
+        coverage is broken or partial at its oldest times (a few stray topologies, say) is
+        not detected, so give its stated oldest time here. ``gplately paleobathymetry`` and
+        ``generate-distance-grids`` do, with ``-m/--model``.
     anchor_plate_id : int, default: 0
         Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a
         :class:`pygplates.RotationModel`).
