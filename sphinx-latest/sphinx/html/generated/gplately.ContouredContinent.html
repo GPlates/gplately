@@ -118,6 +118,13 @@
 <p>The contoured outline of a group of overlapping or abutting continental polygons.</p>
 <p><a class="reference internal" href="gplately.ContinentContouring.html#gplately.ContinentContouring.get_contoured_continents" title="gplately.ContinentContouring.get_contoured_continents"><code class="xref py py-meth docutils literal notranslate"><span class="pre">ContinentContouring.get_contoured_continents()</span></code></a> makes these; they are not made
 directly.</p>
+<p>A group is the continental polygons within the separation distance of each other. With
+the default separation distance (about 0.6 km) that is one continuous area of
+continental crust, so a continental island in an ocean hole of a larger continent is a
+separate ContouredContinent. With a larger separation distance it can be several
+separate landmasses, each its own continent polygon (or ocean polygons, for one on the
+larger side of all its contours; see below). Each landmass is contoured on its own, so
+contours never cross.</p>
 <p>The continent is the union of its continent polygons (<a class="reference internal" href="#gplately.ContouredContinent.get_continent_polygons" title="gplately.ContouredContinent.get_continent_polygons"><code class="xref py py-meth docutils literal notranslate"><span class="pre">get_continent_polygons()</span></code></a>),
 which can have holes of oceanic crust. In pyGPlates a polygon’s inside is the smaller
 side of its rings, so no polygon can bound a continent that is on the larger side of all
@@ -163,6 +170,11 @@ neither covers the whole globe.</p>
 <dt class="sig sig-object py" id="gplately.ContouredContinent.are_points_inside">
 <span class="sig-name descname"><span class="pre">are_points_inside</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">points</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">points_spatial_tree</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/ptt/continent_contours.html#ContouredContinent.are_points_inside"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.ContouredContinent.are_points_inside" title="Link to this definition"></a></dt>
 <dd><p>Which of <cite>points</cite> are inside this continent.</p>
+<p>Inside this continent only. A point in one of its ocean holes is outside it, even on a
+continental island there, unless that island is one of this continent’s own
+polygons. To find the points on any continental crust, combine the results for every
+contoured continent (as <a class="reference internal" href="gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid" title="gplately.TopologySeafloorGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.TopologySeafloorGrid</span></code></a> does), or use
+<a class="reference internal" href="gplately.ContinentContouring.html#gplately.ContinentContouring.get_continent_mask" title="gplately.ContinentContouring.get_continent_mask"><code class="xref py py-meth docutils literal notranslate"><span class="pre">ContinentContouring.get_continent_mask()</span></code></a> for the contouring grid’s own points.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">

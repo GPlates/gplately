@@ -121,8 +121,10 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -130,7 +132,7 @@
     <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">,</span>
     <span class="n">paleobathymetry</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_netcdf_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">read_netcdf_grid</span><span class="p">,</span> <span class="n">write_netcdf_grid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
@@ -157,11 +159,54 @@
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_refuse_step_5</span><span class="p">(</span><span class="n">skipped</span><span class="p">):</span>
     <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-        <span class="s2">"Step 5 cannot run because Step 2 skipped "</span>
-        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">skipped</span><span class="p">)</span><span class="si">}</span><span class="s2"> age grid(s) with no usable data (</span><span class="si">{</span><span class="n">skipped</span><span class="si">}</span><span class="s2">): it merges the "</span>
-        <span class="s2">"Step 4 grids by filename, and those times have no grid. Remove those "</span>
-        <span class="s2">"age grids from age_grid_filenames_and_times, or set pybacktrack=False."</span>
+        <span class="sa">f</span><span class="s2">"Step 5 cannot run because </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">skipped</span><span class="p">)</span><span class="si">}</span><span class="s2"> age grid(s) have no distance grid "</span>
+        <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="n">skipped</span><span class="si">}</span><span class="s2">), Step 2 having found no usable data in them, or distance_grids "</span>
+        <span class="s2">"having none for their times: it merges the Step 4 grids by filename, and those "</span>
+        <span class="s2">"times have no grid. Remove those age grids from age_grid_filenames_and_times, or "</span>
+        <span class="s2">"set pybacktrack=False."</span>
     <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_given_distance_grids</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">,</span> <span class="n">age_grid_filenames_and_times</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Step 2's grids from an earlier run, as ``(skipped, iterator)`` like _distance_grids.</span>
+
+<span class="sd">    Each grid is read (if a filename) only when its time comes, so only one is held.</span>
+<span class="sd">    """</span>
+    <span class="n">skipped</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">filename</span>
+        <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span>
+        <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span>
+    <span class="p">]</span>
+    <span class="c1"># (Reported, once, by the caller.)</span>
+    <span class="k">if</span> <span class="n">age_grid_filenames_and_times</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">skipped</span><span class="p">)</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span>
+        <span class="n">age_grid_filenames_and_times</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"distance_grids has none of the age grids' times "</span>
+            <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="p">[</span><span class="n">time</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">_</span><span class="p">,</span><span class="w"> </span><span class="n">time</span><span class="w"> </span><span class="ow">in</span><span class="w"> </span><span class="n">age_grid_filenames_and_times</span><span class="p">]</span><span class="si">}</span><span class="s2">); its times are "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="o">=</span><span class="nb">repr</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
+        <span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">iterate</span><span class="p">():</span>
+        <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">given</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
+            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
+                <span class="n">distance_km</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">given</span>
+            <span class="n">lon</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span>
+            <span class="n">spacing</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="k">if</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="mf">0.0</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">spacing</span><span class="p">),</span> <span class="n">grid_spacing</span><span class="p">,</span> <span class="n">rel_tol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                    <span class="sa">f</span><span class="s2">"The distance grid for </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> Ma is at </span><span class="si">{</span><span class="nb">abs</span><span class="p">(</span><span class="n">spacing</span><span class="p">)</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> degrees, not "</span>
+                    <span class="sa">f</span><span class="s2">"grid_spacing (</span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">): Steps 3 and 4 produce grids on "</span>
+                    <span class="s2">"Step 2's."</span>
+                <span class="p">)</span>
+            <span class="k">yield</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="kc">None</span>
+
+    <span class="k">return</span> <span class="n">skipped</span><span class="p">,</span> <span class="n">iterate</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="simple_paleobathymetry">
@@ -173,8 +218,8 @@
     <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
     <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">proximity_features</span><span class="p">,</span>
-    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
     <span class="n">age_depth_model</span><span class="o">=</span><span class="s2">"gdh1"</span><span class="p">,</span>
     <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
@@ -186,9 +231,11 @@
     <span class="n">richards_table_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">output_directory</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">sediment_thickness_kwargs</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">proximity_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
+    <span class="n">distance_grids</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">pybacktrack</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="n">static_polygon_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">present_day_age_grid_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
@@ -214,10 +261,12 @@
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km</span>
+<span class="sd">    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types</span>
 <span class="sd">        Passed to :func:`gplately.generate_distance_grids`; see its</span>
 <span class="sd">        docstring. `proximity_features` should be passive-margin continent-ocean-boundary line</span>
-<span class="sd">        segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why).</span>
+<span class="sd">        segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why),</span>
+<span class="sd">        and default to the ones *simple_paleobathymetry* ships. `topological_features` is</span>
+<span class="sd">        needed unless `distance_grids` is given (and `rotation_model` only for Step 5).</span>
 <span class="sd">    grid_spacing : float, default: 0.1</span>
 <span class="sd">        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The</span>
 <span class="sd">        default matches the original workflow's output spacing, and the age grids that</span>
@@ -260,6 +309,17 @@
 <span class="sd">        continents by *default*, as the original workflow does, by sourcing the geometries</span>
 <span class="sd">        from the plate model. This function takes features rather than a model, so it has no</span>
 <span class="sd">        way to do that, and a straight line is all it can default to.</span>
+<span class="sd">    distance_grids : dict, optional</span>
+<span class="sd">        Step 2's grids from an earlier run, to use instead of computing them again (Step 2</span>
+<span class="sd">        is by far the slowest step, except Step 5): what</span>
+<span class="sd">        :func:`gplately.generate_distance_grids` returns, mapping each time to a</span>
+<span class="sd">        ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its</span>
+<span class="sd">        time comes). They must be at `grid_spacing`. An age grid whose time has none is</span>
+<span class="sd">        skipped, as Step 2 skips one with no ocean points; none for any of them is an</span>
+<span class="sd">        error. Step 2's own parameters are not used: giving `proximity_features`,</span>
+<span class="sd">        `topological_features`, `proximity_feature_types`, `max_reconstruction_time` or the</span>
+<span class="sd">        obstacles too is an error, and `internal_grid_spacing`, `time_increment` and</span>
+<span class="sd">        `shortest_path_grid_subdivision_depth` are ignored.</span>
 <span class="sd">    pybacktrack : bool, default: False</span>
 <span class="sd">        If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5</span>
 <span class="sd">        or later, plus `output_directory`, `static_polygon_filename` and</span>
@@ -334,7 +394,32 @@
         <span class="k">else</span> <span class="kc">None</span>
     <span class="p">)</span>
 
+    <span class="n">step_2_arguments</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="s2">"proximity_features"</span><span class="p">:</span> <span class="n">proximity_features</span><span class="p">,</span>
+        <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_features</span><span class="p">,</span>
+        <span class="s2">"proximity_feature_types"</span><span class="p">:</span> <span class="n">proximity_feature_types</span><span class="p">,</span>
+        <span class="s2">"max_reconstruction_time"</span><span class="p">:</span> <span class="n">max_reconstruction_time</span><span class="p">,</span>
+        <span class="s2">"continent_obstacle_features"</span><span class="p">:</span> <span class="n">continent_obstacle_features</span><span class="p">,</span>
+        <span class="s2">"plate_boundary_obstacle_feature_types"</span><span class="p">:</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="n">distance_grids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">given</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">step_2_arguments</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">given</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="s1">'is'</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="s1">'are'</span><span class="si">}</span><span class="s2"> for computing "</span>
+                <span class="s2">"Step 2's distance grids, which distance_grids replaces."</span>
+            <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">topological_features</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"topological_features is needed to compute Step 2's distance grids (unless "</span>
+            <span class="s2">"distance_grids gives them)."</span>
+        <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"rotation_model is needed to compute Step 2's distance grids."</span><span class="p">)</span>
+
     <span class="n">distance_grid_kwargs</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">if</span> <span class="n">proximity_feature_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"proximity_feature_types"</span><span class="p">]</span> <span class="o">=</span> <span class="n">proximity_feature_types</span>
     <span class="k">if</span> <span class="n">continent_obstacle_features</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">continent_obstacle_features</span>
@@ -378,11 +463,18 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."</span>
             <span class="p">)</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rotation_model</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span>
+            <span class="n">rotation_model</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span>
+        <span class="p">):</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="s2">"pybacktrack=True requires rotation_model to be filename(s), not an "</span>
-                <span class="s2">"already-constructed pygplates.RotationModel -- pyBacktrack builds its own "</span>
-                <span class="s2">"rotation model internally and needs the raw file path(s)."</span>
+                <span class="s2">"pybacktrack=True requires rotation_model to be filename(s), not "</span>
+                <span class="o">+</span> <span class="p">(</span>
+                    <span class="s2">"None."</span>
+                    <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span>
+                    <span class="k">else</span> <span class="s2">"an already-constructed pygplates.RotationModel -- pyBacktrack "</span>
+                    <span class="s2">"builds its own rotation model internally and needs the raw file "</span>
+                    <span class="s2">"path(s)."</span>
+                <span class="p">)</span>
             <span class="p">)</span>
         <span class="c1"># Imported here, not at module level, because pybacktrack is an optional dependency.</span>
         <span class="c1"># Importing it now is also the check -- finding out it is missing, or too old, after</span>
@@ -439,31 +531,37 @@
         <span class="p">)</span>
 
     <span class="c1"># Nothing is computed until a grid is asked for. The age grids Step 2 will skip (with no</span>
-    <span class="c1"># ocean points) are known now, though, so a skip that rules out Step 5 stops the run here.</span>
-    <span class="n">skipped</span><span class="p">,</span> <span class="n">distance_grids</span> <span class="o">=</span> <span class="n">_distance_grids</span><span class="p">(</span>
-        <span class="n">rotation_model</span><span class="p">,</span>
-        <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_features</span><span class="p">,</span>
-        <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
-        <span class="n">age_grid_filenames_and_times</span><span class="o">=</span><span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
-        <span class="n">grid_spacing</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
-        <span class="n">internal_grid_spacing</span><span class="o">=</span><span class="n">internal_grid_spacing</span><span class="p">,</span>
-        <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
-        <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
-        <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
-        <span class="n">clamp_distance_km</span><span class="o">=</span><span class="n">clamp_distance_km</span><span class="p">,</span>
-        <span class="n">output_directory</span><span class="o">=</span><span class="n">distance_output_dir</span><span class="p">,</span>
-        <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">requested_decimal_places_in_time</span><span class="p">,</span>
-        <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
-        <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
-        <span class="c1"># The paleobathymetry grids returned are kept until the end.</span>
-        <span class="n">kept_output_grids</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span><span class="p">,</span>
-        <span class="o">**</span><span class="n">distance_grid_kwargs</span><span class="p">,</span>
-    <span class="p">)</span>
+    <span class="c1"># ocean points, or no grid given) are known now, though, so a skip that rules out Step 5</span>
+    <span class="c1"># stops the run here.</span>
+    <span class="k">if</span> <span class="n">distance_grids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">skipped</span><span class="p">,</span> <span class="n">distance_grids</span> <span class="o">=</span> <span class="n">_given_distance_grids</span><span class="p">(</span>
+            <span class="n">distance_grids</span><span class="p">,</span> <span class="n">age_grid_filenames_and_times</span><span class="p">,</span> <span class="n">grid_spacing</span>
+        <span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">skipped</span><span class="p">,</span> <span class="n">distance_grids</span> <span class="o">=</span> <span class="n">_distance_grids</span><span class="p">(</span>
+            <span class="n">rotation_model</span><span class="p">,</span>
+            <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_features</span><span class="p">,</span>
+            <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
+            <span class="n">age_grid_filenames_and_times</span><span class="o">=</span><span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
+            <span class="n">grid_spacing</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
+            <span class="n">internal_grid_spacing</span><span class="o">=</span><span class="n">internal_grid_spacing</span><span class="p">,</span>
+            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+            <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
+            <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+            <span class="n">clamp_distance_km</span><span class="o">=</span><span class="n">clamp_distance_km</span><span class="p">,</span>
+            <span class="n">output_directory</span><span class="o">=</span><span class="n">distance_output_dir</span><span class="p">,</span>
+            <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">requested_decimal_places_in_time</span><span class="p">,</span>
+            <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
+            <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+            <span class="c1"># The paleobathymetry grids returned are kept until the end.</span>
+            <span class="n">kept_output_grids</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span><span class="p">,</span>
+            <span class="o">**</span><span class="n">distance_grid_kwargs</span><span class="p">,</span>
+        <span class="p">)</span>
     <span class="k">if</span> <span class="n">skipped</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">pybacktrack</span><span class="p">:</span>
             <span class="n">_refuse_step_5</span><span class="p">(</span><span class="n">skipped</span><span class="p">)</span>
         <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-            <span class="s2">"Continuing without </span><span class="si">%d</span><span class="s2"> age grid(s) that Step 2 will skip: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span>
+            <span class="s2">"Continuing without </span><span class="si">%d</span><span class="s2"> age grid(s) with no distance grid: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span>
             <span class="nb">len</span><span class="p">(</span><span class="n">skipped</span><span class="p">),</span>
             <span class="n">skipped</span><span class="p">,</span>
         <span class="p">)</span>

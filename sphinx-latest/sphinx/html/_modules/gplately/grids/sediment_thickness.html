@@ -140,6 +140,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">importlib.resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">files</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
@@ -159,6 +160,14 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib</span><span class="w"> </span><span class="kn">import</span> <span class="n">shortest_path</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.utils.proximity_query</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_closest_geometries_to_points</span>
+
+<span class="c1"># The default proximity target: present-day passive-margin continent-ocean-boundary line</span>
+<span class="c1"># segments, as simple_paleobathymetry ships (see the README beside it in gplately/data).</span>
+<span class="n">_DEFAULT_PROXIMITY_FEATURES_FILENAME</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span>
+    <span class="n">files</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span><span class="o">.</span><span class="n">joinpath</span><span class="p">(</span><span class="s2">"data"</span><span class="p">,</span> <span class="s2">"Global_EarthByte_GPlates_PresentDay_COBs.gpmlz"</span><span class="p">)</span>
+<span class="p">)</span>
+<span class="c1"># They do not capture passive margins from before Pangea's breakup.</span>
+<span class="n">_DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME</span> <span class="o">=</span> <span class="mf">250.0</span>
 
 <span class="n">_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES</span> <span class="o">=</span> <span class="p">(</span>
     <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_mid_ocean_ridge</span><span class="p">,</span>
@@ -418,6 +427,53 @@
                 <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">return</span> <span class="n">means</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_oldest_time_topologies_resolve</span><span class="p">(</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="n">youngest_time</span><span class="p">,</span>
+    <span class="n">oldest_time</span><span class="p">,</span>
+    <span class="n">time_increment</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The oldest of Step 2's time steps, from `youngest_time` to `oldest_time`, at which</span>
+<span class="sd">    any topologies resolve; None if they resolve at all of them.</span>
+
+<span class="sd">    A topological model's features have times of appearance, so no topologies resolve past</span>
+<span class="sd">    its oldest time. Assuming they resolve at every time up to that (as plate models' do),</span>
+<span class="sd">    this is found by bisection: a handful of resolutions rather than one per step.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If none resolve even at the first step: nothing could be reconstructed.</span>
+<span class="sd">    """</span>
+    <span class="n">first</span> <span class="o">=</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
+    <span class="n">last</span> <span class="o">=</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">oldest_time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
+    <span class="n">topological_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">TopologicalModel</span><span class="p">(</span><span class="n">topological_features</span><span class="p">,</span> <span class="n">rotation_model</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">resolve</span><span class="p">(</span><span class="n">index</span><span class="p">):</span>
+        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span>
+            <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span>
+                <span class="n">index</span> <span class="o">*</span> <span class="n">time_increment</span>
+            <span class="p">)</span><span class="o">.</span><span class="n">get_resolved_topologies</span><span class="p">()</span>
+        <span class="p">)</span>
+
+    <span class="k">if</span> <span class="n">resolve</span><span class="p">(</span><span class="n">last</span><span class="p">):</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">resolve</span><span class="p">(</span><span class="n">first</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"No topologies resolve at </span><span class="si">{</span><span class="n">first</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">time_increment</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> Ma, the youngest age "</span>
+            <span class="s2">"grid's time: topological_features do not cover the age grids' times."</span>
+        <span class="p">)</span>
+    <span class="c1"># Topologies resolve at `first` and not at `last`.</span>
+    <span class="k">while</span> <span class="n">last</span> <span class="o">-</span> <span class="n">first</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">middle</span> <span class="o">=</span> <span class="p">(</span><span class="n">first</span> <span class="o">+</span> <span class="n">last</span><span class="p">)</span> <span class="o">//</span> <span class="mi">2</span>
+        <span class="k">if</span> <span class="n">resolve</span><span class="p">(</span><span class="n">middle</span><span class="p">):</span>
+            <span class="n">first</span> <span class="o">=</span> <span class="n">middle</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">last</span> <span class="o">=</span> <span class="n">middle</span>
+    <span class="k">return</span> <span class="n">first</span> <span class="o">*</span> <span class="n">time_increment</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">):</span>
@@ -975,7 +1031,7 @@
     <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
     <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">proximity_features</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">topological_features</span><span class="p">,</span>
     <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
     <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
@@ -1007,13 +1063,19 @@
 <span class="sd">    ----------</span>
 <span class="sd">    rotation_model : pygplates.RotationModel, or any argument accepted by its constructor</span>
 <span class="sd">        The rotation model.</span>
-<span class="sd">    proximity_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">    proximity_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional</span>
 <span class="sd">        Non-topological features to measure distance to -- e.g. passive-margin</span>
 <span class="sd">        continent-ocean-boundary line segments, or the ``passive_margin_features`` from</span>
 <span class="sd">        :func:`gplately.generate_passive_margins`. Must be line (or point) geometries, and</span>
 <span class="sd">        not topological plate boundaries. Polygons are refused: a continent outline runs</span>
 <span class="sd">        along active margins as well as passive ones, so measuring to it gives plausible</span>
-<span class="sd">        numbers that mean the wrong thing.</span>
+<span class="sd">        numbers that mean the wrong thing. Defaults to the present-day passive-margin line</span>
+<span class="sd">        segments that *simple_paleobathymetry* uses by default and GPlately ships (Müller et</span>
+<span class="sd">        al., 2016, made compatible with Zahirovic et al., 2022; see</span>
+<span class="sd">        ``gplately/data/Global_EarthByte_GPlates_PresentDay_COBs.README.md``). They suit most</span>
+<span class="sd">        EarthByte Mesozoic-Cenozoic plate models published up to 2022, but not those with</span>
+<span class="sd">        substantially altered continent-ocean boundaries (the Clennett and Alfonso</span>
+<span class="sd">        families), nor passive margins from before Pangea's breakup (beyond about 250 Ma).</span>
 <span class="sd">    topological_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
 <span class="sd">        The topological plate boundary / network features used to reconstruct ocean points</span>
 <span class="sd">        backward through time.</span>
@@ -1044,9 +1106,18 @@
 <span class="sd">        shared grid of multiples -- a time that does not land on that grid would be</span>
 <span class="sd">        reconstructed from the wrong starting time. Must be positive.</span>
 <span class="sd">    max_reconstruction_time : float, optional</span>
-<span class="sd">        Do not reconstruct any point older than this (Ma). ``None`` means points are</span>
-<span class="sd">        reconstructed back to their formation age regardless of how old that is (limited only</span>
-<span class="sd">        by the temporal extent of `topological_features`).</span>
+<span class="sd">        Reconstruct ocean points no further back than this (Ma); each point's mean distance</span>
+<span class="sd">        is then over its time steps up to here. ``None`` (the default) reconstructs them back</span>
+<span class="sd">        to their formation age. Either way, they are reconstructed no further back than the</span>
+<span class="sd">        oldest time at which `topological_features` resolve any topologies (with a</span>
+<span class="sd">        warning), since past that the points would stop moving. So this is for stopping</span>
+<span class="sd">        earlier: at a plate model's stated oldest time, where its topologies resolve past it</span>
+<span class="sd">        but are not meant to be used there (Müller et al. 2016's overlap past 230 Ma, for</span>
+<span class="sd">        instance), or to limit the reconstruction for any other reason. That oldest time</span>
+<span class="sd">        assumes the topologies cover the globe at every time they resolve: one whose</span>
+<span class="sd">        coverage is broken or partial at its oldest times (a few stray topologies, say) is</span>
+<span class="sd">        not detected, so give its stated oldest time here. ``gplately paleobathymetry`` and</span>
+<span class="sd">        ``generate-distance-grids`` do, with ``-m/--model``.</span>
 <span class="sd">    anchor_plate_id : int, default: 0</span>
 <span class="sd">        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a</span>
 <span class="sd">        :class:`pygplates.RotationModel`).</span>
@@ -1143,8 +1214,9 @@
 <span class="sd">        nor positive, if `return_grids` is false without `output_directory`, if</span>
 <span class="sd">        `time_increment` is not positive, if some time in</span>
 <span class="sd">        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would</span>
-<span class="sd">        be written to the same file, or if `proximity_features` is empty or contains</span>
-<span class="sd">        polygons.</span>
+<span class="sd">        be written to the same file, if `proximity_features` is empty or contains</span>
+<span class="sd">        polygons, or if no topologies resolve at the youngest age grid's time (so nothing</span>
+<span class="sd">        could be reconstructed).</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">return_grids</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -1189,7 +1261,7 @@
     <span class="n">rotation_model</span><span class="p">,</span>
     <span class="c1"># Keyword-only, as in generate_distance_grids().</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">proximity_features</span><span class="p">,</span>
+    <span class="n">proximity_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">topological_features</span><span class="p">,</span>
     <span class="n">age_grid_filenames_and_times</span><span class="p">,</span>
     <span class="n">grid_spacing</span><span class="o">=</span><span class="mf">0.1</span><span class="p">,</span>
@@ -1267,6 +1339,16 @@
 
     <span class="c1"># Checked before anything is reconstructed, but necessarily after the features are</span>
     <span class="c1"># loaded, since it is their geometry type that matters.</span>
+    <span class="n">using_default_proximity_features</span> <span class="o">=</span> <span class="n">proximity_features</span> <span class="ow">is</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">using_default_proximity_features</span><span class="p">:</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
+            <span class="s2">"Step 2: measuring distance to GPlately's present-day passive-margin "</span>
+            <span class="s2">"continent-ocean-boundary line segments (</span><span class="si">%s</span><span class="s2">): Muller et al. (2016), made "</span>
+            <span class="s2">"compatible with Zahirovic et al. (2022). Give proximity features of your own "</span>
+            <span class="s2">"for plate models these do not match, or for before about 250 Ma."</span><span class="p">,</span>
+            <span class="n">_DEFAULT_PROXIMITY_FEATURES_FILENAME</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="n">proximity_features</span> <span class="o">=</span> <span class="n">_DEFAULT_PROXIMITY_FEATURES_FILENAME</span>
     <span class="n">proximity_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
         <span class="n">proximity_features</span>
     <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
@@ -1313,8 +1395,16 @@
     <span class="c1"># held: at fine spacings every age grid's points at once would not fit.)</span>
     <span class="n">skipped</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="n">age_grid_point_counts</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="c1"># When the oldest point formed, which is as far back as any is reconstructed.</span>
+    <span class="n">oldest_formation_time</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
-        <span class="n">flat_indices</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">)</span>
+        <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span>
+            <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span>
+        <span class="p">)</span>
+        <span class="k">if</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+            <span class="n">formation_time</span> <span class="o">=</span> <span class="n">age_grid_time</span> <span class="o">+</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">ages</span><span class="p">))</span>
+            <span class="k">if</span> <span class="n">oldest_formation_time</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">formation_time</span> <span class="o">&gt;</span> <span class="n">oldest_formation_time</span><span class="p">:</span>
+                <span class="n">oldest_formation_time</span> <span class="o">=</span> <span class="n">formation_time</span>
         <span class="k">if</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="c1"># No output for this age grid at all, rather than a grid of NaN: a file full of</span>
             <span class="c1"># NaN is indistinguishable from a real result until something reads it.</span>
@@ -1328,6 +1418,76 @@
                 <span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">age_grid_time</span><span class="p">,</span> <span class="n">flat_indices</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
             <span class="p">)</span>
     <span class="n">age_grid_point_counts</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">entry</span><span class="p">:</span> <span class="n">entry</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+
+    <span class="c1"># No further back than the topologies go. Past their oldest time none resolve, so the</span>
+    <span class="c1"># points stop moving, and every further step would add to their means a distance from</span>
+    <span class="c1"># where they stopped to margins reconstructed by rotations that may have run out too.</span>
+    <span class="c1"># (Searched no further back than the reconstruction goes anyway.)</span>
+    <span class="k">if</span> <span class="n">age_grid_point_counts</span><span class="p">:</span>
+        <span class="n">search_to</span> <span class="o">=</span> <span class="n">oldest_formation_time</span>
+        <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">search_to</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">search_to</span><span class="p">,</span> <span class="n">max_reconstruction_time</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">search_to</span> <span class="o">&gt;=</span> <span class="n">age_grid_point_counts</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">1</span><span class="p">]:</span>
+            <span class="n">oldest_topology_time</span> <span class="o">=</span> <span class="n">_oldest_time_topologies_resolve</span><span class="p">(</span>
+                <span class="n">topological_feature_list</span><span class="p">,</span>
+                <span class="n">rotation_model</span><span class="p">,</span>
+                <span class="n">age_grid_point_counts</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">1</span><span class="p">],</span>
+                <span class="n">search_to</span><span class="p">,</span>
+                <span class="n">time_increment</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="k">if</span> <span class="n">oldest_topology_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="kc">None</span>
+                <span class="ow">or</span> <span class="n">oldest_topology_time</span> <span class="o">&lt;</span> <span class="n">max_reconstruction_time</span>
+            <span class="p">):</span>
+                <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                    <span class="s2">"Step 2: the topologies resolve no further back than </span><span class="si">%g</span><span class="s2"> Ma, so ocean "</span>
+                    <span class="s2">"points are reconstructed no further back than that (their mean "</span>
+                    <span class="s2">"distances are over the time steps before). The oldest point formed at "</span>
+                    <span class="s2">"</span><span class="si">%g</span><span class="s2"> Ma."</span><span class="p">,</span>
+                    <span class="n">oldest_topology_time</span><span class="p">,</span>
+                    <span class="n">oldest_formation_time</span><span class="p">,</span>
+                <span class="p">)</span>
+                <span class="n">max_reconstruction_time</span> <span class="o">=</span> <span class="n">oldest_topology_time</span>
+
+    <span class="c1"># An age grid whose first time step is past the limit would get no distances at all, so</span>
+    <span class="c1"># it is skipped like one with no ocean points, rather than written as a grid of NaN.</span>
+    <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">beyond</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span>
+            <span class="k">if</span> <span class="n">time_index_at_or_after</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span> <span class="o">*</span> <span class="n">time_increment</span>
+            <span class="o">&gt;</span> <span class="n">max_reconstruction_time</span>
+        <span class="p">]</span>
+        <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">beyond</span><span class="p">:</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+                <span class="s2">"Skipping </span><span class="si">%s</span><span class="s2">: its time (</span><span class="si">%g</span><span class="s2"> Ma) is past the oldest time reconstructed "</span>
+                <span class="s2">"(</span><span class="si">%g</span><span class="s2"> Ma)"</span><span class="p">,</span>
+                <span class="n">filename</span><span class="p">,</span>
+                <span class="n">time</span><span class="p">,</span>
+                <span class="n">max_reconstruction_time</span><span class="p">,</span>
+            <span class="p">)</span>
+            <span class="n">skipped</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+        <span class="n">age_grid_point_counts</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="n">entry</span> <span class="k">for</span> <span class="n">entry</span> <span class="ow">in</span> <span class="n">age_grid_point_counts</span> <span class="k">if</span> <span class="n">entry</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">beyond</span>
+        <span class="p">]</span>
+
+    <span class="c1"># The bundled passive margins are present-day, Mesozoic-Cenozoic ones.</span>
+    <span class="n">reconstructed_to</span> <span class="o">=</span> <span class="n">oldest_formation_time</span>
+    <span class="k">if</span> <span class="n">max_reconstruction_time</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">reconstructed_to</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">reconstructed_to</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">reconstructed_to</span><span class="p">,</span> <span class="n">max_reconstruction_time</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">using_default_proximity_features</span>
+        <span class="ow">and</span> <span class="n">reconstructed_to</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
+        <span class="ow">and</span> <span class="n">reconstructed_to</span> <span class="o">&gt;</span> <span class="n">_DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME</span>
+    <span class="p">):</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+            <span class="s2">"Step 2: ocean points are reconstructed back to </span><span class="si">%g</span><span class="s2"> Ma, but the default "</span>
+            <span class="s2">"proximity features, present-day passive margins, do not capture passive "</span>
+            <span class="s2">"margins from before about </span><span class="si">%g</span><span class="s2"> Ma (before Pangea's breakup). Give proximity "</span>
+            <span class="s2">"features that do, such as from gplately.generate_passive_margins()."</span><span class="p">,</span>
+            <span class="n">reconstructed_to</span><span class="p">,</span>
+            <span class="n">_DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME</span><span class="p">,</span>
+        <span class="p">)</span>
 
     <span class="c1"># Everything a task needs, in a form that pickles (for worker processes).</span>
     <span class="n">setup</span> <span class="o">=</span> <span class="p">{</span>

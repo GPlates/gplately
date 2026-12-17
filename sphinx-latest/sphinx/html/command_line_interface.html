@@ -266,23 +266,46 @@ and isostatically-compensated paleobathymetry (Step 4). Optionally also merges i
 present-day paleobathymetry (Step 5) to cover submerged continental crust and crust that has since
 subducted.</p>
 <p>👉 generate paleobathymetry grids from 10 Ma to 0 Ma for the <cite>muller2025</cite> reconstruction model</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
 </pre></div>
 </div>
+<p>The grids are at 0.1 degrees (<code class="docutils literal notranslate"><span class="pre">-r/--grid-spacing</span></code>), as in the original workflow; Step 2
+computes distances at 0.5 degrees (<code class="docutils literal notranslate"><span class="pre">--internal-grid-spacing</span></code>) and filters them up to that.</p>
+<p>Distances are measured to passive continental margins. Unless <code class="docutils literal notranslate"><span class="pre">--proximity-features</span></code> gives
+them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that
+the original workflow uses by default, which GPlately ships (Müller et al., 2016, made compatible
+with Zahirovic et al., 2022). <code class="docutils literal notranslate"><span class="pre">--proximity-feature-types</span></code> restricts the proximity features to
+some feature types (<code class="docutils literal notranslate"><span class="pre">gpml:PassiveContinentalBoundary</span></code>, say, for a file that also has isochrons).</p>
 <p>Distances route around continents by default, as in the original workflow, taking the
 continent geometries from the plate model’s Coastlines layer (or from
 <code class="docutils literal notranslate"><span class="pre">--continent-obstacles</span></code>). Pass <code class="docutils literal notranslate"><span class="pre">--no-route-around-continents</span></code> for straight-line
 great-circle distances, which are much faster but are not what the workflow computes.</p>
 <p>👉 straight-line distances, and merge in pyBacktrack’s present-day paleobathymetry</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents<span class="w"> </span>--pybacktrack
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents<span class="w"> </span>--pybacktrack
 </pre></div>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>The Plate Model Manager does not deliver passive-margin continent-ocean-boundary (COB) line
-segments for most models, so <code class="docutils literal notranslate"><span class="pre">--proximity-features</span></code> is usually required (unless you generate
-dynamically-contoured passive margins with <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-passive-margins</span></code> and pass those
-instead).</p>
+<p>The default COB line segments suit most EarthByte Mesozoic-Cenozoic plate models published
+up to 2022, but not those whose continent-ocean boundaries differ substantially (the
+Clennett and Alfonso families), and they do not capture passive margins from before
+Pangea’s breakup (beyond about 250 Ma). For those, give COB line segments that match the
+plate model with <code class="docutils literal notranslate"><span class="pre">--proximity-features</span></code>, or dynamically-contoured passive margins from
+<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-passive-margins</span></code>. The plate model’s own COBs layer is not used: it
+traces the whole continent-ocean boundary, active margins included.</p>
+</div>
+<p>Step 2 (and Step 5) run on several processes, all CPUs but one by default (<code class="docutils literal notranslate"><span class="pre">-j/--n-jobs</span></code>),
+and need no <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">__name__</span> <span class="pre">==</span> <span class="pre">&quot;__main__&quot;:</span></code> guard in a calling script. They stay within a memory
+limit, by default 75% of the memory available (the machine’s, or a cgroup’s or SLURM job’s if
+less); <code class="docutils literal notranslate"><span class="pre">--max-memory-gb</span></code> sets it.</p>
+<p>Step 2 reconstructs ocean points no further back than the plate model’s topologies resolve,
+and with <code class="docutils literal notranslate"><span class="pre">-m/--model</span></code> no further back than the model’s stated oldest time;
+<code class="docutils literal notranslate"><span class="pre">--max-reconstruction-time</span></code> sets an earlier limit.</p>
+<p>Step 2 is by far the slowest step (except Step 5). <code class="docutils literal notranslate"><span class="pre">--distance-grids-dir</span></code> reuses its grids
+from an earlier run, rather than computing them again.</p>
+<p>👉 redo Steps 1, 3 and 4, and add Step 5, using the distance grids of the run above</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output2<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--distance-grids-dir<span class="w"> </span>output/Distances<span class="w"> </span>--pybacktrack
+</pre></div>
 </div>
 <div class="admonition seealso">
 <p class="admonition-title">See also</p>
@@ -295,13 +318,15 @@ proximity target instead of a static COB file.</p>
 <h2><a class="toc-backref" href="#id7" role="doc-backlink">generate-distance-grids (gdg)</a><a class="headerlink" href="#generate-distance-grids-gdg" title="Link to this heading"></a></h2>
 <p>For each ocean point in a seafloor-age grid, reconstruct it backward through time and compute its
 lifetime-mean distance to the nearest passive continental margin (Step 2 of the paleobathymetry
-workflow, see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>).</p>
+workflow, see <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>, whose notes on the proximity features, processes,
+memory and reconstruction time apply here too).</p>
 <p>👉 generate distance-to-margin grids from 10 Ma to 0 Ma</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
 </pre></div>
 </div>
-<p>👉 straight-line distances instead of routing around continents (routing is the default)</p>
-<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents
+<p>👉 straight-line distances instead of routing around continents (routing is the default), to
+passive margins of your own</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gdg<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span><span class="w"> </span>--no-route-around-continents<span class="w"> </span>--proximity-features<span class="w"> </span>cobs.gpml
 </pre></div>
 </div>
 </section>
@@ -319,9 +344,19 @@ workflow, see <code class="docutils literal notranslate"><span class="pre">gplat
 <h2><a class="toc-backref" href="#id9" role="doc-backlink">generate-passive-margins (gpm)</a><a class="headerlink" href="#generate-passive-margins-gpm" title="Link to this heading"></a></h2>
 <p>Dynamically contour continents through time and split each contour into passive-margin segments,
 as an alternative to a static continent-ocean-boundary (COB) line-segment file for
-<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-distance-grids</span></code>/<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>.</p>
+<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">generate-distance-grids</span></code>/<code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code>. It writes the passive
+margins, the continent contours, the subduction zones that made the rest of each contour an
+active margin, and a continent mask for each time. Contouring runs on several processes within
+a memory limit, as <code class="docutils literal notranslate"><span class="pre">gplately</span> <span class="pre">paleobathymetry</span></code> does.</p>
 <p>👉 generate passive margins from 100 Ma to 0 Ma for the <cite>muller2025</cite> reconstruction model</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gpm<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">100</span>
+</pre></div>
+</div>
+<p>For deep time, <code class="docutils literal notranslate"><span class="pre">--buffer-and-gap-ramp</span></code> expands each contoured continent by a distance that
+ramps down through Pangea’s assembly (the original workflow’s opt-in ramp: 2.5 degrees before
+300 Ma, down to 0 by 250 Ma, less for small continents), which the <code class="docutils literal notranslate"><span class="pre">--ramp-*</span></code> options adjust.</p>
+<p>👉 contour continents back to 400 Ma with the ramp</p>
+<div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gpm<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>merdith2021<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">400</span><span class="w"> </span>--time-step<span class="w"> </span><span class="m">10</span><span class="w"> </span>--buffer-and-gap-ramp
 </pre></div>
 </div>
 </section>

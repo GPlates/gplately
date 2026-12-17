@@ -130,6 +130,14 @@
 <span class="sd">    :meth:`ContinentContouring.get_contoured_continents` makes these; they are not made</span>
 <span class="sd">    directly.</span>
 
+<span class="sd">    A group is the continental polygons within the separation distance of each other. With</span>
+<span class="sd">    the default separation distance (about 0.6 km) that is one continuous area of</span>
+<span class="sd">    continental crust, so a continental island in an ocean hole of a larger continent is a</span>
+<span class="sd">    separate ContouredContinent. With a larger separation distance it can be several</span>
+<span class="sd">    separate landmasses, each its own continent polygon (or ocean polygons, for one on the</span>
+<span class="sd">    larger side of all its contours; see below). Each landmass is contoured on its own, so</span>
+<span class="sd">    contours never cross.</span>
+
 <span class="sd">    The continent is the union of its continent polygons (:meth:`get_continent_polygons`),</span>
 <span class="sd">    which can have holes of oceanic crust. In pyGPlates a polygon's inside is the smaller</span>
 <span class="sd">    side of its rings, so no polygon can bound a continent that is on the larger side of all</span>
@@ -256,6 +264,12 @@
 <a class="viewcode-back" href="../../../generated/gplately.ContouredContinent.html#gplately.ContouredContinent.are_points_inside">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">are_points_inside</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">points</span><span class="p">,</span> <span class="n">points_spatial_tree</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Which of `points` are inside this continent.</span>
+
+<span class="sd">        Inside this continent only. A point in one of its ocean holes is outside it, even on a</span>
+<span class="sd">        continental island there, unless that island is one of this continent's own</span>
+<span class="sd">        polygons. To find the points on any continental crust, combine the results for every</span>
+<span class="sd">        contoured continent (as :class:`gplately.TopologySeafloorGrid` does), or use</span>
+<span class="sd">        :meth:`ContinentContouring.get_continent_mask` for the contouring grid's own points.</span>
 
 <span class="sd">        Parameters</span>
 <span class="sd">        ----------</span>
