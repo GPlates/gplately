@@ -27,6 +27,8 @@ from ..lib.paleobathymetry import AGE_DEPTH_MODELS
 from .sediment_thickness import (
     _add_common_arguments,
     _add_distance_arguments,
+    _find_distance_grids,
+    _max_reconstruction_time,
     _resolve_age_grid_filenames_and_times,
     _resolve_distance_grid_kwargs,
     _resolve_rotation_topology_proximity_files,
@@ -52,11 +54,43 @@ def _run_paleobathymetry_in(args, scratch_dir):
     age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
         args
     )
-    rotation_files, topology_files, proximity_files = (
-        _resolve_rotation_topology_proximity_files(args, plate_model)
-    )
-
-    kwargs = _resolve_distance_grid_kwargs(args, plate_model)
+    if args.distance_grids_dir:
+        # Step 2's grids from an earlier run: nothing of Step 2's is needed, except the
+        # rotations for Step 5.
+        step_2_options = [
+            flag
+            for flag, value in (
+                ("--proximity-features", args.proximity_filenames),
+                ("--proximity-feature-types", args.proximity_feature_types),
+                ("--topologies", args.topology_filenames),
+                ("--continent-obstacles", args.continent_obstacle_filenames),
+                ("--route-around-continents", args.route_around_continents),
+                ("--max-reconstruction-time", args.max_reconstruction_time),
+            )
+            if value is not None and value != []
+        ]
+        if step_2_options:
+            raise Exception(
+                f"{', '.join(step_2_options)} {'is' if len(step_2_options) == 1 else 'are'} "
+                "for computing Step 2's distance grids, which --distance-grids-dir replaces."
+            )
+        rotation_files = args.rotation_filenames or (
+            plate_model.get_rotation_model() if plate_model else None
+        )
+        kwargs = dict(
+            distance_grids=_find_distance_grids(args, age_grid_filenames_and_times)
+        )
+    else:
+        rotation_files, topology_files, proximity_files = (
+            _resolve_rotation_topology_proximity_files(args, plate_model)
+        )
+        kwargs = _resolve_distance_grid_kwargs(args, plate_model)
+        kwargs.update(
+            proximity_features=proximity_files,
+            topological_features=topology_files,
+            proximity_feature_types=args.proximity_feature_types,
+            max_reconstruction_time=_max_reconstruction_time(args, plate_model),
+        )
     if args.pybacktrack:
         static_polygon_filename = args.static_polygons or (
             plate_model.get_layer("StaticPolygons") if plate_model else None
@@ -100,14 +134,11 @@ def _run_paleobathymetry_in(args, scratch_dir):
 
     simple_paleobathymetry(
         rotation_model=rotation_files,
-        proximity_features=proximity_files,
-        topological_features=topology_files,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         age_depth_model=args.age_depth_model,
         grid_spacing=args.grid_spacing,
         internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
-        max_reconstruction_time=args.max_reconstruction_time,
         anchor_plate_id=args.anchor_plate_id or 0,
         clamp_distance_km=args.clamp_distance_km,
         richards_table_filename=args.richards_table,
@@ -142,12 +173,22 @@ def add_parser(parser):
             "does; pass --no-route-around-continents for straight-line great-circle "
             "distances.\n\n"
             "Example usage:\n"
-            "    gplately pb output_dir -m muller2025 --proximity-features cobs.gpml -e 0 -s 10\n"
+            "    gplately pb output_dir -m muller2025 -e 0 -s 10\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_common_arguments(cmd)
     _add_distance_arguments(cmd)
+    cmd.add_argument(
+        "--distance-grids-dir",
+        metavar="distance_grids_dir",
+        default=None,
+        dest="distance_grids_dir",
+        help="reuse Step 2's distance grids from an earlier run (the Distances folder of "
+        "an earlier 'paleobathymetry' run, or a 'generate-distance-grids' output directory) "
+        "rather than computing them again; Steps 1, 3 and 4 (and 5) run as usual. They "
+        "must be at --grid-spacing",
+    )
     cmd.add_argument(
         "--age-depth-model",
         metavar="age_depth_model",

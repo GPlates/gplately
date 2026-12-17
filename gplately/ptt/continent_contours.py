@@ -43,6 +43,14 @@ class ContouredContinent(object):
     :meth:`ContinentContouring.get_contoured_continents` makes these; they are not made
     directly.
 
+    A group is the continental polygons within the separation distance of each other. With
+    the default separation distance (about 0.6 km) that is one continuous area of
+    continental crust, so a continental island in an ocean hole of a larger continent is a
+    separate ContouredContinent. With a larger separation distance it can be several
+    separate landmasses, each its own continent polygon (or ocean polygons, for one on the
+    larger side of all its contours; see below). Each landmass is contoured on its own, so
+    contours never cross.
+
     The continent is the union of its continent polygons (:meth:`get_continent_polygons`),
     which can have holes of oceanic crust. In pyGPlates a polygon's inside is the smaller
     side of its rings, so no polygon can bound a continent that is on the larger side of all
@@ -155,6 +163,12 @@ class ContouredContinent(object):
 
     def are_points_inside(self, points, points_spatial_tree=None):
         """Which of `points` are inside this continent.
+
+        Inside this continent only. A point in one of its ocean holes is outside it, even on a
+        continental island there, unless that island is one of this continent's own
+        polygons. To find the points on any continental crust, combine the results for every
+        contoured continent (as :class:`gplately.TopologySeafloorGrid` does), or use
+        :meth:`ContinentContouring.get_continent_mask` for the contouring grid's own points.
 
         Parameters
         ----------
