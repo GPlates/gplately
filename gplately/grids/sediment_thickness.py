@@ -55,6 +55,7 @@ import contextlib
 import logging
 import math
 import os
+from importlib.resources import files
 
 import numpy as np
 import pygplates
@@ -74,6 +75,14 @@ from ._utils import (
 from ..lib import shortest_path
 from ..lib.paleobathymetry import dutkiewicz_2017_sediment_thickness
 from ..ptt.utils.proximity_query import find_closest_geometries_to_points
+
+# The default proximity target: present-day passive-margin continent-ocean-boundary line
+# segments, as simple_paleobathymetry ships (see the README beside it in gplately/data).
+_DEFAULT_PROXIMITY_FEATURES_FILENAME = str(
+    files("gplately").joinpath("data", "Global_EarthByte_GPlates_PresentDay_COBs.gpmlz")
+)
+# They do not capture passive margins from before Pangea's breakup.
+_DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME = 250.0
 
 _DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES = (
     pygplates.FeatureType.gpml_mid_ocean_ridge,
@@ -330,6 +339,53 @@ class _OceanBasinReconstruction(object):
                 np.nan,
             )
         return means
+
+
+def _oldest_time_topologies_resolve(
+    topological_features,
+    rotation_model,
+    youngest_time,
+    oldest_time,
+    time_increment,
+):
+    """The oldest of Step 2's time steps, from `youngest_time` to `oldest_time`, at which
+    any topologies resolve; None if they resolve at all of them.
+
+    A topological model's features have times of appearance, so no topologies resolve past
+    its oldest time. Assuming they resolve at every time up to that (as plate models' do),
+    this is found by bisection: a handful of resolutions rather than one per step.
+
+    Raises
+    ------
+    ValueError
+        If none resolve even at the first step: nothing could be reconstructed.
+    """
+    first = time_index_at_or_after(youngest_time, time_increment)
+    last = time_index_at_or_after(oldest_time, time_increment)
+    topological_model = pygplates.TopologicalModel(topological_features, rotation_model)
+
+    def resolve(index):
+        return bool(
+            topological_model.topological_snapshot(
+                index * time_increment
+            ).get_resolved_topologies()
+        )
+
+    if resolve(last):
+        return None
+    if not resolve(first):
+        raise ValueError(
+            f"No topologies resolve at {first * time_increment:g} Ma, the youngest age "
+            "grid's time: topological_features do not cover the age grids' times."
+        )
+    # Topologies resolve at `first` and not at `last`.
+    while last - first > 1:
+        middle = (first + last) // 2
+        if resolve(middle):
+            first = middle
+        else:
+            last = middle
+    return first * time_increment
 
 
 def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
@@ -885,7 +941,7 @@ def generate_distance_grids(
     # topological features where proximity features go is silent and produces a plausible
     # grid. This is also the only chance to impose it: the names are about to be released.
     *,
-    proximity_features,
+    proximity_features=None,
     topological_features,
     age_grid_filenames_and_times,
     grid_spacing=0.1,
@@ -917,13 +973,19 @@ def generate_distance_grids(
     ----------
     rotation_model : pygplates.RotationModel, or any argument accepted by its constructor
         The rotation model.
-    proximity_features : any argument accepted by pygplates.FeaturesFunctionArgument
+    proximity_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
         Non-topological features to measure distance to -- e.g. passive-margin
         continent-ocean-boundary line segments, or the ``passive_margin_features`` from
         :func:`gplately.generate_passive_margins`. Must be line (or point) geometries, and
         not topological plate boundaries. Polygons are refused: a continent outline runs
         along active margins as well as passive ones, so measuring to it gives plausible
-        numbers that mean the wrong thing.
+        numbers that mean the wrong thing. Defaults to the present-day passive-margin line
+        segments that *simple_paleobathymetry* uses by default and GPlately ships (Müller et
+        al., 2016, made compatible with Zahirovic et al., 2022; see
+        ``gplately/data/Global_EarthByte_GPlates_PresentDay_COBs.README.md``). They suit most
+        EarthByte Mesozoic-Cenozoic plate models published up to 2022, but not those with
+        substantially altered continent-ocean boundaries (the Clennett and Alfonso
+        families), nor passive margins from before Pangea's breakup (beyond about 250 Ma).
     topological_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The topological plate boundary / network features used to reconstruct ocean points
         backward through time.
@@ -954,9 +1016,18 @@ def generate_distance_grids(
         shared grid of multiples -- a time that does not land on that grid would be
         reconstructed from the wrong starting time. Must be positive.
     max_reconstruction_time : float, optional
-        Do not reconstruct any point older than this (Ma). ``None`` means points are
-        reconstructed back to their formation age regardless of how old that is (limited only
-        by the temporal extent of `topological_features`).
+        Reconstruct ocean points no further back than this (Ma); each point's mean distance
+        is then over its time steps up to here. ``None`` (the default) reconstructs them back
+        to their formation age. Either way, they are reconstructed no further back than the
+        oldest time at which `topological_features` resolve any topologies (with a
+        warning), since past that the points would stop moving. So this is for stopping
+        earlier: at a plate model's stated oldest time, where its topologies resolve past it
+        but are not meant to be used there (Müller et al. 2016's overlap past 230 Ma, for
+        instance), or to limit the reconstruction for any other reason. That oldest time
+        assumes the topologies cover the globe at every time they resolve: one whose
+        coverage is broken or partial at its oldest times (a few stray topologies, say) is
+        not detected, so give its stated oldest time here. ``gplately paleobathymetry`` and
+        ``generate-distance-grids`` do, with ``-m/--model``.
     anchor_plate_id : int, default: 0
         Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a
         :class:`pygplates.RotationModel`).
@@ -1053,8 +1124,9 @@ def generate_distance_grids(
         nor positive, if `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
-        be written to the same file, or if `proximity_features` is empty or contains
-        polygons.
+        be written to the same file, if `proximity_features` is empty or contains
+        polygons, or if no topologies resolve at the youngest age grid's time (so nothing
+        could be reconstructed).
     """
     if not return_grids and not output_directory:
         raise ValueError(
@@ -1098,7 +1170,7 @@ def _distance_grids(
     rotation_model,
     # Keyword-only, as in generate_distance_grids().
     *,
-    proximity_features,
+    proximity_features=None,
     topological_features,
     age_grid_filenames_and_times,
     grid_spacing=0.1,
@@ -1176,6 +1248,16 @@ def _distance_grids(
 
     # Checked before anything is reconstructed, but necessarily after the features are
     # loaded, since it is their geometry type that matters.
+    using_default_proximity_features = proximity_features is None
+    if using_default_proximity_features:
+        logger.info(
+            "Step 2: measuring distance to GPlately's present-day passive-margin "
+            "continent-ocean-boundary line segments (%s): Muller et al. (2016), made "
+            "compatible with Zahirovic et al. (2022). Give proximity features of your own "
+            "for plate models these do not match, or for before about 250 Ma.",
+            _DEFAULT_PROXIMITY_FEATURES_FILENAME,
+        )
+        proximity_features = _DEFAULT_PROXIMITY_FEATURES_FILENAME
     proximity_feature_list = pygplates.FeaturesFunctionArgument(
         proximity_features
     ).get_features()
@@ -1222,8 +1304,16 @@ def _distance_grids(
     # held: at fine spacings every age grid's points at once would not fit.)
     skipped = []
     age_grid_point_counts = []
+    # When the oldest point formed, which is as far back as any is reconstructed.
+    oldest_formation_time = None
     for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
-        flat_indices, _ = _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat)
+        flat_indices, ages = _age_grid_ocean_points(
+            age_grid_filename, lon_flat, lat_flat
+        )
+        if flat_indices.size:
+            formation_time = age_grid_time + float(np.max(ages))
+            if oldest_formation_time is None or formation_time > oldest_formation_time:
+                oldest_formation_time = formation_time
         if flat_indices.size == 0:
             # No output for this age grid at all, rather than a grid of NaN: a file full of
             # NaN is indistinguishable from a real result until something reads it.
@@ -1237,6 +1327,76 @@ def _distance_grids(
                 (age_grid_filename, age_grid_time, flat_indices.size)
             )
     age_grid_point_counts.sort(key=lambda entry: entry[1])
+
+    # No further back than the topologies go. Past their oldest time none resolve, so the
+    # points stop moving, and every further step would add to their means a distance from
+    # where they stopped to margins reconstructed by rotations that may have run out too.
+    # (Searched no further back than the reconstruction goes anyway.)
+    if age_grid_point_counts:
+        search_to = oldest_formation_time
+        if max_reconstruction_time is not None:
+            search_to = min(search_to, max_reconstruction_time)
+        if search_to >= age_grid_point_counts[0][1]:
+            oldest_topology_time = _oldest_time_topologies_resolve(
+                topological_feature_list,
+                rotation_model,
+                age_grid_point_counts[0][1],
+                search_to,
+                time_increment,
+            )
+            if oldest_topology_time is not None and (
+                max_reconstruction_time is None
+                or oldest_topology_time < max_reconstruction_time
+            ):
+                logger.warning(
+                    "Step 2: the topologies resolve no further back than %g Ma, so ocean "
+                    "points are reconstructed no further back than that (their mean "
+                    "distances are over the time steps before). The oldest point formed at "
+                    "%g Ma.",
+                    oldest_topology_time,
+                    oldest_formation_time,
+                )
+                max_reconstruction_time = oldest_topology_time
+
+    # An age grid whose first time step is past the limit would get no distances at all, so
+    # it is skipped like one with no ocean points, rather than written as a grid of NaN.
+    if max_reconstruction_time is not None:
+        beyond = [
+            (filename, time)
+            for filename, time, _ in age_grid_point_counts
+            if time_index_at_or_after(time, time_increment) * time_increment
+            > max_reconstruction_time
+        ]
+        for filename, time in beyond:
+            logger.warning(
+                "Skipping %s: its time (%g Ma) is past the oldest time reconstructed "
+                "(%g Ma)",
+                filename,
+                time,
+                max_reconstruction_time,
+            )
+            skipped.append(filename)
+        age_grid_point_counts = [
+            entry for entry in age_grid_point_counts if entry[:2] not in beyond
+        ]
+
+    # The bundled passive margins are present-day, Mesozoic-Cenozoic ones.
+    reconstructed_to = oldest_formation_time
+    if max_reconstruction_time is not None and reconstructed_to is not None:
+        reconstructed_to = min(reconstructed_to, max_reconstruction_time)
+    if (
+        using_default_proximity_features
+        and reconstructed_to is not None
+        and reconstructed_to > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
+    ):
+        logger.warning(
+            "Step 2: ocean points are reconstructed back to %g Ma, but the default "
+            "proximity features, present-day passive margins, do not capture passive "
+            "margins from before about %g Ma (before Pangea's breakup). Give proximity "
+            "features that do, such as from gplately.generate_passive_margins().",
+            reconstructed_to,
+            _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
+        )
 
     # Everything a task needs, in a form that pickles (for worker processes).
     setup = {

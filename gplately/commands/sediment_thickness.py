@@ -135,26 +135,90 @@ def _resolve_rotation_topology_proximity_files(args, plate_model):
     # margins only -- so ocean points beside a subduction zone come out close to a "margin".
     # What the layer contains also varies by model: muller2019's is line segments, while
     # merdith2021's and the COB Terranes sets are largely polygons, which are worse again.
+    # Without --proximity-features, the library uses the passive-margin line segments the
+    # original ships (and says so).
     proximity_files = args.proximity_filenames or None
     if not rotation_files or not topology_files:
         raise Exception(
             "No rotation/topology files found: use -m/--model, or --rotations/--topologies."
         )
-    if not proximity_files:
-        raise Exception(
-            "No proximity feature files found: use --proximity-features to supply "
-            "passive-margin continent-ocean-boundary line segments. These are deliberately "
-            "not taken from -m/--model's plate model: a COBs layer traces the entire "
-            "continent-ocean boundary, active margins included, so using it reports ocean "
-            "points beside a subduction zone as close to a passive margin. Use "
-            "'gplately generate-passive-margins' to produce passive margins, or pass the "
-            "model's COBs explicitly if that approximation is what you want."
-        )
 
     _logger.info(f"Using rotation files: {rotation_files}")
     _logger.info(f"Using topology files: {topology_files}")
-    _logger.info(f"Using proximity feature files: {proximity_files}")
+    if proximity_files:
+        _logger.info(f"Using proximity feature files: {proximity_files}")
+    elif getattr(args, "model_name", None) and args.model_name.lower().startswith(
+        _MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT
+    ):
+        _logger.warning(
+            f"The default proximity features, present-day passive margins made compatible "
+            f"with Zahirovic et al. (2022), do not suit {args.model_name}, whose "
+            "continent-ocean boundaries differ substantially: give --proximity-features "
+            "that match it."
+        )
     return rotation_files, topology_files, proximity_files
+
+
+# Plate model families whose continent-ocean boundaries differ substantially from the
+# default proximity features' (as simple_paleobathymetry's config.yml says).
+_MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT = ("clennett", "alfonso")
+
+
+def _max_reconstruction_time(args, plate_model):
+    """--max-reconstruction-time, or with -m/--model the plate model's oldest time.
+
+    As the original workflow does with a downloaded plate model: some models resolve
+    topologies past their stated oldest time that are not meant to be used.
+    """
+    if (
+        args.max_reconstruction_time is not None
+        or plate_model is None
+        # Not the model's topologies, so not the model's oldest time.
+        or args.topology_filenames
+    ):
+        return args.max_reconstruction_time
+    oldest_time = float(plate_model.get_big_time())
+    _logger.info(
+        f"Reconstructing ocean points no further back than {oldest_time:g} Ma, the plate "
+        "model's oldest time (--max-reconstruction-time to change it)"
+    )
+    return oldest_time
+
+
+def _find_distance_grids(args, age_grid_filenames_and_times, warn_of_missing=True):
+    """The distance grids in --distance-grids-dir for each time, as filenames.
+
+    Times with none are left out (with a warning): 'generate-distance-grids' writes nothing
+    for an age grid it found no usable data in. None at all is an error.
+    """
+    # Must match the names generate_distance_grids() wrote, which default to one decimal
+    # place of time rather than the zero used by the paleobathymetry grids.
+    distance_grid_decimal_places = resolve_decimal_places_in_time(
+        args.decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
+    )
+    distance_paths = {}
+    missing = []
+    for _, t in age_grid_filenames_and_times:
+        distance_path = os.path.join(
+            args.distance_grids_dir,
+            distance_grid_filename(args.grid_spacing, t, distance_grid_decimal_places),
+        )
+        if os.path.isfile(distance_path):
+            distance_paths[t] = distance_path
+        else:
+            missing.append(distance_path)
+
+    if not distance_paths:
+        raise Exception(
+            f"No distance grids found in {args.distance_grids_dir!r} for times "
+            f"{[t for _, t in age_grid_filenames_and_times]}. Check --distance-grids-dir, "
+            "--grid-spacing and --decimal-places-in-time match the run that produced them."
+        )
+    if missing and warn_of_missing:
+        _logger.warning(
+            "Skipping %d time(s) with no distance grid: %s", len(missing), missing
+        )
+    return distance_paths
 
 
 def _resolve_distance_grid_kwargs(args, plate_model):
@@ -234,9 +298,10 @@ def _run_generate_distance_grids(args):
         grid_spacing=args.grid_spacing,
         internal_grid_spacing=args.internal_grid_spacing,
         time_increment=args.time_increment,
-        max_reconstruction_time=args.max_reconstruction_time,
+        max_reconstruction_time=_max_reconstruction_time(args, plate_model),
         anchor_plate_id=args.anchor_plate_id or 0,
         clamp_distance_km=args.clamp_distance_km,
+        proximity_feature_types=args.proximity_feature_types,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
         # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
@@ -251,42 +316,12 @@ def _run_generate_distance_grids(args):
 def _run_generate_sediment_grids(args):
     age_grid_filenames_and_times, _ = _resolve_age_grid_filenames_and_times(args)
 
-    # Must match the names generate_distance_grids() wrote, which default to one decimal
-    # place of time rather than the zero used by the paleobathymetry grids.
-    distance_grid_decimal_places = resolve_decimal_places_in_time(
-        args.decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
-    )
-    distance_paths = {}
-    missing = []
-    for _, t in age_grid_filenames_and_times:
-        distance_path = os.path.join(
-            args.distance_grids_dir,
-            distance_grid_filename(args.grid_spacing, t, distance_grid_decimal_places),
-        )
-        if os.path.isfile(distance_path):
-            distance_paths[t] = distance_path
-        else:
-            # 'generate-distance-grids' writes nothing for an age grid it found no usable
-            # data in, so one absent file is a skip rather than a mistake. All of them
-            # absent is a mistake.
-            missing.append(distance_path)
-
-    if not distance_paths:
-        raise Exception(
-            f"No distance grids found in {args.distance_grids_dir!r} for times "
-            f"{[t for _, t in age_grid_filenames_and_times]}. Check --distance-grids-dir, "
-            "--grid-spacing and --decimal-places-in-time match the "
-            "'generate-distance-grids' run that produced them."
-        )
-    if missing:
-        _logger.warning(
-            "Skipping %d time(s) with no distance grid: %s", len(missing), missing
-        )
-        age_grid_filenames_and_times = [
-            (filename, t)
-            for filename, t in age_grid_filenames_and_times
-            if t in distance_paths
-        ]
+    distance_paths = _find_distance_grids(args, age_grid_filenames_and_times)
+    age_grid_filenames_and_times = [
+        (filename, t)
+        for filename, t in age_grid_filenames_and_times
+        if t in distance_paths
+    ]
 
     # Given filenames, the library reads one distance grid at a time (at 0.1 degrees each is
     # about 52 MB), after checking the output names.
@@ -423,10 +458,22 @@ def _add_distance_arguments(cmd):
         nargs="+",
         dest="proximity_filenames",
         default=[],
-        help="passive-margin continent-ocean-boundary line-segment file(s). Always "
-        "required: these are deliberately not taken from -m/--model's plate model, whose "
-        "COBs layer traces the whole continent-ocean boundary including active margins. "
-        "Use 'gplately generate-passive-margins' to produce passive margins",
+        help="passive-margin continent-ocean-boundary line-segment file(s); default: the "
+        "present-day ones simple_paleobathymetry ships (Muller et al. 2016, made compatible "
+        "with Zahirovic et al. 2022), which suit most EarthByte Mesozoic-Cenozoic plate "
+        "models up to 2022. Not taken from -m/--model's plate model, whose COBs layer "
+        "traces the whole continent-ocean boundary including active margins. Use "
+        "'gplately generate-passive-margins' to produce passive margins",
+    )
+    cmd.add_argument(
+        "--proximity-feature-types",
+        metavar="feature_type",
+        nargs="+",
+        dest="proximity_feature_types",
+        default=None,
+        help="use only the proximity features of these types, e.g. "
+        "gpml:PassiveContinentalBoundary (for a file that also has isochrons, say); "
+        "default: all of them",
     )
     cmd.add_argument(
         "--rotations",
@@ -450,7 +497,9 @@ def _add_distance_arguments(cmd):
         type=float,
         default=None,
         dest="max_reconstruction_time",
-        help="do not reconstruct ocean points older than this (Ma); default: unlimited",
+        help="do not reconstruct ocean points older than this (Ma); default: with "
+        "-m/--model, the plate model's oldest time, otherwise unlimited (either way, no "
+        "further back than its topologies resolve)",
     )
     cmd.add_argument(
         "--clamp-distance-km",

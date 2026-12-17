@@ -36,8 +36,10 @@ optionally Step 5, over a series of seafloor-age grids:
 import contextlib
 import inspect
 import logging
+import math
 import os
 
+import numpy as np
 import pygplates
 
 from ..lib.paleobathymetry import (
@@ -45,7 +47,7 @@ from ..lib.paleobathymetry import (
     dutkiewicz_2017_sediment_thickness,
     paleobathymetry,
 )
-from ._grids import write_netcdf_grid
+from ._grids import read_netcdf_grid, write_netcdf_grid
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -72,11 +74,54 @@ __all__ = ["simple_paleobathymetry"]
 
 def _refuse_step_5(skipped):
     raise ValueError(
-        "Step 5 cannot run because Step 2 skipped "
-        f"{len(skipped)} age grid(s) with no usable data ({skipped}): it merges the "
-        "Step 4 grids by filename, and those times have no grid. Remove those "
-        "age grids from age_grid_filenames_and_times, or set pybacktrack=False."
+        f"Step 5 cannot run because {len(skipped)} age grid(s) have no distance grid "
+        f"({skipped}), Step 2 having found no usable data in them, or distance_grids "
+        "having none for their times: it merges the Step 4 grids by filename, and those "
+        "times have no grid. Remove those age grids from age_grid_filenames_and_times, or "
+        "set pybacktrack=False."
     )
+
+
+def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spacing):
+    """Step 2's grids from an earlier run, as ``(skipped, iterator)`` like _distance_grids.
+
+    Each grid is read (if a filename) only when its time comes, so only one is held.
+    """
+    skipped = [
+        filename
+        for filename, time in age_grid_filenames_and_times
+        if time not in distance_grids
+    ]
+    # (Reported, once, by the caller.)
+    if age_grid_filenames_and_times and len(skipped) == len(
+        age_grid_filenames_and_times
+    ):
+        raise ValueError(
+            "distance_grids has none of the age grids' times "
+            f"({[time for _, time in age_grid_filenames_and_times]}); its times are "
+            f"{sorted(distance_grids, key=repr)}."
+        )
+
+    def iterate():
+        for age_grid_filename, time in age_grid_filenames_and_times:
+            if time not in distance_grids:
+                continue
+            given = distance_grids[time]
+            if isinstance(given, (str, os.PathLike)):
+                distance_km, lon, lat = read_netcdf_grid(given, return_grids=True)
+            else:
+                lon, lat, distance_km = given
+            lon = np.asarray(lon)
+            spacing = (lon[-1] - lon[0]) / (lon.size - 1) if lon.size > 1 else 0.0
+            if not math.isclose(abs(spacing), grid_spacing, rel_tol=1e-6):
+                raise ValueError(
+                    f"The distance grid for {time} Ma is at {abs(spacing):g} degrees, not "
+                    f"grid_spacing ({grid_spacing:g}): Steps 3 and 4 produce grids on "
+                    "Step 2's."
+                )
+            yield age_grid_filename, time, lon, lat, distance_km, None
+
+    return skipped, iterate()
 
 
 def simple_paleobathymetry(
@@ -86,8 +131,8 @@ def simple_paleobathymetry(
     # topological features where proximity features go is silent and produces a plausible
     # grid. This is also the only chance to impose it: the names are about to be released.
     *,
-    proximity_features,
-    topological_features,
+    proximity_features=None,
+    topological_features=None,
     age_grid_filenames_and_times,
     age_depth_model="gdh1",
     grid_spacing=0.1,
@@ -99,9 +144,11 @@ def simple_paleobathymetry(
     richards_table_filename=None,
     output_directory=None,
     sediment_thickness_kwargs=None,
+    proximity_feature_types=None,
     continent_obstacle_features=None,
     plate_boundary_obstacle_feature_types=None,
     shortest_path_grid_subdivision_depth=6,
+    distance_grids=None,
     pybacktrack=False,
     static_polygon_filename=None,
     present_day_age_grid_filename=None,
@@ -127,10 +174,12 @@ def simple_paleobathymetry(
 
     Parameters
     ----------
-    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km
+    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types
         Passed to :func:`gplately.generate_distance_grids`; see its
         docstring. `proximity_features` should be passive-margin continent-ocean-boundary line
-        segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why).
+        segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why),
+        and default to the ones *simple_paleobathymetry* ships. `topological_features` is
+        needed unless `distance_grids` is given (and `rotation_model` only for Step 5).
     grid_spacing : float, default: 0.1
         Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The
         default matches the original workflow's output spacing, and the age grids that
@@ -173,6 +222,17 @@ def simple_paleobathymetry(
         continents by *default*, as the original workflow does, by sourcing the geometries
         from the plate model. This function takes features rather than a model, so it has no
         way to do that, and a straight line is all it can default to.
+    distance_grids : dict, optional
+        Step 2's grids from an earlier run, to use instead of computing them again (Step 2
+        is by far the slowest step, except Step 5): what
+        :func:`gplately.generate_distance_grids` returns, mapping each time to a
+        ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its
+        time comes). They must be at `grid_spacing`. An age grid whose time has none is
+        skipped, as Step 2 skips one with no ocean points; none for any of them is an
+        error. Step 2's own parameters are not used: giving `proximity_features`,
+        `topological_features`, `proximity_feature_types`, `max_reconstruction_time` or the
+        obstacles too is an error, and `internal_grid_spacing`, `time_increment` and
+        `shortest_path_grid_subdivision_depth` are ignored.
     pybacktrack : bool, default: False
         If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5
         or later, plus `output_directory`, `static_polygon_filename` and
@@ -247,7 +307,32 @@ def simple_paleobathymetry(
         else None
     )
 
+    step_2_arguments = {
+        "proximity_features": proximity_features,
+        "topological_features": topological_features,
+        "proximity_feature_types": proximity_feature_types,
+        "max_reconstruction_time": max_reconstruction_time,
+        "continent_obstacle_features": continent_obstacle_features,
+        "plate_boundary_obstacle_feature_types": plate_boundary_obstacle_feature_types,
+    }
+    if distance_grids is not None:
+        given = [name for name, value in step_2_arguments.items() if value is not None]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for computing "
+                "Step 2's distance grids, which distance_grids replaces."
+            )
+    elif topological_features is None:
+        raise TypeError(
+            "topological_features is needed to compute Step 2's distance grids (unless "
+            "distance_grids gives them)."
+        )
+    elif rotation_model is None:
+        raise TypeError("rotation_model is needed to compute Step 2's distance grids.")
+
     distance_grid_kwargs = {}
+    if proximity_feature_types is not None:
+        distance_grid_kwargs["proximity_feature_types"] = proximity_feature_types
     if continent_obstacle_features is not None:
         distance_grid_kwargs["continent_obstacle_features"] = (
             continent_obstacle_features
@@ -291,11 +376,18 @@ def simple_paleobathymetry(
             raise ValueError(
                 "pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."
             )
-        if isinstance(rotation_model, pygplates.RotationModel):
+        if rotation_model is None or isinstance(
+            rotation_model, pygplates.RotationModel
+        ):
             raise TypeError(
-                "pybacktrack=True requires rotation_model to be filename(s), not an "
-                "already-constructed pygplates.RotationModel -- pyBacktrack builds its own "
-                "rotation model internally and needs the raw file path(s)."
+                "pybacktrack=True requires rotation_model to be filename(s), not "
+                + (
+                    "None."
+                    if rotation_model is None
+                    else "an already-constructed pygplates.RotationModel -- pyBacktrack "
+                    "builds its own rotation model internally and needs the raw file "
+                    "path(s)."
+                )
             )
         # Imported here, not at module level, because pybacktrack is an optional dependency.
         # Importing it now is also the check -- finding out it is missing, or too old, after
@@ -352,31 +444,37 @@ def simple_paleobathymetry(
         )
 
     # Nothing is computed until a grid is asked for. The age grids Step 2 will skip (with no
-    # ocean points) are known now, though, so a skip that rules out Step 5 stops the run here.
-    skipped, distance_grids = _distance_grids(
-        rotation_model,
-        proximity_features=proximity_features,
-        topological_features=topological_features,
-        age_grid_filenames_and_times=age_grid_filenames_and_times,
-        grid_spacing=grid_spacing,
-        internal_grid_spacing=internal_grid_spacing,
-        time_increment=time_increment,
-        max_reconstruction_time=max_reconstruction_time,
-        anchor_plate_id=anchor_plate_id,
-        clamp_distance_km=clamp_distance_km,
-        output_directory=distance_output_dir,
-        decimal_places_in_time=requested_decimal_places_in_time,
-        nprocs=nprocs,
-        max_memory_usage_in_gb=max_memory_usage_in_gb,
-        # The paleobathymetry grids returned are kept until the end.
-        kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
-        **distance_grid_kwargs,
-    )
+    # ocean points, or no grid given) are known now, though, so a skip that rules out Step 5
+    # stops the run here.
+    if distance_grids is not None:
+        skipped, distance_grids = _given_distance_grids(
+            distance_grids, age_grid_filenames_and_times, grid_spacing
+        )
+    else:
+        skipped, distance_grids = _distance_grids(
+            rotation_model,
+            proximity_features=proximity_features,
+            topological_features=topological_features,
+            age_grid_filenames_and_times=age_grid_filenames_and_times,
+            grid_spacing=grid_spacing,
+            internal_grid_spacing=internal_grid_spacing,
+            time_increment=time_increment,
+            max_reconstruction_time=max_reconstruction_time,
+            anchor_plate_id=anchor_plate_id,
+            clamp_distance_km=clamp_distance_km,
+            output_directory=distance_output_dir,
+            decimal_places_in_time=requested_decimal_places_in_time,
+            nprocs=nprocs,
+            max_memory_usage_in_gb=max_memory_usage_in_gb,
+            # The paleobathymetry grids returned are kept until the end.
+            kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
+            **distance_grid_kwargs,
+        )
     if skipped:
         if pybacktrack:
             _refuse_step_5(skipped)
         logger.warning(
-            "Continuing without %d age grid(s) that Step 2 will skip: %s",
+            "Continuing without %d age grid(s) with no distance grid: %s",
             len(skipped),
             skipped,
         )
