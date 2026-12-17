@@ -272,8 +272,9 @@ def generate_passive_margins(
         A contour segment within this distance of a subduction zone is an active margin;
         everything else is a passive margin (see :func:`passive_margin_polylines`).
     anchor_plate_id : int, default: 0
-        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a
-        :class:`pygplates.RotationModel`).
+        The anchor plate: the frame everything is computed in. It applies even when
+        `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that
+        model's own default anchor plate.
     time_step : float, default: 1.0
         Used only to set each output feature's valid-time window (``time +/- 0.5 *
         time_step``), so a feature is only "visible" at its own reconstruction time when
@@ -354,6 +355,18 @@ def generate_passive_margins(
             polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_kms,
         )
     """
+    # Checked (and converted for the engine) before anything is loaded.
+    contourer_kwargs = _contourer_kwargs(
+        point_spacing_degrees=point_spacing_degrees,
+        area_threshold_square_kms=area_threshold_square_kms,
+        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
+        polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_distance_kms,
+        exclusion_area_threshold_square_kms=exclusion_area_threshold_square_kms,
+        separation_distance_threshold_radians=separation_distance_threshold_radians,
+        max_distance_of_subduction_from_active_margin_kms=(
+            max_distance_of_subduction_from_active_margin_kms
+        ),
+    )
     earth_radius_km = pygplates.Earth.mean_radius_in_kms
 
     rotation_model = pygplates.RotationModel(
@@ -366,65 +379,6 @@ def generate_passive_margins(
         topological_features
     ).get_features()
 
-    if (
-        buffer_and_gap_distance_kms is not None
-        and polygon_buffer_and_gap_distance_kms is not None
-    ):
-        raise ValueError(
-            "Give buffer_and_gap_distance_kms (per contoured continent) or "
-            "polygon_buffer_and_gap_distance_kms (per continental polygon), not both."
-        )
-    if isinstance(polygon_buffer_and_gap_distance_kms, _BufferAndGapRamp):
-        raise TypeError(
-            "buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
-            "by a continent's area): pass it as buffer_and_gap_distance_kms, not "
-            "polygon_buffer_and_gap_distance_kms."
-        )
-    radians = earth_radius_km
-    steradians = earth_radius_km * earth_radius_km
-    # Omitted rather than passed as None when unset, and it has to stay that way: the
-    # engine reads an explicit None as *zero* separation
-    # (gplately.ptt.continent_contours.ContinentContouring), which merges nothing and is a
-    # different result from its own default. "Simplifying" this into an unconditional
-    # keyword argument would change the output without changing anything visible here.
-    contourer_kwargs = {}
-    if separation_distance_threshold_radians is not None:
-        contourer_kwargs["continent_separation_distance_threshold_radians"] = (
-            _in_engine_units(
-                "separation_distance_threshold_radians",
-                separation_distance_threshold_radians,
-                1.0,
-            )
-        )
-    # Likewise omitted when unset: the engine takes a different path for a polygon buffer of
-    # zero than for none.
-    if polygon_buffer_and_gap_distance_kms is not None:
-        contourer_kwargs["continent_polygon_buffer_and_gap_distance_radians"] = (
-            _in_engine_units(
-                "polygon_buffer_and_gap_distance_kms",
-                polygon_buffer_and_gap_distance_kms,
-                radians,
-                max_arguments=2,
-            )
-        )
-    contourer_kwargs.update(
-        continent_contouring_point_spacing_degrees=point_spacing_degrees,
-        continent_contouring_area_threshold_steradians=_in_engine_units(
-            "area_threshold_square_kms", area_threshold_square_kms, steradians
-        ),
-        # None (no buffer) is the same to the engine as zero.
-        continent_contouring_buffer_and_gap_distance_radians=_in_engine_units(
-            "buffer_and_gap_distance_kms",
-            buffer_and_gap_distance_kms,
-            radians,
-            max_arguments=3,
-        ),
-        continent_exclusion_area_threshold_steradians=_in_engine_units(
-            "exclusion_area_threshold_square_kms",
-            exclusion_area_threshold_square_kms,
-            steradians,
-        ),
-    )
     from ..utils.compute_resources import (
         check_max_memory_usage_in_gb,
         memory_limit_and_budget_bytes,
@@ -434,21 +388,6 @@ def generate_passive_margins(
 
     max_workers = resolve_nprocs(nprocs)
     check_max_memory_usage_in_gb(max_memory_usage_in_gb)
-    # Checked here, so a bad value is reported now, rather than from inside each process
-    # after the features have been sent to it (or not at all, with no times).
-    if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
-        raise ValueError(
-            f"point_spacing_degrees must be positive, not {point_spacing_degrees!r}."
-        )
-    # (The thresholds are checked as they are converted, above.)
-    if not (
-        math.isfinite(max_distance_of_subduction_from_active_margin_kms)
-        and max_distance_of_subduction_from_active_margin_kms >= 0
-    ):
-        raise ValueError(
-            "max_distance_of_subduction_from_active_margin_kms must not be negative, not "
-            f"{max_distance_of_subduction_from_active_margin_kms!r}."
-        )
     # Materialised because the filename check below walks it before the main loop does.
     times = [float(time) for time in times]
     decimal_places_in_time = resolve_decimal_places_in_time(
@@ -687,6 +626,114 @@ class _BufferAndGapRamp:
             "small_continent_area_threshold_square_kms="
             f"{self.small_continent_area_threshold_square_kms!r})"
         )
+
+
+def _contourer_kwargs(
+    *,
+    point_spacing_degrees,
+    area_threshold_square_kms,
+    buffer_and_gap_distance_kms,
+    polygon_buffer_and_gap_distance_kms,
+    exclusion_area_threshold_square_kms,
+    separation_distance_threshold_radians,
+    max_distance_of_subduction_from_active_margin_kms,
+):
+    """generate_passive_margins()'s contouring options, checked, as ContinentContouring's.
+
+    Loads nothing, so a bad value is reported before any work: here rather than from inside
+    each process after the features have been sent to it (or not at all, with no times).
+    """
+    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+    if (
+        buffer_and_gap_distance_kms is not None
+        and polygon_buffer_and_gap_distance_kms is not None
+    ):
+        raise ValueError(
+            "Give buffer_and_gap_distance_kms (per contoured continent) or "
+            "polygon_buffer_and_gap_distance_kms (per continental polygon), not both."
+        )
+    if isinstance(polygon_buffer_and_gap_distance_kms, _BufferAndGapRamp):
+        raise TypeError(
+            "buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
+            "by a continent's area): pass it as buffer_and_gap_distance_kms, not "
+            "polygon_buffer_and_gap_distance_kms."
+        )
+    radians = earth_radius_km
+    steradians = earth_radius_km * earth_radius_km
+    # Omitted rather than passed as None when unset, and it has to stay that way: the
+    # engine reads an explicit None as *zero* separation
+    # (gplately.ptt.continent_contours.ContinentContouring), which merges nothing and is a
+    # different result from its own default. "Simplifying" this into an unconditional
+    # keyword argument would change the output without changing anything visible here.
+    contourer_kwargs = {}
+    if separation_distance_threshold_radians is not None:
+        contourer_kwargs["continent_separation_distance_threshold_radians"] = (
+            _in_engine_units(
+                "separation_distance_threshold_radians",
+                separation_distance_threshold_radians,
+                1.0,
+            )
+        )
+    # Likewise omitted when unset: the engine takes a different path for a polygon buffer of
+    # zero than for none.
+    if polygon_buffer_and_gap_distance_kms is not None:
+        contourer_kwargs["continent_polygon_buffer_and_gap_distance_radians"] = (
+            _in_engine_units(
+                "polygon_buffer_and_gap_distance_kms",
+                polygon_buffer_and_gap_distance_kms,
+                radians,
+                max_arguments=2,
+            )
+        )
+    contourer_kwargs.update(
+        continent_contouring_point_spacing_degrees=point_spacing_degrees,
+        continent_contouring_area_threshold_steradians=_in_engine_units(
+            "area_threshold_square_kms", area_threshold_square_kms, steradians
+        ),
+        # None (no buffer) is the same to the engine as zero.
+        continent_contouring_buffer_and_gap_distance_radians=_in_engine_units(
+            "buffer_and_gap_distance_kms",
+            buffer_and_gap_distance_kms,
+            radians,
+            max_arguments=3,
+        ),
+        continent_exclusion_area_threshold_steradians=_in_engine_units(
+            "exclusion_area_threshold_square_kms",
+            exclusion_area_threshold_square_kms,
+            steradians,
+        ),
+    )
+    if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
+        raise ValueError(
+            f"point_spacing_degrees must be positive, not {point_spacing_degrees!r}."
+        )
+    # (The thresholds are checked as they are converted, above.)
+    if not (
+        math.isfinite(max_distance_of_subduction_from_active_margin_kms)
+        and max_distance_of_subduction_from_active_margin_kms >= 0
+    ):
+        raise ValueError(
+            "max_distance_of_subduction_from_active_margin_kms must not be negative, not "
+            f"{max_distance_of_subduction_from_active_margin_kms!r}."
+        )
+    return contourer_kwargs
+
+
+def _checked_contouring_options(options):
+    """Check `options` for generate_passive_margins() before any work: its own, and valid."""
+    parameters = inspect.signature(generate_passive_margins).parameters
+    unknown = sorted(set(options) - set(parameters))
+    if unknown:
+        raise TypeError(
+            f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not "
+            "generate_passive_margins() options."
+        )
+    _contourer_kwargs(
+        **{
+            name: options.get(name, parameters[name].default)
+            for name in inspect.signature(_contourer_kwargs).parameters
+        }
+    )
 
 
 def _in_engine_units(name, value, per_engine_unit, max_arguments=1):

@@ -5452,8 +5452,9 @@ def test_cli_says_the_default_proximity_features_do_not_suit_some_models(
 class _Extent:
     """A stand-in for Step 2's extent, reconstructing over `time_range`."""
 
-    def __init__(self, time_range):
+    def __init__(self, time_range, skipped=()):
         self._time_range = time_range
+        self.skipped = list(skipped)
 
     def time_range(self):
         return self._time_range
@@ -5499,6 +5500,12 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
         }
 
     extent = _Extent((0.0, 23.0))
+    extent_age_grids = []
+
+    def fake_extent(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        extent_age_grids.extend(age_grid_filenames_and_times)
+        return extent
+
     passed = {}
 
     def fake_distance_grids(rotation_model, **kwargs):
@@ -5509,9 +5516,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     monkeypatch.setattr(
         simple_paleobathymetry_module, "generate_passive_margins", fake_contouring
     )
-    monkeypatch.setattr(
-        simple_paleobathymetry_module, "_step_2_extent", lambda *args, **kwargs: extent
-    )
+    monkeypatch.setattr(simple_paleobathymetry_module, "_step_2_extent", fake_extent)
     monkeypatch.setattr(
         simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
     )
@@ -5534,6 +5539,10 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     assert contoured["output_directory"] == os.path.join(
         str(tmp_path), "ContinentContours"
     )
+    # Whole Ma, as the other outputs' names have them by default.
+    assert contoured["decimal_places_in_time"] == 0
+    # Step 2's extent is of the age grids as Step 2 has them: absolute.
+    assert all(os.path.isabs(filename) for filename, _ in extent_age_grids)
     # Step 2 measures to the contoured passive margins, around the contoured continents,
     # with the extent worked out already.
     assert passed["proximity_features"] == "passive margins"
@@ -5544,6 +5553,42 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     simple_paleobathymetry(contours_as_obstacles=False, **common)
     assert passed["proximity_features"] == "passive margins"
     assert "continent_obstacle_features" not in passed
+
+    # Contour times finer than whole Ma (uneven age grids, a fractional increment) get the
+    # decimal places to tell their files apart, rather than clashing.
+    extent._time_range = (0.0, 2.0)
+    simple_paleobathymetry(
+        **{
+            **common,
+            "age_grid_filenames_and_times": [
+                (synthetic_age_grid_filename, time) for time in (0.0, 1.0, 2.5)
+            ],
+        },
+        time_increment=0.5,
+    )
+    assert contoured["times"] == [0.0, 0.5, 1.0, 1.5, 2.0]
+    assert contoured["decimal_places_in_time"] == 1
+
+    # Contouring that finds no passive margins says so.
+    monkeypatch.setattr(
+        simple_paleobathymetry_module,
+        "generate_passive_margins",
+        lambda rotation_model, **kwargs: {
+            "passive_margin_features": [],
+            "continent_contour_features": [],
+        },
+    )
+    with pytest.raises(ValueError, match="found no passive margins"):
+        simple_paleobathymetry(**common)
+
+    # With no ocean points in any age grid there is nothing to contour, or to measure.
+    def fail(*args, **kwargs):
+        raise AssertionError("called")
+
+    monkeypatch.setattr(simple_paleobathymetry_module, "generate_passive_margins", fail)
+    monkeypatch.setattr(simple_paleobathymetry_module, "_distance_grids", fail)
+    extent._time_range = None
+    assert simple_paleobathymetry(**common) == {}
 
 
 @pytest.mark.parametrize(
@@ -5581,6 +5626,64 @@ def test_contouring_replaces_step_2s_proximity_features_and_obstacles(
             age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
             contouring_kwargs={"point_spacing_degrees": 1.0},
         )
+
+
+@pytest.mark.parametrize(
+    "extra, error, message",
+    [
+        # Not a generate_passive_margins() option (the CLI's spelling).
+        ({"contouring_kwargs": {"area_threshold_km2": 1e5}}, TypeError, "not "),
+        (
+            {"contouring_kwargs": {"point_spacing_degrees": -1.0}},
+            ValueError,
+            "positive",
+        ),
+        (
+            {
+                "contours_as_obstacles": False,
+                "plate_boundary_obstacle_feature_types": ["gpml:MidOceanRidge"],
+            },
+            ValueError,
+            "switches off",
+        ),
+    ],
+)
+def test_contouring_options_are_checked_before_any_work(
+    monkeypatch, synthetic_age_grid_filename, extra, error, message
+):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("work started")
+
+    monkeypatch.setattr(simple_paleobathymetry_module, "_step_2_extent", fail)
+    with pytest.raises(error, match=message):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            continent_features="continents.gpml",
+            **extra,
+        )
+
+
+def test_contouring_flags_need_contouring(monkeypatch, synthetic_age_grid_filename):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    common = dict(
+        rotation_model="rotations.rot",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+    )
+    with pytest.raises(ValueError, match="contours_as_obstacles=False needs"):
+        simple_paleobathymetry(contours_as_obstacles=False, **common)
+    # An empty dict is no options.
+    monkeypatch.setattr(
+        simple_paleobathymetry_module,
+        "_distance_grids",
+        lambda *args, **kwargs: ([], (grid for grid in ())),
+    )
+    assert simple_paleobathymetry(contouring_kwargs={}, **common) == {}
 
 
 def test_simple_paleobathymetry_contours_continents_end_to_end(
@@ -5708,10 +5811,18 @@ def test_pb_contours_continents(monkeypatch, tmp_path):
     run("--contour-continents", "--no-route-around-continents")
     assert passed["contours_as_obstacles"] is False
 
-    # The options need --contour-continents, and replace the proximity features.
-    with pytest.raises(
-        Exception, match="--buffer-and-gap-ramp needs --contour-continents"
-    ):
-        run("--buffer-and-gap-ramp")
+    # The options need --contour-continents (checked before anything is fetched), and
+    # replace the proximity features.
+    def fail(args):
+        raise AssertionError("fetched")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            paleobathymetry_cmd, "_resolve_age_grid_filenames_and_times", fail
+        )
+        with pytest.raises(
+            Exception, match="--buffer-and-gap-ramp needs --contour-continents"
+        ):
+            run("--buffer-and-gap-ramp")
     with pytest.raises(Exception, match="--proximity-features cannot be given"):
         run("--contour-continents", "--proximity-features", "cobs.gpml")

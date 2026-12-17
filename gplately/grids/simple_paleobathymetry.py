@@ -61,7 +61,7 @@ from .pybacktrack_paleobathymetry import (
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
-from .passive_margins import generate_passive_margins
+from .passive_margins import _checked_contouring_options, generate_passive_margins
 from .sediment_thickness import (
     _checked_step_2_arguments,
     _distance_grids,
@@ -100,6 +100,22 @@ _CONTOURING_ARGUMENTS_SET_HERE = frozenset(
         "max_memory_usage_in_gb",
     }
 )
+
+
+def _decimal_places_to_tell_apart(times, requested_decimal_places_in_time):
+    """At least the decimal places requested (or the default), and enough to tell `times`
+    apart in filenames."""
+    decimal_places = resolve_decimal_places_in_time(
+        requested_decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
+    )
+    distinct_times = set(times)
+    while (
+        len({format_time_in_filename(time, decimal_places) for time in distinct_times})
+        < len(distinct_times)
+        and decimal_places < 10
+    ):
+        decimal_places += 1
+    return decimal_places
 
 
 def _contour_times(extent, age_grid_times, time_increment):
@@ -298,9 +314,10 @@ def simple_paleobathymetry(
         time comes). They must be at `grid_spacing`. An age grid whose time has none is
         skipped, as Step 2 skips one with no ocean points; none for any of them is an
         error. Step 2's own parameters are not used: giving `proximity_features`,
-        `topological_features`, `proximity_feature_types`, `max_reconstruction_time` or the
-        obstacles too is an error, and `internal_grid_spacing`, `time_increment` and
-        `shortest_path_grid_subdivision_depth` are ignored.
+        `topological_features`, `proximity_feature_types`, `max_reconstruction_time`, the
+        obstacles, `continent_features` or `contouring_kwargs` too is an error, and
+        `internal_grid_spacing`, `time_increment` and `shortest_path_grid_subdivision_depth`
+        are ignored.
     pybacktrack : bool, default: False
         If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5
         or later, plus `output_directory`, `static_polygon_filename` and
@@ -421,8 +438,24 @@ def simple_paleobathymetry(
                 f"contouring_kwargs cannot set {', '.join(set_here)}: simple_paleobathymetry() "
                 "sets them from its own parameters."
             )
-    elif contouring_kwargs is not None:
-        raise ValueError("contouring_kwargs needs continent_features (to contour).")
+        # Its keys and values checked now, rather than when contouring starts.
+        _checked_contouring_options(contouring_kwargs or {})
+        if (
+            not contours_as_obstacles
+            and plate_boundary_obstacle_feature_types is not None
+        ):
+            raise ValueError(
+                "plate_boundary_obstacle_feature_types is for routing around obstacles, "
+                "which contours_as_obstacles=False switches off."
+            )
+    else:
+        if contouring_kwargs:
+            raise ValueError("contouring_kwargs needs continent_features (to contour).")
+        if not contours_as_obstacles:
+            raise ValueError(
+                "contours_as_obstacles=False needs continent_features (to contour); without "
+                "them, leave out continent_obstacle_features for straight-line distances."
+            )
 
     distance_grid_kwargs = {}
     if proximity_feature_types is not None:
@@ -547,8 +580,9 @@ def simple_paleobathymetry(
     else:
         extent = None
         if continent_features is not None:
-            # Step 2's arguments checked before the contouring, rather than after it.
-            _checked_step_2_arguments(
+            # Step 2's arguments checked before the contouring, rather than after it; and its
+            # age grids, as Step 2 has them (with absolute filenames), for its extent.
+            step_2_age_grids, *_ = _checked_step_2_arguments(
                 age_grid_filenames_and_times,
                 grid_spacing=grid_spacing,
                 internal_grid_spacing=internal_grid_spacing,
@@ -561,38 +595,50 @@ def simple_paleobathymetry(
             extent = _step_2_extent(
                 rotation_model,
                 topological_features=topological_features,
-                age_grid_filenames_and_times=age_grid_filenames_and_times,
+                age_grid_filenames_and_times=step_2_age_grids,
                 grid_spacing=grid_spacing,
                 internal_grid_spacing=internal_grid_spacing,
                 time_increment=time_increment,
                 max_reconstruction_time=max_reconstruction_time,
                 anchor_plate_id=anchor_plate_id,
             )
-        # (With no ocean points in any age grid, there is nothing to contour for.)
         if continent_features is not None and extent.time_range() is not None:
             # Contoured first, back as far as Step 2 will reconstruct, which is worked out
             # above (and passed on, so that the age grids are not read twice).
+            contour_times = _contour_times(
+                extent,
+                [time for _, time in age_grid_filenames_and_times],
+                time_increment,
+            )
             contoured = generate_passive_margins(
                 rotation_model,
                 continent_features=continent_features,
                 topological_features=topological_features,
-                **_contour_times(
-                    extent,
-                    [time for _, time in age_grid_filenames_and_times],
-                    time_increment,
-                ),
+                **contour_times,
                 anchor_plate_id=anchor_plate_id,
                 output_directory=(
                     os.path.join(output_directory, "ContinentContours")
                     if output_directory
                     else None
                 ),
-                decimal_places_in_time=requested_decimal_places_in_time,
+                # Enough for the contours' own times, which can be finer than the age
+                # grids' (in their own folder, so no other names change).
+                decimal_places_in_time=_decimal_places_to_tell_apart(
+                    contour_times["times"], requested_decimal_places_in_time
+                ),
                 nprocs=nprocs,
                 max_memory_usage_in_gb=max_memory_usage_in_gb,
                 **(contouring_kwargs or {}),
             )
             proximity_features = contoured["passive_margin_features"]
+            if not len(proximity_features):
+                raise ValueError(
+                    "Contouring the continents found no passive margins at any of "
+                    f"{contour_times['times']} Ma, for Step 2 to measure distances to: "
+                    "check continent_features (do they exist at those times?) and "
+                    "contouring_kwargs (is max_distance_of_subduction_from_active_margin_kms "
+                    "so large that every margin is active?)."
+                )
             if contours_as_obstacles:
                 distance_grid_kwargs["continent_obstacle_features"] = contoured[
                     "continent_contour_features"
@@ -606,26 +652,32 @@ def simple_paleobathymetry(
                     )
             # (Not the continent masks, which Step 2 does not need.)
             del contoured
-        skipped, distance_grids = _distance_grids(
-            rotation_model,
-            extent=extent,
-            proximity_features=proximity_features,
-            topological_features=topological_features,
-            age_grid_filenames_and_times=age_grid_filenames_and_times,
-            grid_spacing=grid_spacing,
-            internal_grid_spacing=internal_grid_spacing,
-            time_increment=time_increment,
-            max_reconstruction_time=max_reconstruction_time,
-            anchor_plate_id=anchor_plate_id,
-            clamp_distance_km=clamp_distance_km,
-            output_directory=distance_output_dir,
-            decimal_places_in_time=requested_decimal_places_in_time,
-            nprocs=nprocs,
-            max_memory_usage_in_gb=max_memory_usage_in_gb,
-            # The paleobathymetry grids returned are kept until the end.
-            kept_output_grids=len(age_grid_filenames_and_times) if return_grids else 0,
-            **distance_grid_kwargs,
-        )
+        if extent is not None and extent.time_range() is None:
+            # No age grid has ocean points: nothing to contour for, or to measure from.
+            skipped, distance_grids = list(extent.skipped), (grid for grid in ())
+        else:
+            skipped, distance_grids = _distance_grids(
+                rotation_model,
+                extent=extent,
+                proximity_features=proximity_features,
+                topological_features=topological_features,
+                age_grid_filenames_and_times=age_grid_filenames_and_times,
+                grid_spacing=grid_spacing,
+                internal_grid_spacing=internal_grid_spacing,
+                time_increment=time_increment,
+                max_reconstruction_time=max_reconstruction_time,
+                anchor_plate_id=anchor_plate_id,
+                clamp_distance_km=clamp_distance_km,
+                output_directory=distance_output_dir,
+                decimal_places_in_time=requested_decimal_places_in_time,
+                nprocs=nprocs,
+                max_memory_usage_in_gb=max_memory_usage_in_gb,
+                # The paleobathymetry grids returned are kept until the end.
+                kept_output_grids=(
+                    len(age_grid_filenames_and_times) if return_grids else 0
+                ),
+                **distance_grid_kwargs,
+            )
     if skipped:
         if pybacktrack:
             _refuse_step_5(skipped)

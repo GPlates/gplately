@@ -57,9 +57,7 @@ def _run_paleobathymetry(args):
 
 
 def _run_paleobathymetry_in(args, scratch_dir):
-    age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
-        args
-    )
+    # The contouring options checked before anything is fetched.
     contouring_options = _contouring_options_given(args, "--contour-point-spacing")
     if args.continent_filenames:
         contouring_options.insert(0, "--continents")
@@ -68,6 +66,11 @@ def _run_paleobathymetry_in(args, scratch_dir):
             f"{', '.join(contouring_options)} {'needs' if len(contouring_options) == 1 else 'need'} "
             "--contour-continents."
         )
+    contouring_kwargs = _contouring_kwargs(args) if args.contour_continents else None
+
+    age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
+        args
+    )
     if args.distance_grids_dir:
         # Step 2's grids from an earlier run: nothing of Step 2's is needed, except the
         # rotations for Step 5.
@@ -126,7 +129,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
         kwargs = dict(
             topological_features=topology_files,
             continent_features=_resolve_continent_files(args, plate_model),
-            contouring_kwargs=_contouring_kwargs(args),
+            contouring_kwargs=contouring_kwargs,
             contours_as_obstacles=args.route_around_continents is not False,
             shortest_path_grid_subdivision_depth=args.shortest_path_grid_depth,
             max_reconstruction_time=_max_reconstruction_time(args, plate_model),

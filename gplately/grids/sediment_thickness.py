@@ -1244,8 +1244,9 @@ def generate_distance_grids(
         not detected, so give its stated oldest time here. ``gplately paleobathymetry`` and
         ``generate-distance-grids`` do, with ``-m/--model``.
     anchor_plate_id : int, default: 0
-        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a
-        :class:`pygplates.RotationModel`).
+        The anchor plate: the frame everything is computed in. It applies even when
+        `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that
+        model's own default anchor plate.
     clamp_distance_km : float, optional
         If given, mean distances above this are clamped to it (the sediment-thickness
         relationship in :func:`generate_sediment_thickness_grids` is only calibrated over a
