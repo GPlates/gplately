@@ -77,8 +77,16 @@ def _run_paleobathymetry_in(args, scratch_dir):
         rotation_files = args.rotation_filenames or (
             plate_model.get_rotation_model() if plate_model else None
         )
+        if args.pybacktrack and not rotation_files:
+            raise Exception(
+                "--pybacktrack needs rotation files: use -m/--model, or --rotations."
+            )
+        # Times with none are left to the library, which skips them (or, with
+        # --pybacktrack, refuses), and says so.
         kwargs = dict(
-            distance_grids=_find_distance_grids(args, age_grid_filenames_and_times)
+            distance_grids=_find_distance_grids(
+                args, age_grid_filenames_and_times, warn_of_missing=False
+            )
         )
     else:
         rotation_files, topology_files, proximity_files = (

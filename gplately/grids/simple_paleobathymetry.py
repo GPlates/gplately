@@ -92,8 +92,15 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
         for filename, time in age_grid_filenames_and_times
         if time not in distance_grids
     ]
-    for filename in skipped:
-        logger.warning("Skipping %s: no distance grid was given for its time", filename)
+    # (Reported, once, by the caller.)
+    if age_grid_filenames_and_times and len(skipped) == len(
+        age_grid_filenames_and_times
+    ):
+        raise ValueError(
+            "distance_grids has none of the age grids' times "
+            f"({[time for _, time in age_grid_filenames_and_times]}); its times are "
+            f"{sorted(distance_grids, key=repr)}."
+        )
 
     def iterate():
         for age_grid_filename, time in age_grid_filenames_and_times:
@@ -221,9 +228,11 @@ def simple_paleobathymetry(
         :func:`gplately.generate_distance_grids` returns, mapping each time to a
         ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its
         time comes). They must be at `grid_spacing`. An age grid whose time has none is
-        skipped, as Step 2 skips one with no ocean points. Step 2's own parameters
-        (`proximity_features`, `topological_features`, `proximity_feature_types` and the
-        obstacles) are not used, so giving them too is an error.
+        skipped, as Step 2 skips one with no ocean points; none for any of them is an
+        error. Step 2's own parameters are not used: giving `proximity_features`,
+        `topological_features`, `proximity_feature_types`, `max_reconstruction_time` or the
+        obstacles too is an error, and `internal_grid_spacing`, `time_increment` and
+        `shortest_path_grid_subdivision_depth` are ignored.
     pybacktrack : bool, default: False
         If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5
         or later, plus `output_directory`, `static_polygon_filename` and
@@ -302,6 +311,7 @@ def simple_paleobathymetry(
         "proximity_features": proximity_features,
         "topological_features": topological_features,
         "proximity_feature_types": proximity_feature_types,
+        "max_reconstruction_time": max_reconstruction_time,
         "continent_obstacle_features": continent_obstacle_features,
         "plate_boundary_obstacle_feature_types": plate_boundary_obstacle_feature_types,
     }

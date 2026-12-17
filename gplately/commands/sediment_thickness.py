@@ -147,7 +147,21 @@ def _resolve_rotation_topology_proximity_files(args, plate_model):
     _logger.info(f"Using topology files: {topology_files}")
     if proximity_files:
         _logger.info(f"Using proximity feature files: {proximity_files}")
+    elif getattr(args, "model_name", None) and args.model_name.lower().startswith(
+        _MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT
+    ):
+        _logger.warning(
+            f"The default proximity features, present-day passive margins made compatible "
+            f"with Zahirovic et al. (2022), do not suit {args.model_name}, whose "
+            "continent-ocean boundaries differ substantially: give --proximity-features "
+            "that match it."
+        )
     return rotation_files, topology_files, proximity_files
+
+
+# Plate model families whose continent-ocean boundaries differ substantially from the
+# default proximity features' (as simple_paleobathymetry's config.yml says).
+_MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT = ("clennett", "alfonso")
 
 
 def _max_reconstruction_time(args, plate_model):
@@ -156,7 +170,12 @@ def _max_reconstruction_time(args, plate_model):
     As the original workflow does with a downloaded plate model: some models resolve
     topologies past their stated oldest time that are not meant to be used.
     """
-    if args.max_reconstruction_time is not None or plate_model is None:
+    if (
+        args.max_reconstruction_time is not None
+        or plate_model is None
+        # Not the model's topologies, so not the model's oldest time.
+        or args.topology_filenames
+    ):
         return args.max_reconstruction_time
     oldest_time = float(plate_model.get_big_time())
     _logger.info(
@@ -166,7 +185,7 @@ def _max_reconstruction_time(args, plate_model):
     return oldest_time
 
 
-def _find_distance_grids(args, age_grid_filenames_and_times):
+def _find_distance_grids(args, age_grid_filenames_and_times, warn_of_missing=True):
     """The distance grids in --distance-grids-dir for each time, as filenames.
 
     Times with none are left out (with a warning): 'generate-distance-grids' writes nothing
@@ -195,7 +214,7 @@ def _find_distance_grids(args, age_grid_filenames_and_times):
             f"{[t for _, t in age_grid_filenames_and_times]}. Check --distance-grids-dir, "
             "--grid-spacing and --decimal-places-in-time match the run that produced them."
         )
-    if missing:
+    if missing and warn_of_missing:
         _logger.warning(
             "Skipping %d time(s) with no distance grid: %s", len(missing), missing
         )

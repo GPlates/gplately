@@ -81,6 +81,8 @@ from ..ptt.utils.proximity_query import find_closest_geometries_to_points
 _DEFAULT_PROXIMITY_FEATURES_FILENAME = str(
     files("gplately").joinpath("data", "Global_EarthByte_GPlates_PresentDay_COBs.gpmlz")
 )
+# They do not capture passive margins from before Pangea's breakup.
+_DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME = 250.0
 
 _DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES = (
     pygplates.FeatureType.gpml_mid_ocean_ridge,
@@ -1118,8 +1120,9 @@ def generate_distance_grids(
         nor positive, if `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
-        be written to the same file, or if `proximity_features` is empty or contains
-        polygons.
+        be written to the same file, if `proximity_features` is empty or contains
+        polygons, or if no topologies resolve at the youngest age grid's time (so nothing
+        could be reconstructed).
     """
     if not return_grids and not output_directory:
         raise ValueError(
@@ -1241,7 +1244,8 @@ def _distance_grids(
 
     # Checked before anything is reconstructed, but necessarily after the features are
     # loaded, since it is their geometry type that matters.
-    if proximity_features is None:
+    using_default_proximity_features = proximity_features is None
+    if using_default_proximity_features:
         logger.info(
             "Step 2: measuring distance to GPlately's present-day passive-margin "
             "continent-ocean-boundary line segments (%s): Muller et al. (2016), made "
@@ -1323,31 +1327,72 @@ def _distance_grids(
     # No further back than the topologies go. Past their oldest time none resolve, so the
     # points stop moving, and every further step would add to their means a distance from
     # where they stopped to margins reconstructed by rotations that may have run out too.
+    # (Searched no further back than the reconstruction goes anyway.)
     if age_grid_point_counts:
-        oldest_topology_time = _oldest_time_topologies_resolve(
-            topological_feature_list,
-            rotation_model,
-            age_grid_point_counts[0][1],
-            oldest_formation_time,
-            time_increment,
-        )
-        if oldest_topology_time is not None and (
-            max_reconstruction_time is None
-            or oldest_topology_time < max_reconstruction_time
-        ):
-            logger.warning(
-                "Step 2: the topologies resolve no further back than %g Ma, so ocean points "
-                "are reconstructed no further back than that (their mean distances are over "
-                "the time steps before). The oldest point formed at %g Ma.%s",
-                oldest_topology_time,
-                oldest_formation_time,
-                (
-                    ""
-                    if oldest_topology_time >= age_grid_point_counts[-1][1]
-                    else " Age grids at older times get no distances at all."
-                ),
+        search_to = oldest_formation_time
+        if max_reconstruction_time is not None:
+            search_to = min(search_to, max_reconstruction_time)
+        if search_to >= age_grid_point_counts[0][1]:
+            oldest_topology_time = _oldest_time_topologies_resolve(
+                topological_feature_list,
+                rotation_model,
+                age_grid_point_counts[0][1],
+                search_to,
+                time_increment,
             )
-            max_reconstruction_time = oldest_topology_time
+            if oldest_topology_time is not None and (
+                max_reconstruction_time is None
+                or oldest_topology_time < max_reconstruction_time
+            ):
+                logger.warning(
+                    "Step 2: the topologies resolve no further back than %g Ma, so ocean "
+                    "points are reconstructed no further back than that (their mean "
+                    "distances are over the time steps before). The oldest point formed at "
+                    "%g Ma.",
+                    oldest_topology_time,
+                    oldest_formation_time,
+                )
+                max_reconstruction_time = oldest_topology_time
+
+    # An age grid whose first time step is past the limit would get no distances at all, so
+    # it is skipped like one with no ocean points, rather than written as a grid of NaN.
+    if max_reconstruction_time is not None:
+        beyond = [
+            (filename, time)
+            for filename, time, _ in age_grid_point_counts
+            if time_index_at_or_after(time, time_increment) * time_increment
+            > max_reconstruction_time
+        ]
+        for filename, time in beyond:
+            logger.warning(
+                "Skipping %s: its time (%g Ma) is past the oldest time reconstructed "
+                "(%g Ma)",
+                filename,
+                time,
+                max_reconstruction_time,
+            )
+            skipped.append(filename)
+        age_grid_point_counts = [
+            entry for entry in age_grid_point_counts if entry[:2] not in beyond
+        ]
+
+    # The bundled passive margins are present-day, Mesozoic-Cenozoic ones.
+    reconstructed_to = oldest_formation_time
+    if max_reconstruction_time is not None and reconstructed_to is not None:
+        reconstructed_to = min(reconstructed_to, max_reconstruction_time)
+    if (
+        using_default_proximity_features
+        and reconstructed_to is not None
+        and reconstructed_to > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
+    ):
+        logger.warning(
+            "Step 2: ocean points are reconstructed back to %g Ma, but the default "
+            "proximity features, present-day passive margins, do not capture passive "
+            "margins from before about %g Ma (before Pangea's breakup). Give proximity "
+            "features that do, such as from gplately.generate_passive_margins().",
+            reconstructed_to,
+            _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
+        )
 
     # Everything a task needs, in a form that pickles (for worker processes).
     setup = {

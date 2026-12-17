@@ -5172,9 +5172,12 @@ def test_cli_reconstructs_no_further_back_than_the_plate_models_oldest_time():
         def get_big_time(self):
             return 250
 
-    args = argparse.Namespace(max_reconstruction_time=None)
+    args = argparse.Namespace(max_reconstruction_time=None, topology_filenames=[])
     assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) == 250.0
     assert sediment_thickness_cmd._max_reconstruction_time(args, None) is None
+    # Not with topologies of one's own, which the model's oldest time says nothing about.
+    args.topology_filenames = ["deep_time_topologies.gpml"]
+    assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) is None
     args.max_reconstruction_time = 100.0
     assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) == 100.0
 
@@ -5290,9 +5293,24 @@ def test_step_2_arguments_go_with_computing_step_2(synthetic_age_grid_filename):
             age_grid_filenames_and_times=pairs,
             distance_grids=_flat_distance_grids([0.0]),
         )
+    with pytest.raises(ValueError, match="max_reconstruction_time is for computing"):
+        simple_paleobathymetry(
+            rotation_model=None,
+            age_grid_filenames_and_times=pairs,
+            max_reconstruction_time=100.0,
+            distance_grids=_flat_distance_grids([0.0]),
+        )
     with pytest.raises(TypeError, match="topological_features is needed"):
         simple_paleobathymetry(
             rotation_model="rotations.rot", age_grid_filenames_and_times=pairs
+        )
+    # None of the age grids' times: an error, not a run that does nothing.
+    with pytest.raises(ValueError, match="distance_grids has none of the age grids"):
+        simple_paleobathymetry(
+            rotation_model=None,
+            age_grid_filenames_and_times=pairs,
+            grid_spacing=10.0,
+            distance_grids={"0": "distance_0.nc"},
         )
 
 
@@ -5327,6 +5345,20 @@ def test_pb_reuses_distance_grids_from_an_earlier_run(monkeypatch, tmp_path):
     assert "topological_features" not in passed
     assert "proximity_features" not in passed
 
+    # Step 5 still needs the rotations.
+    with pytest.raises(Exception, match="--pybacktrack needs rotation files"):
+        paleobathymetry_cmd._run_paleobathymetry(
+            parser.parse_args(
+                [
+                    "paleobathymetry",
+                    str(tmp_path / "out"),
+                    "--distance-grids-dir",
+                    str(tmp_path),
+                    "--pybacktrack",
+                ]
+            )
+        )
+
     # Step 2's own options are refused with it.
     with pytest.raises(Exception, match="--topologies is for computing Step 2"):
         paleobathymetry_cmd._run_paleobathymetry(
@@ -5341,3 +5373,72 @@ def test_pb_reuses_distance_grids_from_an_earlier_run(monkeypatch, tmp_path):
                 ]
             )
         )
+
+
+def test_age_grids_past_the_oldest_time_reconstructed_are_skipped(
+    monkeypatch, synthetic_age_grid_filename, gplately_muller_reconstruction_files
+):
+    """Rather than written as grids of NaN, so that Step 5 is refused up front."""
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    monkeypatch.setattr(
+        sediment_thickness_module, "_oldest_time_topologies_resolve", lambda *args: 5.0
+    )
+    skipped, grids = sediment_thickness_module._distance_grids(
+        rotation_model,
+        topological_features=topology_features,
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, 0.0),
+            (synthetic_age_grid_filename, 10.0),
+        ],
+    )
+    grids.close()
+    assert skipped == [synthetic_age_grid_filename]
+
+
+def test_the_default_proximity_features_are_said_not_to_reach_deep_time(
+    monkeypatch,
+    gplately_caplog,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+):
+    from gplately.grids import sediment_thickness as sediment_thickness_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    monkeypatch.setattr(
+        sediment_thickness_module, "_oldest_time_topologies_resolve", lambda *args: None
+    )
+    for time, warned in ((0.0, False), (260.0, True)):
+        gplately_caplog.clear()
+        _, grids = sediment_thickness_module._distance_grids(
+            rotation_model,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, time)],
+        )
+        grids.close()
+        assert ("do not capture passive margins" in gplately_caplog.text) == warned
+
+
+def test_cli_says_the_default_proximity_features_do_not_suit_some_models(
+    gplately_caplog,
+):
+    class PlateModel:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+    for model_name, warned in (("alfonso2024", True), ("muller2019", False)):
+        gplately_caplog.clear()
+        args = argparse.Namespace(
+            model_name=model_name,
+            rotation_filenames=None,
+            topology_filenames=None,
+            proximity_filenames=[],
+        )
+        sediment_thickness_cmd._resolve_rotation_topology_proximity_files(
+            args, PlateModel()
+        )
+        assert ("do not suit" in gplately_caplog.text) == warned
