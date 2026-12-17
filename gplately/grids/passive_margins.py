@@ -504,6 +504,23 @@ def generate_passive_margins(
     subduction_zone_features = []
     continent_masks = {}
 
+    def snapshot(geometry, time):
+        """A feature of `geometry` as it is at `time`, valid for that time step only.
+
+        Its plate is the anchor plate, so it reconstructs to where it is at its own time
+        (the contouring is in the anchor plate's frame), and to the right place in another
+        anchor plate's frame. Without one it would be plate 0, which only stays put when the
+        anchor plate is 0 too.
+        """
+        feature = pygplates.Feature()
+        feature.set_geometry(geometry)
+        feature.set_reconstruction_plate_id(anchor_plate_id)
+        feature.set_valid_time(
+            time + 0.5 * time_step - _VALID_TIME_EPSILON,
+            time - 0.5 * time_step,
+        )
+        return feature
+
     def add(chunk_result):
         for (
             time,
@@ -517,29 +534,11 @@ def generate_passive_margins(
             # active, for checking): plain features, without the subduction zone's type,
             # name or polarity.
             for subduction_zone_lines in subduction_zone_sections:
-                subduction_zone_feature = pygplates.Feature()
-                subduction_zone_feature.set_geometry(subduction_zone_lines)
-                subduction_zone_feature.set_valid_time(
-                    time + 0.5 * time_step - _VALID_TIME_EPSILON,
-                    time - 0.5 * time_step,
-                )
-                subduction_zone_features.append(subduction_zone_feature)
+                subduction_zone_features.append(snapshot(subduction_zone_lines, time))
             for contour, margins in contours_and_margins:
-                contour_feature = pygplates.Feature()
-                contour_feature.set_geometry(contour)
-                contour_feature.set_valid_time(
-                    time + 0.5 * time_step - _VALID_TIME_EPSILON,
-                    time - 0.5 * time_step,
-                )
-                contour_features.append(contour_feature)
+                contour_features.append(snapshot(contour, time))
                 for margin in margins:
-                    margin_feature = pygplates.Feature()
-                    margin_feature.set_geometry(margin)
-                    margin_feature.set_valid_time(
-                        time + 0.5 * time_step - _VALID_TIME_EPSILON,
-                        time - 0.5 * time_step,
-                    )
-                    passive_margin_features.append(margin_feature)
+                    passive_margin_features.append(snapshot(margin, time))
             if output_directory:
                 mask_path = os.path.join(
                     output_directory,

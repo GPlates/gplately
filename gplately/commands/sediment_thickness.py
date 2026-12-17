@@ -120,7 +120,7 @@ def _resolve_age_grid_filenames_and_times(args):
     return age_grid_filenames_and_times, plate_model if args.model_name else None
 
 
-def _resolve_rotation_topology_proximity_files(args, plate_model):
+def _resolve_rotation_topology_proximity_files(args, plate_model, contouring=False):
     rotation_files = args.rotation_filenames or (
         plate_model.get_rotation_model() if plate_model else None
     )
@@ -147,8 +147,12 @@ def _resolve_rotation_topology_proximity_files(args, plate_model):
     _logger.info(f"Using topology files: {topology_files}")
     if proximity_files:
         _logger.info(f"Using proximity feature files: {proximity_files}")
-    elif getattr(args, "model_name", None) and args.model_name.lower().startswith(
-        _MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT
+    elif (
+        not contouring
+        and getattr(args, "model_name", None)
+        and args.model_name.lower().startswith(
+            _MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT
+        )
     ):
         _logger.warning(
             f"The default proximity features, present-day passive margins made compatible "

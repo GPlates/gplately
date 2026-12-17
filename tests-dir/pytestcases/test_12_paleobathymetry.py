@@ -5442,3 +5442,276 @@ def test_cli_says_the_default_proximity_features_do_not_suit_some_models(
             args, PlateModel()
         )
         assert ("do not suit" in gplately_caplog.text) == warned
+
+
+# =============================================================================
+# Contouring continents as part of simple_paleobathymetry() (#496)
+# =============================================================================
+
+
+class _Extent:
+    """A stand-in for Step 2's extent, reconstructing over `time_range`."""
+
+    def __init__(self, time_range):
+        self._time_range = time_range
+
+    def time_range(self):
+        return self._time_range
+
+
+@pytest.mark.parametrize(
+    "age_grid_times, time_increment, time_range, times, time_step",
+    [
+        # At the age grids' step, back past the oldest of them to the oldest reconstructed.
+        ([0.0, 10.0], 1, (0.0, 23.0), [0.0, 10.0, 20.0], 10.0),
+        # A time half a step past a contour is the next one's.
+        ([0.0, 10.0], 1, (0.0, 25.0), [0.0, 10.0, 20.0, 30.0], 10.0),
+        # One age grid, or uneven times: at Step 2's increment.
+        ([5.0], 1, (5.0, 8.0), [5.0, 6.0, 7.0, 8.0], 1),
+        ([0.0, 2.0, 10.0], 2, (0.0, 4.0), [0.0, 2.0, 4.0], 2),
+    ],
+)
+def test_continents_are_contoured_as_far_back_as_step_2_reconstructs(
+    age_grid_times, time_increment, time_range, times, time_step
+):
+    from gplately.grids.simple_paleobathymetry import _contour_times
+
+    contour = _contour_times(_Extent(time_range), age_grid_times, time_increment)
+    assert contour["times"] == pytest.approx(times)
+    assert contour["time_step"] == time_step
+
+
+def test_contoured_passive_margins_and_continents_feed_step_2(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    from gplately.grids import simple_paleobathymetry as simple_paleobathymetry_module
+
+    contoured = {}
+
+    def fake_contouring(rotation_model, **kwargs):
+        contoured.clear()
+        contoured.update(kwargs)
+        return {
+            "passive_margin_features": "passive margins",
+            "continent_contour_features": "contours",
+            "subduction_zone_features": None,
+            "continent_masks": {},
+        }
+
+    extent = _Extent((0.0, 23.0))
+    passed = {}
+
+    def fake_distance_grids(rotation_model, **kwargs):
+        passed.clear()
+        passed.update(kwargs)
+        return [], (grid for grid in ())
+
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "generate_passive_margins", fake_contouring
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_step_2_extent", lambda *args, **kwargs: extent
+    )
+    monkeypatch.setattr(
+        simple_paleobathymetry_module, "_distance_grids", fake_distance_grids
+    )
+    common = dict(
+        rotation_model="rotations.rot",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in (0.0, 10.0)
+        ],
+        continent_features="continents.gpml",
+        contouring_kwargs={"point_spacing_degrees": 1.0},
+        output_directory=str(tmp_path),
+        anchor_plate_id=701,
+    )
+    simple_paleobathymetry(**common)
+    assert contoured["times"] == [0.0, 10.0, 20.0]
+    assert contoured["time_step"] == 10.0
+    assert contoured["point_spacing_degrees"] == 1.0
+    assert contoured["anchor_plate_id"] == 701
+    assert contoured["output_directory"] == os.path.join(
+        str(tmp_path), "ContinentContours"
+    )
+    # Step 2 measures to the contoured passive margins, around the contoured continents,
+    # with the extent worked out already.
+    assert passed["proximity_features"] == "passive margins"
+    assert passed["continent_obstacle_features"] == "contours"
+    assert passed["extent"] is extent
+
+    # Or in straight lines.
+    simple_paleobathymetry(contours_as_obstacles=False, **common)
+    assert passed["proximity_features"] == "passive margins"
+    assert "continent_obstacle_features" not in passed
+
+
+@pytest.mark.parametrize(
+    "extra, error, message",
+    [
+        ({"proximity_features": "cobs.gpml"}, ValueError, "cannot be given with"),
+        (
+            {"continent_obstacle_features": "coast.gpml"},
+            ValueError,
+            "cannot be given with",
+        ),
+        (
+            {"proximity_feature_types": ["gpml:PassiveContinentalBoundary"]},
+            ValueError,
+            "cannot be given with",
+        ),
+        ({"contouring_kwargs": {"times": [0.0]}}, TypeError, "cannot set times"),
+    ],
+)
+def test_contouring_replaces_step_2s_proximity_features_and_obstacles(
+    synthetic_age_grid_filename, extra, error, message
+):
+    with pytest.raises(error, match=message):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            continent_features="continents.gpml",
+            **extra,
+        )
+    with pytest.raises(ValueError, match="contouring_kwargs needs continent_features"):
+        simple_paleobathymetry(
+            rotation_model="rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            contouring_kwargs={"point_spacing_degrees": 1.0},
+        )
+
+
+def test_simple_paleobathymetry_contours_continents_end_to_end(
+    tmp_path,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+):
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    result = simple_paleobathymetry(
+        rotation_model,
+        topological_features=topology_features,
+        # Ages to 45 Ma.
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        grid_spacing=10.0,
+        internal_grid_spacing=None,
+        time_increment=5,
+        continent_features=continental_polygons,
+        contouring_kwargs={"point_spacing_degrees": 2.0},
+        output_directory=str(tmp_path),
+        nprocs=1,
+    )
+    assert np.isfinite(result[0.0][2]).any()
+    contours = tmp_path / "ContinentContours"
+    for name in (
+        "passive_margin_features.gpmlz",
+        "continent_contour_features.gpmlz",
+        "subduction_zone_features.gpmlz",
+    ):
+        assert (contours / name).is_file()
+    # Back to the oldest point's formation (45 Ma), at Step 2's increment.
+    assert sorted(path.name for path in contours.glob("continent_mask_*.nc")) == sorted(
+        f"continent_mask_{time}.nc" for time in range(0, 50, 5)
+    )
+
+
+def test_contoured_features_reconstruct_in_place_with_any_anchor_plate(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    """They were plate 0, which stays put only when the anchor plate is 0 too."""
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    result = generate_passive_margins(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        topological_features=topology_features,
+        times=[100.0],
+        point_spacing_degrees=2.0,
+        anchor_plate_id=701,
+        nprocs=1,
+    )
+    [feature, *_] = result["continent_contour_features"]
+    assert feature.get_reconstruction_plate_id() == 701
+    point = feature.get_geometry().get_points()[0]
+    for anchor in (701, 0):
+        reconstructed = []
+        pygplates.reconstruct(
+            [feature],
+            pygplates.RotationModel(rotation_model, default_anchor_plate_id=anchor),
+            reconstructed,
+            100.0,
+        )
+        expected = (
+            point
+            if anchor == 701
+            else rotation_model.get_rotation(100.0, 701, anchor_plate_id=0) * point
+        )
+        assert pygplates.GeometryOnSphere.distance(
+            reconstructed[0].get_reconstructed_geometry().get_points()[0], expected
+        ) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_pb_contours_continents(monkeypatch, tmp_path):
+    class PlateModel:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+        def get_avail_layers(self):
+            return ["Rotations", "Topologies", "ContinentalPolygons", "Cratons"]
+
+        def get_big_time(self):
+            return 250
+
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "_resolve_age_grid_filenames_and_times",
+        lambda args: ([("age_0.nc", 0.0)], PlateModel()),
+    )
+    passed = {}
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "simple_paleobathymetry",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    parser = _build_subparser(paleobathymetry_cmd.add_parser)
+
+    def run(*options):
+        passed.clear()
+        paleobathymetry_cmd._run_paleobathymetry(
+            parser.parse_args(["paleobathymetry", str(tmp_path / "out"), *options])
+        )
+
+    run(
+        "--contour-continents",
+        "--contour-point-spacing",
+        "1",
+        "--buffer-and-gap-ramp",
+    )
+    assert passed["continent_features"] == ["continentalpolygons.gpml", "cratons.gpml"]
+    assert passed["contouring_kwargs"]["point_spacing_degrees"] == 1.0
+    assert (
+        passed["contouring_kwargs"]["buffer_and_gap_distance_kms"].pre_pangea_time
+        == 300.0
+    )
+    # Only the options given: the library's defaults otherwise.
+    assert "area_threshold_square_kms" not in passed["contouring_kwargs"]
+    assert passed["contours_as_obstacles"] is True
+    assert "proximity_features" not in passed
+    assert passed["max_reconstruction_time"] == 250.0
+
+    run("--contour-continents", "--no-route-around-continents")
+    assert passed["contours_as_obstacles"] is False
+
+    # The options need --contour-continents, and replace the proximity features.
+    with pytest.raises(
+        Exception, match="--buffer-and-gap-ramp needs --contour-continents"
+    ):
+        run("--buffer-and-gap-ramp")
+    with pytest.raises(Exception, match="--proximity-features cannot be given"):
+        run("--contour-continents", "--proximity-features", "cobs.gpml")

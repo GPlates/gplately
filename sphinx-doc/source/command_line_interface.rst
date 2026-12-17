@@ -205,9 +205,22 @@ great-circle distances, which are much faster but are not what the workflow comp
    up to 2022, but not those whose continent-ocean boundaries differ substantially (the
    Clennett and Alfonso families), and they do not capture passive margins from before
    Pangea's breakup (beyond about 250 Ma). For those, give COB line segments that match the
-   plate model with ``--proximity-features``, or dynamically-contoured passive margins from
-   ``gplately generate-passive-margins``. The plate model's own COBs layer is not used: it
-   traces the whole continent-ocean boundary, active margins included.
+   plate model with ``--proximity-features``, or contour the continents with
+   ``--contour-continents`` (below). The plate model's own COBs layer is not used: it traces
+   the whole continent-ocean boundary, active margins included.
+
+``--contour-continents`` contours the plate model's continental polygons (or
+``--continents``) through time, as ``gplately generate-passive-margins`` does, and measures
+Step 2's distances to the passive margins found, routing around the contoured continents. They
+are contoured back as far as Step 2 reconstructs, and written to the ``ContinentContours``
+folder. ``generate-passive-margins``'s contouring options apply, its point spacing as
+``--contour-point-spacing``.
+
+👉 deep-time paleobathymetry, contouring the continents with the deep-time buffer/gap ramp
+
+.. code:: console
+
+   $ gplately pb output -m muller2022 -e 300 -s 400 --time-step 10 --contour-continents --buffer-and-gap-ramp
 
 Step 2 (and Step 5) run on several processes, all CPUs but one by default (``-j/--n-jobs``),
 and need no ``if __name__ == "__main__":`` guard in a calling script. They stay within a memory

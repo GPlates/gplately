@@ -11,8 +11,11 @@ It is the default distance-to-passive-margin target of GPlately's paleobathymetr
 features are given. It suits most EarthByte Mesozoic–Cenozoic plate models published up to
 2022, but not those with substantially altered COB outlines (the Clennett and Alfonso
 families), and it does not capture passive margins from before Pangea's breakup (beyond
-about 250 Ma). For those, give COB line segments that match the plate model, or dynamically
-contoured passive margins (`gplately.generate_passive_margins()`).
+about 250 Ma). For those, give COB line segments that match the plate model, or contour the
+continents to find passive margins through time: `gplately.simple_paleobathymetry()`'s
+`continent_features` (`gplately paleobathymetry --contour-continents`), or
+`gplately.generate_passive_margins()` (`gplately generate-passive-margins`) to pass its passive
+margins in.
 
 ## Source
 

@@ -388,6 +388,221 @@ def _oldest_time_topologies_resolve(
     return first * time_increment
 
 
+def _checked_step_2_arguments(
+    age_grid_filenames_and_times,
+    *,
+    grid_spacing,
+    internal_grid_spacing,
+    time_increment,
+    output_directory,
+    decimal_places_in_time,
+    nprocs,
+    max_memory_usage_in_gb,
+):
+    """Step 2's cheap checks, for `_distance_grids` and for a caller with work to do first.
+
+    Returns ``(age_grid_filenames_and_times, upscale, max_workers, decimal_places_in_time)``:
+    the age grids with absolute filenames, whether distances are filtered up from
+    `internal_grid_spacing`, the most processes, and the decimal places of time resolved.
+    """
+    # Absolute paths, since the age grids are also opened by worker processes, which need
+    # not share this process's working directory.
+    age_grid_filenames_and_times = [
+        (os.path.abspath(os.fspath(filename)), time)
+        for filename, time in age_grid_filenames_and_times
+    ]
+    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
+        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
+    if internal_grid_spacing is not None and not (
+        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
+    ):
+        raise ValueError(
+            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
+        )
+    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+    from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
+
+    max_workers = resolve_nprocs(nprocs)
+    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
+
+    age_grid_times = [time for _, time in age_grid_filenames_and_times]
+    check_time_increment_covers_times(age_grid_times, time_increment)
+    decimal_places_in_time = resolve_decimal_places_in_time(
+        decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
+    )
+    if output_directory:
+        check_times_are_distinct_in_filenames(
+            age_grid_times,
+            decimal_places_in_time,
+            "mean_distance_{}d_{{}}.nc".format(
+                format_spacing_in_filename(grid_spacing)
+            ),
+        )
+
+    return age_grid_filenames_and_times, upscale, max_workers, decimal_places_in_time
+
+
+class _Step2Extent(object):
+    """Which age grids Step 2 computes, and how far back it reconstructs.
+
+    `skipped`: the filenames of the age grids it skips (with no ocean points, or past the
+    oldest time reconstructed); `age_grid_point_counts`: ``(filename, time, num_ocean_points)``
+    for the rest, by time; `oldest_formation_time`: when the oldest of their points formed
+    (None if they have none); `max_reconstruction_time`: the oldest time reconstructed (None
+    if back to the points' formation), within the topologies.
+    """
+
+    def __init__(
+        self,
+        skipped,
+        age_grid_point_counts,
+        oldest_formation_time,
+        max_reconstruction_time,
+    ):
+        self.skipped = skipped
+        self.age_grid_point_counts = age_grid_point_counts
+        self.oldest_formation_time = oldest_formation_time
+        self.max_reconstruction_time = max_reconstruction_time
+
+    def time_range(self):
+        """``(youngest, oldest)``: the times Step 2 reconstructs from and to, or None."""
+        if not self.age_grid_point_counts:
+            return None
+        oldest = self.oldest_formation_time
+        if self.max_reconstruction_time is not None:
+            oldest = min(oldest, self.max_reconstruction_time)
+        return self.age_grid_point_counts[0][1], oldest
+
+
+def _step_2_extent(
+    rotation_model,
+    *,
+    topological_features,
+    age_grid_filenames_and_times,
+    grid_spacing=0.1,
+    internal_grid_spacing=0.5,
+    time_increment=1,
+    max_reconstruction_time=None,
+    anchor_plate_id=0,
+):
+    """Step 2's extent (`_Step2Extent`), for a caller that needs it before Step 2 runs.
+
+    Pass it on to `_distance_grids` as `extent`, so the age grids are not read twice. The
+    arguments are `_distance_grids`'s.
+    """
+    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+    _, _, lon_flat, lat_flat = generate_input_points_grid(
+        internal_grid_spacing if upscale else grid_spacing
+    )
+    return _step_2_extent_of(
+        pygplates.RotationModel(
+            rotation_model, default_anchor_plate_id=anchor_plate_id
+        ),
+        pygplates.FeaturesFunctionArgument(topological_features).get_features(),
+        age_grid_filenames_and_times,
+        lon_flat,
+        lat_flat,
+        time_increment,
+        max_reconstruction_time,
+    )
+
+
+def _step_2_extent_of(
+    rotation_model,
+    topological_feature_list,
+    age_grid_filenames_and_times,
+    lon_flat,
+    lat_flat,
+    time_increment,
+    max_reconstruction_time,
+):
+    """`_step_2_extent`, on Step 2's loaded features and grid of points."""
+    # Which age grids have ocean points, and how many: an age grid with none is skipped, and
+    # the counts size the tasks. (Sampled again by the task when it gets there, rather than
+    # held: at fine spacings every age grid's points at once would not fit.)
+    skipped = []
+    age_grid_point_counts = []
+    # When the oldest point formed, which is as far back as any is reconstructed.
+    oldest_formation_time = None
+    for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
+        flat_indices, ages = _age_grid_ocean_points(
+            age_grid_filename, lon_flat, lat_flat
+        )
+        if flat_indices.size:
+            formation_time = age_grid_time + float(np.max(ages))
+            if oldest_formation_time is None or formation_time > oldest_formation_time:
+                oldest_formation_time = formation_time
+        if flat_indices.size == 0:
+            # No output for this age grid at all, rather than a grid of NaN: a file full of
+            # NaN is indistinguishable from a real result until something reads it.
+            logger.warning(
+                "Skipping %s: all input points are outside the age grid",
+                age_grid_filename,
+            )
+            skipped.append(age_grid_filename)
+        else:
+            age_grid_point_counts.append(
+                (age_grid_filename, age_grid_time, flat_indices.size)
+            )
+    age_grid_point_counts.sort(key=lambda entry: entry[1])
+
+    # No further back than the topologies go. Past their oldest time none resolve, so the
+    # points stop moving, and every further step would add to their means a distance from
+    # where they stopped to margins reconstructed by rotations that may have run out too.
+    # (Searched no further back than the reconstruction goes anyway.)
+    if age_grid_point_counts:
+        search_to = oldest_formation_time
+        if max_reconstruction_time is not None:
+            search_to = min(search_to, max_reconstruction_time)
+        if search_to >= age_grid_point_counts[0][1]:
+            oldest_topology_time = _oldest_time_topologies_resolve(
+                topological_feature_list,
+                rotation_model,
+                age_grid_point_counts[0][1],
+                search_to,
+                time_increment,
+            )
+            if oldest_topology_time is not None and (
+                max_reconstruction_time is None
+                or oldest_topology_time < max_reconstruction_time
+            ):
+                logger.warning(
+                    "Step 2: the topologies resolve no further back than %g Ma, so ocean "
+                    "points are reconstructed no further back than that (their mean "
+                    "distances are over the time steps before). The oldest point formed at "
+                    "%g Ma.",
+                    oldest_topology_time,
+                    oldest_formation_time,
+                )
+                max_reconstruction_time = oldest_topology_time
+
+    # An age grid whose first time step is past the limit would get no distances at all, so
+    # it is skipped like one with no ocean points, rather than written as a grid of NaN.
+    if max_reconstruction_time is not None:
+        beyond = [
+            (filename, time)
+            for filename, time, _ in age_grid_point_counts
+            if time_index_at_or_after(time, time_increment) * time_increment
+            > max_reconstruction_time
+        ]
+        for filename, time in beyond:
+            logger.warning(
+                "Skipping %s: its time (%g Ma) is past the oldest time reconstructed "
+                "(%g Ma)",
+                filename,
+                time,
+                max_reconstruction_time,
+            )
+            skipped.append(filename)
+        age_grid_point_counts = [
+            entry for entry in age_grid_point_counts if entry[:2] not in beyond
+        ]
+
+    return _Step2Extent(
+        skipped, age_grid_point_counts, oldest_formation_time, max_reconstruction_time
+    )
+
+
 def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
     """The points (indices into the flattened grid) where an age grid has an age, and the ages."""
     age_grid, grid_lon, grid_lat = read_netcdf_grid(
@@ -1189,6 +1404,7 @@ def _distance_grids(
     nprocs=-2,
     max_memory_usage_in_gb=None,
     kept_output_grids=0,
+    extent=None,
 ):
     """The work of :func:`generate_distance_grids`, one age grid at a time.
 
@@ -1202,45 +1418,28 @@ def _distance_grids(
     `output_directory`, written) in this process as its task's results arrive, while other
     tasks are still being computed. A caller that is done with each grid before asking for the
     next holds only one output grid at a time: about 52 MB at 0.1 degrees. A caller that keeps
-    them says how many in `kept_output_grids`, so the memory limit allows for them.
+    them says how many in `kept_output_grids`, so the memory limit allows for them. `extent`,
+    if `_step_2_extent` has already worked it out for these arguments, saves reading the age
+    grids twice.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
-    #
-    # Absolute paths, since the age grids are also opened by worker processes, which keep the
-    # working directory they were started in (loky reuses them between calls).
-    age_grid_filenames_and_times = [
-        (os.path.abspath(os.fspath(filename)), time)
-        for filename, time in age_grid_filenames_and_times
-    ]
-    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
-        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
-    if internal_grid_spacing is not None and not (
-        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
-    ):
-        raise ValueError(
-            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
-        )
-    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
-    from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
-
-    max_workers = resolve_nprocs(nprocs)
-    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
-
-    age_grid_times = [time for _, time in age_grid_filenames_and_times]
-    check_time_increment_covers_times(age_grid_times, time_increment)
-    decimal_places_in_time = resolve_decimal_places_in_time(
-        decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
+    (
+        age_grid_filenames_and_times,
+        upscale,
+        max_workers,
+        decimal_places_in_time,
+    ) = _checked_step_2_arguments(
+        age_grid_filenames_and_times,
+        grid_spacing=grid_spacing,
+        internal_grid_spacing=internal_grid_spacing,
+        time_increment=time_increment,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
     )
-    if output_directory:
-        check_times_are_distinct_in_filenames(
-            age_grid_times,
-            decimal_places_in_time,
-            "mean_distance_{}d_{{}}.nc".format(
-                format_spacing_in_filename(grid_spacing)
-            ),
-        )
 
     rotation_model = pygplates.RotationModel(
         rotation_model, default_anchor_plate_id=anchor_plate_id
@@ -1299,86 +1498,20 @@ def _distance_grids(
         generate_input_points_grid(grid_spacing)
     )
 
-    # Which age grids have ocean points, and how many: an age grid with none is skipped, and
-    # the counts size the tasks. (Sampled again by the task when it gets there, rather than
-    # held: at fine spacings every age grid's points at once would not fit.)
-    skipped = []
-    age_grid_point_counts = []
-    # When the oldest point formed, which is as far back as any is reconstructed.
-    oldest_formation_time = None
-    for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
-        flat_indices, ages = _age_grid_ocean_points(
-            age_grid_filename, lon_flat, lat_flat
+    if extent is None:
+        extent = _step_2_extent_of(
+            rotation_model,
+            topological_feature_list,
+            age_grid_filenames_and_times,
+            lon_flat,
+            lat_flat,
+            time_increment,
+            max_reconstruction_time,
         )
-        if flat_indices.size:
-            formation_time = age_grid_time + float(np.max(ages))
-            if oldest_formation_time is None or formation_time > oldest_formation_time:
-                oldest_formation_time = formation_time
-        if flat_indices.size == 0:
-            # No output for this age grid at all, rather than a grid of NaN: a file full of
-            # NaN is indistinguishable from a real result until something reads it.
-            logger.warning(
-                "Skipping %s: all input points are outside the age grid",
-                age_grid_filename,
-            )
-            skipped.append(age_grid_filename)
-        else:
-            age_grid_point_counts.append(
-                (age_grid_filename, age_grid_time, flat_indices.size)
-            )
-    age_grid_point_counts.sort(key=lambda entry: entry[1])
-
-    # No further back than the topologies go. Past their oldest time none resolve, so the
-    # points stop moving, and every further step would add to their means a distance from
-    # where they stopped to margins reconstructed by rotations that may have run out too.
-    # (Searched no further back than the reconstruction goes anyway.)
-    if age_grid_point_counts:
-        search_to = oldest_formation_time
-        if max_reconstruction_time is not None:
-            search_to = min(search_to, max_reconstruction_time)
-        if search_to >= age_grid_point_counts[0][1]:
-            oldest_topology_time = _oldest_time_topologies_resolve(
-                topological_feature_list,
-                rotation_model,
-                age_grid_point_counts[0][1],
-                search_to,
-                time_increment,
-            )
-            if oldest_topology_time is not None and (
-                max_reconstruction_time is None
-                or oldest_topology_time < max_reconstruction_time
-            ):
-                logger.warning(
-                    "Step 2: the topologies resolve no further back than %g Ma, so ocean "
-                    "points are reconstructed no further back than that (their mean "
-                    "distances are over the time steps before). The oldest point formed at "
-                    "%g Ma.",
-                    oldest_topology_time,
-                    oldest_formation_time,
-                )
-                max_reconstruction_time = oldest_topology_time
-
-    # An age grid whose first time step is past the limit would get no distances at all, so
-    # it is skipped like one with no ocean points, rather than written as a grid of NaN.
-    if max_reconstruction_time is not None:
-        beyond = [
-            (filename, time)
-            for filename, time, _ in age_grid_point_counts
-            if time_index_at_or_after(time, time_increment) * time_increment
-            > max_reconstruction_time
-        ]
-        for filename, time in beyond:
-            logger.warning(
-                "Skipping %s: its time (%g Ma) is past the oldest time reconstructed "
-                "(%g Ma)",
-                filename,
-                time,
-                max_reconstruction_time,
-            )
-            skipped.append(filename)
-        age_grid_point_counts = [
-            entry for entry in age_grid_point_counts if entry[:2] not in beyond
-        ]
+    skipped = list(extent.skipped)
+    age_grid_point_counts = extent.age_grid_point_counts
+    oldest_formation_time = extent.oldest_formation_time
+    max_reconstruction_time = extent.max_reconstruction_time
 
     # The bundled passive margins are present-day, Mesozoic-Cenozoic ones.
     reconstructed_to = oldest_formation_time
@@ -1393,7 +1526,9 @@ def _distance_grids(
             "Step 2: ocean points are reconstructed back to %g Ma, but the default "
             "proximity features, present-day passive margins, do not capture passive "
             "margins from before about %g Ma (before Pangea's breakup). Give proximity "
-            "features that do, such as from gplately.generate_passive_margins().",
+            "features that do: contour continents (simple_paleobathymetry()'s "
+            "continent_features, or 'gplately paleobathymetry --contour-continents'), or "
+            "give passive margins from gplately.generate_passive_margins().",
             reconstructed_to,
             _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
         )

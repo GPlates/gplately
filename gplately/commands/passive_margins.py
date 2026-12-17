@@ -94,10 +94,155 @@ def _buffer_and_gap(args):
         raise ValueError(message) from None
 
 
+def _resolve_continent_files(args, plate_model):
+    """--continents, or the plate model's continental polygons (and Cratons)."""
+    continent_files = args.continent_filenames or (
+        plate_model.get_layer("ContinentalPolygons", return_none_if_not_exist=True)
+        if plate_model
+        else None
+    )
+    if (
+        not args.continent_filenames
+        and continent_files
+        and "Cratons" in plate_model.get_avail_layers()
+    ):
+        # Cratons are stored as a separate layer for some models, so merge them into the
+        # model's continental polygons -- but not into continents given with --continents,
+        # which are the user's whole choice. This matches gplately agegrid's own
+        # continent-file resolution (commands/seafloor_grids.py).
+        continent_files = continent_files + plate_model.get_layer("Cratons")
+    if not continent_files:
+        raise Exception(
+            "No continental polygon files found: use -m/--model, or --continents."
+        )
+    _logger.info(f"Using continent files: {continent_files}")
+    return continent_files
+
+
+# The contouring options: flag(s), destination, generate_passive_margins() parameter, type,
+# default, help.
+_CONTOURING_OPTIONS = [
+    (
+        ("-r", "--point-spacing"),
+        "point_spacing",
+        "point_spacing_degrees",
+        float,
+        0.25,
+        "grid spacing (degrees) used to contour/aggregate continental polygons",
+    ),
+    (
+        ("--area-threshold-km2",),
+        "area_threshold_km2",
+        "area_threshold_square_kms",
+        float,
+        0.0,
+        "exclude contoured continents smaller than this (km^2)",
+    ),
+    (
+        ("--exclusion-area-threshold-km2",),
+        "exclusion_area_threshold_km2",
+        "exclusion_area_threshold_square_kms",
+        float,
+        800000.0,
+        "drop enclosed interior gaps (e.g. lakes) smaller than this (km^2)",
+    ),
+    (
+        ("--max-distance-active-margin-km",),
+        "max_distance_active_margin_km",
+        "max_distance_of_subduction_from_active_margin_kms",
+        float,
+        500.0,
+        "a contour segment within this distance (km) of a subduction zone is an active "
+        "margin",
+    ),
+]
+
+
+def _add_contouring_arguments(cmd, point_spacing_flags=None, condition=None):
+    """The contouring options, as 'gplately generate-passive-margins' has them.
+
+    `point_spacing_flags` replaces ``-r/--point-spacing`` (for a command where they are
+    taken). With a `condition` (the flag they need, such as ``--contour-continents``), the
+    options default to None, so that `_contouring_options_given` can tell which were given.
+    """
+    prefix = f"with {condition}, " if condition else ""
+    for flags, dest, _, value_type, default, help_text in _CONTOURING_OPTIONS:
+        if dest == "point_spacing" and point_spacing_flags:
+            flags = point_spacing_flags
+        cmd.add_argument(
+            *flags,
+            metavar=dest,
+            type=value_type,
+            default=None if condition else default,
+            dest=dest,
+            help=f"{prefix}{help_text}; default: {default:g}",
+        )
+    buffer_and_gap = cmd.add_mutually_exclusive_group()
+    buffer_and_gap.add_argument(
+        "--buffer-and-gap-km",
+        metavar="buffer_and_gap_km",
+        type=float,
+        default=None if condition else 0.0,
+        dest="buffer_and_gap_km",
+        help=f"{prefix}expand continents ocean-ward by this distance (km) before "
+        "contouring; default: 0",
+    )
+    buffer_and_gap.add_argument(
+        "--buffer-and-gap-ramp",
+        action="store_true",
+        dest="buffer_and_gap_ramp",
+        help=f"{prefix}instead, a buffer/gap distance that ramps down through Pangea's "
+        "assembly, for deep-time runs (simple_paleobathymetry's buffer_and_gap_mode: "
+        "ramp): see the --ramp-* options for its values",
+    )
+    for flag, dest, help_text, default in _RAMP_OPTIONS:
+        cmd.add_argument(
+            flag,
+            # Its units.
+            metavar=(
+                flag.rsplit("-", 1)[-1] if flag.endswith(("degrees", "km2")) else "ma"
+            ),
+            type=float,
+            default=None,
+            dest=dest,
+            help=f"with --buffer-and-gap-ramp, {help_text}; default: {default:g}",
+        )
+
+
+def _contouring_kwargs(args):
+    """generate_passive_margins()'s arguments from the contouring options (those given)."""
+    kwargs = {
+        parameter: getattr(args, dest)
+        for _, dest, parameter, _, _, _ in _CONTOURING_OPTIONS
+        if getattr(args, dest) is not None
+    }
+    buffer_and_gap_distance_kms = _buffer_and_gap(args)
+    if buffer_and_gap_distance_kms is not None:
+        kwargs["buffer_and_gap_distance_kms"] = buffer_and_gap_distance_kms
+    return kwargs
+
+
+def _contouring_options_given(args, point_spacing_flag):
+    """The contouring options given (for a command where they need another flag)."""
+    given = [
+        point_spacing_flag if dest == "point_spacing" else flags[-1]
+        for flags, dest, _, _, _, _ in _CONTOURING_OPTIONS
+        if getattr(args, dest) is not None
+    ]
+    if args.buffer_and_gap_km is not None:
+        given.append("--buffer-and-gap-km")
+    if args.buffer_and_gap_ramp:
+        given.append("--buffer-and-gap-ramp")
+    given.extend(
+        flag for flag, dest, _, _ in _RAMP_OPTIONS if getattr(args, dest) is not None
+    )
+    return given
+
+
 def _run_generate_passive_margins(args):
     times = _time_range(args.min_time, args.max_time, args.time_step)
     # Checked before anything is loaded.
-    buffer_and_gap_distance_kms = _buffer_and_gap(args)
+    contouring_kwargs = _contouring_kwargs(args)
 
     plate_model = None
     if args.model_name:
@@ -117,50 +262,27 @@ def _run_generate_passive_margins(args):
         if plate_model
         else None
     )
-    continent_files = args.continent_filenames or (
-        plate_model.get_layer("ContinentalPolygons", return_none_if_not_exist=True)
-        if plate_model
-        else None
-    )
-    if (
-        not args.continent_filenames
-        and continent_files
-        and "Cratons" in plate_model.get_avail_layers()
-    ):
-        # Cratons are stored as a separate layer for some models, so merge them into the
-        # model's continental polygons -- but not into continents given with --continents,
-        # which are the user's whole choice. This matches gplately agegrid's own
-        # continent-file resolution (commands/seafloor_grids.py).
-        continent_files = continent_files + plate_model.get_layer("Cratons")
+    continent_files = _resolve_continent_files(args, plate_model)
     if not rotation_files or not topology_files:
         raise Exception(
             "No rotation/topology files found: use -m/--model, or --rotations/--topologies."
         )
-    if not continent_files:
-        raise Exception(
-            "No continental polygon files found: use -m/--model, or --continents."
-        )
 
     _logger.info(f"Using rotation files: {rotation_files}")
     _logger.info(f"Using topology files: {topology_files}")
-    _logger.info(f"Using continent files: {continent_files}")
 
     generate_passive_margins(
         rotation_model=rotation_files,
         continent_features=continent_files,
         topological_features=topology_files,
         times=times,
-        point_spacing_degrees=args.point_spacing,
-        area_threshold_square_kms=args.area_threshold_km2,
-        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
-        exclusion_area_threshold_square_kms=args.exclusion_area_threshold_km2,
-        max_distance_of_subduction_from_active_margin_kms=args.max_distance_active_margin_km,
         anchor_plate_id=args.anchor_plate_id or 0,
         time_step=args.time_step,
         output_directory=args.output_dir,
         decimal_places_in_time=args.decimal_places_in_time,
         nprocs=args.nprocs,
         max_memory_usage_in_gb=args.max_memory_usage_in_gb,
+        **contouring_kwargs,
     )
     _logger.info(
         f"Passive margins, continent contours and subduction zones written to "
@@ -272,72 +394,7 @@ def add_parser(parser):
         "which reproduces the original workflow's names. Raise it when using a fractional "
         "time step, otherwise consecutive times share a filename and only the last is kept",
     )
-    cmd.add_argument(
-        "-r",
-        "--point-spacing",
-        metavar="point_spacing_degrees",
-        type=float,
-        default=0.25,
-        dest="point_spacing",
-        help="grid spacing (degrees) used to contour/aggregate continental polygons; "
-        "default: 0.25",
-    )
-    cmd.add_argument(
-        "--area-threshold-km2",
-        metavar="area_threshold_km2",
-        type=float,
-        default=0.0,
-        dest="area_threshold_km2",
-        help="exclude contoured continents smaller than this (km^2); default: 0",
-    )
-    buffer_and_gap = cmd.add_mutually_exclusive_group()
-    buffer_and_gap.add_argument(
-        "--buffer-and-gap-km",
-        metavar="buffer_and_gap_km",
-        type=float,
-        default=0.0,
-        dest="buffer_and_gap_km",
-        help="expand continents ocean-ward by this distance (km) before contouring; "
-        "default: 0",
-    )
-    buffer_and_gap.add_argument(
-        "--buffer-and-gap-ramp",
-        action="store_true",
-        dest="buffer_and_gap_ramp",
-        help="instead, a buffer/gap distance that ramps down through Pangea's assembly, "
-        "for deep-time runs (simple_paleobathymetry's buffer_and_gap_mode: ramp): see "
-        "the --ramp-* options for its values",
-    )
-    for flag, dest, help_text, default in _RAMP_OPTIONS:
-        cmd.add_argument(
-            flag,
-            # Its units.
-            metavar=(
-                flag.rsplit("-", 1)[-1] if flag.endswith(("degrees", "km2")) else "ma"
-            ),
-            type=float,
-            default=None,
-            dest=dest,
-            help=f"with --buffer-and-gap-ramp, {help_text}; default: {default:g}",
-        )
-    cmd.add_argument(
-        "--exclusion-area-threshold-km2",
-        metavar="exclusion_area_threshold_km2",
-        type=float,
-        default=800000.0,
-        dest="exclusion_area_threshold_km2",
-        help="drop enclosed interior gaps (e.g. lakes) smaller than this (km^2); "
-        "default: 800000",
-    )
-    cmd.add_argument(
-        "--max-distance-active-margin-km",
-        metavar="max_distance_active_margin_km",
-        type=float,
-        default=500.0,
-        dest="max_distance_active_margin_km",
-        help="a contour segment within this distance (km) of a subduction zone is an "
-        "active margin; default: 500",
-    )
+    _add_contouring_arguments(cmd)
     cmd.add_argument(
         "-a",
         "--anchor-plate-id",
