@@ -4723,7 +4723,7 @@ def test_generate_passive_margins_parser_all_flags():
             "200",
             "--time-step",
             "10",
-            "-r",
+            "--contour-point-spacing",
             "0.5",
             "--area-threshold-km2",
             "1000",
@@ -4753,9 +4753,9 @@ def test_generate_passive_margins_parser_all_flags():
     assert args.exclusion_area_threshold_km2 == 500000
     assert args.max_distance_active_margin_km == 300
     assert args.anchor_plate_id == 701
-    # -r is short for --contour-point-spacing, as other commands spell it.
-    args = parser.parse_args(["gpm", "outdir", "--contour-point-spacing", "0.5"])
-    assert args.point_spacing == 0.5
+    # -r is --grid-spacing in the commands that have one, so not the point spacing here.
+    with pytest.raises(SystemExit):
+        parser.parse_args(["gpm", "outdir", "-r", "0.5"])
 
 
 def test_generate_passive_margins_alias_gpm_resolves_same_subcommand():
@@ -4820,7 +4820,7 @@ def test_generate_continent_contours_command(monkeypatch):
             "20",
             "--time-step",
             "10",
-            "-r",
+            "--contour-point-spacing",
             "1",
             "--buffer-and-gap-ramp",
             "-a",
@@ -4844,7 +4844,9 @@ def test_generate_continent_contours_command(monkeypatch):
     # A bad value is reported before anything is fetched, in terms of the flags.
     monkeypatch.setattr(continent_contours_cmd, "_plate_model", None)
     with pytest.raises(ValueError, match="--contour-point-spacing must be positive"):
-        args.func(parser.parse_args(["gcont", "outdir", "-r", "0"]))
+        args.func(
+            parser.parse_args(["gcont", "outdir", "--contour-point-spacing", "0"])
+        )
 
 
 def test_generate_continent_contours_command_end_to_end(
@@ -4866,7 +4868,7 @@ def test_generate_continent_contours_command_end_to_end(
             "10",
             "--time-step",
             "10",
-            "-r",
+            "--contour-point-spacing",
             "5",
             "-j",
             "1",

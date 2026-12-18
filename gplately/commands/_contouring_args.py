@@ -111,21 +111,17 @@ _FLAGS = {parameter: flags[-1] for flags, _, parameter, _ in _CONTOURING_FLAGS} 
 }
 
 
-def _add_contouring_arguments(
-    group, *, point_spacing_flags=None, optional=False, passive_margins=True
-):
+def _add_contouring_arguments(group, *, optional=False, passive_margins=True):
     """The contouring options, in `group` (an argument group, say).
 
-    `point_spacing_flags` replaces ``--contour-point-spacing`` (to add a short flag). If
-    `optional` (for a command that contours only when asked to), the options default to None,
-    so that `_contouring_options_given` can tell which were given. Without `passive_margins`,
-    the option for finding them (--max-distance-active-margin-km) is left out.
+    If `optional` (for a command that contours only when asked to), the options default to
+    None, so that `_contouring_options_given` can tell which were given. Without
+    `passive_margins`, the option for finding them (--max-distance-active-margin-km) is left
+    out.
     """
     for flags, dest, parameter, help_text in _CONTOURING_FLAGS:
         if parameter not in _CONTOUR_OPTIONS and not passive_margins:
             continue
-        if dest == "point_spacing" and point_spacing_flags:
-            flags = point_spacing_flags
         default = _default(generate_passive_margins, parameter)
         group.add_argument(
             *flags,
@@ -305,9 +301,6 @@ def _add_contouring_command_arguments(cmd, *, passive_margins):
         "filename and only the last is kept",
     )
     _add_contouring_arguments(
-        cmd.add_argument_group("continent contouring"),
-        # -r for short, as before. (The other commands' -r is --grid-spacing.)
-        point_spacing_flags=("-r", "--contour-point-spacing"),
-        passive_margins=passive_margins,
+        cmd.add_argument_group("continent contouring"), passive_margins=passive_margins
     )
     _add_anchor_plate_argument(cmd)
