@@ -33,6 +33,7 @@ Step 2 -- distance to the nearest passive continental margin:
 
    gplately.generate_distance_grids
    gplately.generate_input_points_grid
+   gplately.generate_continent_contours
    gplately.generate_passive_margins
    gplately.buffer_and_gap_ramp
    gplately.passive_margin_polylines

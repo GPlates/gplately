@@ -209,6 +209,9 @@ def generate_passive_margins(
 ):
     """Dynamically contour continents through time and split each contour into passive margins.
 
+    The contouring is :func:`gplately.generate_continent_contours`'s (which is for the
+    contours alone, without topologies).
+
     The thresholds below can each be a number or a function, as in EarthByte's
     ``create_passive_margins.py``, which can vary them with time (and, for the buffer/gap
     distances, by continent or polygon). They are given in km and km² (the separation

@@ -4090,10 +4090,92 @@ def test_contouring_reads_continental_polygons_from_files_once(tmp_path):
 def test_public_api_exports_passive_margins():
     from gplately.grids import continent_contouring as continent_contouring_module
 
-    _assert_public("buffer_and_gap_ramp")
-    assert "buffer_and_gap_ramp" in continent_contouring_module.__all__
+    for name in ("buffer_and_gap_ramp", "generate_continent_contours"):
+        _assert_public(name)
+        assert name in continent_contouring_module.__all__
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
+
+
+def test_continent_contours_are_those_passive_margins_are_found_in(
+    tmp_path, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    """generate_continent_contours() is generate_passive_margins()'s contouring, alone."""
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    kwargs = dict(
+        rotation_model=rotation_model,
+        continent_features=continental_polygons,
+        times=[0.0, 50.0],
+        time_step=50.0,
+        point_spacing_degrees=2.0,
+        buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+        anchor_plate_id=701,
+        nprocs=1,
+    )
+    contours = gplately.generate_continent_contours(
+        output_directory=str(tmp_path), **kwargs
+    )
+    margins = generate_passive_margins(topological_features=topology_features, **kwargs)
+
+    assert set(contours) == {"continent_contour_features", "continent_masks"}
+    contour_features = list(contours["continent_contour_features"])
+    margin_contour_features = list(margins["continent_contour_features"])
+    assert len(contour_features) == len(margin_contour_features) > 0
+    for a, b in zip(contour_features, margin_contour_features):
+        assert a.get_valid_time() == b.get_valid_time()
+        assert a.get_reconstruction_plate_id() == b.get_reconstruction_plate_id() == 701
+        assert list(a.get_geometry().to_lat_lon_list()) == list(
+            b.get_geometry().to_lat_lon_list()
+        )
+    assert list(contours["continent_masks"]) == [0.0, 50.0]
+    for time, mask in margins["continent_masks"].items():
+        np.testing.assert_array_equal(contours["continent_masks"][time], mask)
+    # The contours and masks, and nothing of passive margins.
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "continent_contour_features.gpmlz",
+        "continent_mask_0.nc",
+        "continent_mask_50.nc",
+    ]
+
+
+def test_continent_contours_and_passive_margins_default_alike():
+    from gplately.grids.continent_contouring import _CONTOUR_OPTIONS
+
+    contours = inspect.signature(gplately.generate_continent_contours).parameters
+    margins = inspect.signature(generate_passive_margins).parameters
+    assert set(contours) == set(margins) - {
+        "topological_features",
+        "max_distance_of_subduction_from_active_margin_kms",
+    }
+    for name in contours:
+        assert contours[name].default == margins[name].default, name
+    assert set(_CONTOUR_OPTIONS) <= set(contours)
+
+
+@pytest.mark.parametrize(
+    "kwargs, error, message",
+    [
+        ({"point_spacing_degrees": 0.0}, ValueError, "positive"),
+        ({"area_threshold_square_kms": -1.0}, ValueError, "must not be negative"),
+        (
+            {
+                "buffer_and_gap_distance_kms": 1.0,
+                "polygon_buffer_and_gap_distance_kms": 1.0,
+            },
+            ValueError,
+            "not both",
+        ),
+    ],
+)
+def test_continent_contours_check_their_options_before_loading(kwargs, error, message):
+    with pytest.raises(error, match=message):
+        gplately.generate_continent_contours(
+            "no-such-rotations.rot",
+            continent_features="no-such-continents.gpml",
+            times=[0.0],
+            **kwargs,
+        )
 
 
 # =============================================================================

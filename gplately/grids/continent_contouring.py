@@ -23,6 +23,7 @@ into passive margins (``passive_margins.py``), and Step 2 measures distances to 
 (:class:`gplately.ContinentContouring`) through time, in the options' units (km and km², and
 functions of time), and makes each time's contours features valid for that time step.
 
+* :func:`generate_continent_contours` -- the contours (and continent masks) themselves.
 * :func:`buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's
   assembly, for deep-time runs.
 """
@@ -47,7 +48,7 @@ from ..ptt.continent_contours import ContinentContouring
 
 logger = logging.getLogger("gplately")
 
-__all__ = ["buffer_and_gap_ramp"]
+__all__ = ["generate_continent_contours", "buffer_and_gap_ramp"]
 
 # Subtracted from each feature's begin time so that a feature covering one time slice ends
 # just before the next slice's feature begins. Taken from continent-contouring's
@@ -65,6 +66,166 @@ _VALID_TIME_EPSILON = 1e-4
 # only to cap how many run.
 _CONTOUR_PROCESS_BYTES = int(1e9)
 _CONTOUR_BYTES_PER_GRID_POINT = 250
+
+
+def generate_continent_contours(
+    rotation_model,
+    # Everything after this point must be passed by name, as in generate_passive_margins().
+    *,
+    continent_features,
+    times,
+    point_spacing_degrees=0.25,
+    area_threshold_square_kms=0.0,
+    buffer_and_gap_distance_kms=None,
+    polygon_buffer_and_gap_distance_kms=None,
+    exclusion_area_threshold_square_kms=800000.0,
+    separation_distance_threshold_radians=None,
+    anchor_plate_id=0,
+    time_step=1.0,
+    output_directory=None,
+    decimal_places_in_time=None,
+    nprocs=-2,
+    max_memory_usage_in_gb=None,
+):
+    """Dynamically contour continents through time.
+
+    At each time, the continental polygons are reconstructed and contoured into continents
+    (:class:`gplately.ContouredContinent`), whose contours are the continent-ocean boundaries
+    at that time, passive and active margins alike. Each contour becomes a feature valid for
+    its own time step. :func:`gplately.generate_passive_margins` does this too, and splits the
+    contours into passive and active margins; this is for the contours (and masks)
+    themselves, for continents of the past that no present-day outline captures, say. It
+    needs no topologies.
+
+    The thresholds below can each be a number or a function, as in EarthByte's
+    ``create_passive_margins.py``, which can vary them with time (and, for the buffer/gap
+    distances, by continent or polygon). They are given in km and km² (the separation
+    distance in radians), as in *simple_paleobathymetry*, and a function returns the same
+    units. They are converted to radians and steradians, the units of
+    :class:`gplately.ContinentContouring`, with the Earth's mean radius
+    (:data:`pygplates.Earth.mean_radius_in_kms`, 6371.009 km).
+
+    Parameters
+    ----------
+    rotation_model : pygplates.RotationModel, or any argument accepted by its constructor
+        The rotation model.
+    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument
+        The continental polygons (or cratons) to contour -- *not* COB line segments or
+        boundaries; see :class:`gplately.ContinentContouring`.
+    times : sequence of float
+        Reconstruction times (Ma) to contour.
+    point_spacing_degrees : float, default: 0.25
+        Grid spacing (degrees) of the point grid used to contour/aggregate the continental
+        polygons into continents.
+    area_threshold_square_kms : float or callable, default: 0.0
+        Contoured continents smaller than this are excluded. A function takes the time (Ma).
+    buffer_and_gap_distance_kms : float or callable, optional
+        Expand each contoured continent ocean-ward by this distance (also closing small gaps
+        between nearby continents) before contouring. None, the default, is no buffer. A
+        function takes the time (Ma), and optionally the contoured continent
+        (:class:`gplately.ContouredContinent`), and optionally a list of the
+        ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (whose features give
+        their plate IDs). :func:`gplately.buffer_and_gap_ramp` makes one that ramps down
+        through Pangea's assembly, for deep-time runs.
+    polygon_buffer_and_gap_distance_kms : float or callable, optional
+        Expand each continental polygon instead, by this distance, before contouring. A
+        function takes the time (Ma), and optionally the polygon (a
+        ``pygplates.ReconstructedFeatureGeometry``, whose feature gives its plate ID). Cannot
+        be given with `buffer_and_gap_distance_kms`.
+    exclusion_area_threshold_square_kms : float or callable, default: 800000.0
+        Enclosed interior gaps (e.g. lakes) smaller than this are dropped (i.e. filled in as
+        continental crust) rather than left as holes in the contour. A function takes the time
+        (Ma).
+    separation_distance_threshold_radians : float or callable, optional
+        Continental polygons closer than this are merged into the same continent. A function
+        takes the time (Ma). Defaults to :class:`gplately.ContinentContouring`'s default,
+        1e-4 radians (about 0.6 km), a numerical tolerance for polygons that abut.
+    anchor_plate_id : int, default: 0
+        The anchor plate: the frame everything is computed in. It applies even when
+        `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that
+        model's own default anchor plate. Each contour feature's plate is the anchor plate,
+        so that it reconstructs to where it was contoured.
+    time_step : float, default: 1.0
+        Used only to set each contour feature's valid-time window (``time +/- 0.5 *
+        time_step``), so a feature is only "visible" at its own reconstruction time when
+        loaded back into GPlates. Should match the spacing of `times`, if they're evenly
+        spaced.
+    output_directory : str, optional
+        If given, writes ``continent_contour_features.gpmlz`` (the contours of all `times`),
+        plus one ``continent_mask_<time>.nc`` per time (a global grid, 1.0 where continental
+        crust, 0.0 elsewhere, at `point_spacing_degrees` resolution).
+    decimal_places_in_time : int, optional
+        Decimal places of the reconstruction time in the ``continent_mask_<time>.nc``
+        filenames. Defaults to 0, reproducing the filenames of the workflow this was ported
+        from. Times that are not distinct at this resolution would overwrite each other, so a
+        clash raises `ValueError` rather than silently discarding grids -- raise this value
+        when using a fractional time step.
+    nprocs : int, default: -2
+        The most processes to contour in: a positive number, or a negative number counting
+        back from all the CPUs this process may use (``-1`` for all of them, ``-2``, the
+        default, for all but one), as for :class:`gplately.TopologySeafloorGrid`. The times
+        are independent, so they are split between the processes, which are started with
+        loky (through joblib) and need no ``if __name__ == "__main__":`` guard in the
+        calling script. The results are the same however many run. Fewer run if there are
+        fewer times, or too little memory (see `max_memory_usage_in_gb`).
+    max_memory_usage_in_gb : float, optional
+        The most memory (GB) to use, counting this process's as well as the contouring
+        processes' (as for :func:`gplately.generate_distance_grids`). Defaults to 75% of the
+        memory this process may use. A contouring process is reckoned at about 1 GB plus 250
+        bytes per point of the contouring grid, which is generous. If even one does not fit,
+        a warning is logged and contouring goes ahead on one. Every time's continent mask is
+        kept, to be returned, and counted against the limit: about 1 MB per time at the
+        default spacing, and 6.5 MB at 0.1 degrees.
+
+    Returns
+    -------
+    dict
+        ``{"continent_contour_features": pygplates.FeatureCollection,
+        "continent_masks": {time: numpy.ndarray}}`` -- the contours (every contour around
+        continental crust), and each time's continental-crust mask.
+
+    Examples
+    --------
+    Continents back to 400 Ma, with *simple_paleobathymetry*'s deep-time buffer/gap ramp:
+
+    .. code-block:: python
+
+        contours = gplately.generate_continent_contours(
+            rotation_files,
+            continent_features=continental_polygons,
+            times=range(0, 410, 10),
+            time_step=10,
+            buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+        )
+    """
+    # Checked (and converted for the engine) before anything is loaded.
+    contourer_kwargs = _contourer_kwargs(
+        point_spacing_degrees=point_spacing_degrees,
+        area_threshold_square_kms=area_threshold_square_kms,
+        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
+        polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_distance_kms,
+        exclusion_area_threshold_square_kms=exclusion_area_threshold_square_kms,
+        separation_distance_threshold_radians=separation_distance_threshold_radians,
+    )
+    contour_features, continent_masks, _ = _contour_through_time(
+        pygplates.RotationModel(
+            rotation_model, default_anchor_plate_id=anchor_plate_id
+        ),
+        pygplates.FeaturesFunctionArgument(continent_features).get_features(),
+        times,
+        contourer_kwargs=contourer_kwargs,
+        point_spacing_degrees=point_spacing_degrees,
+        anchor_plate_id=anchor_plate_id,
+        time_step=time_step,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
+    )
+    return {
+        "continent_contour_features": contour_features,
+        "continent_masks": continent_masks,
+    }
 
 
 def buffer_and_gap_ramp(

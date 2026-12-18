@@ -67,7 +67,10 @@ from .grids.sediment_thickness import (
     generate_sediment_thickness_grids,
 )
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
-from .grids.continent_contouring import buffer_and_gap_ramp
+from .grids.continent_contouring import (
+    buffer_and_gap_ramp,
+    generate_continent_contours,
+)
 from .grids.passive_margins import (
     passive_margin_polylines,
     generate_passive_margins,
@@ -179,6 +182,7 @@ __all__ = [
     "age_to_basement_depth",
     "generate_input_points_grid",
     "generate_distance_grids",
+    "generate_continent_contours",
     "generate_passive_margins",
     "buffer_and_gap_ramp",
     "passive_margin_polylines",
