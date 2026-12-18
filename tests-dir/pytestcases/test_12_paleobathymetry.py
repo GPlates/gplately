@@ -1558,6 +1558,50 @@ def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
     assert "Contouring may exceed the memory limit" in gplately_caplog.text
 
 
+def test_unwanted_continent_masks_are_not_sent_back(
+    monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    """Without continent masks (Step 2's contouring), none are reserved memory for, so none
+    may come back from where the continents are contoured either."""
+    from gplately.grids import continent_contouring as continent_contouring_module
+    from gplately.grids.passive_margins import _generate_passive_margins
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    sent_back = []
+    real_contour_chunk = continent_contouring_module._contour_chunk
+
+    def recording_contour_chunk(setup, times):
+        results = real_contour_chunk(setup, times)
+        sent_back.extend(mask for _, mask, _, _ in results)
+        return results
+
+    monkeypatch.setattr(
+        continent_contouring_module, "_contour_chunk", recording_contour_chunk
+    )
+    common = dict(
+        continent_polygon_features=continental_polygons,
+        topological_features=topology_features,
+        times=[0.0, 1.0],
+        contouring_options={"point_spacing_degrees": 2.0},
+        anchor_plate_id=0,
+        time_step=1.0,
+        output_directory=None,
+        decimal_places_in_time=None,
+        nprocs=1,
+        max_memory_usage_in_gb=None,
+    )
+    result = _generate_passive_margins(rotation_model, continent_masks=False, **common)
+    assert result["continent_masks"] == {}
+    assert sent_back == [None, None]
+    assert len(result["passive_margin_features"])
+
+    sent_back.clear()
+    result = _generate_passive_margins(rotation_model, **common)
+    assert sorted(result["continent_masks"]) == [0.0, 1.0]
+    assert all(mask is not None for mask in sent_back)
+
+
 # -- How tasks are planned ------------------------------------------------------
 
 

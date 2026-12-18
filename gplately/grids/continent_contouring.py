@@ -569,6 +569,8 @@ def _contour_through_time(
         "contourer_kwargs": contourer_kwargs,
         "use": use,
         "use_setup": use_setup,
+        # Not sent back if not wanted: they are not counted against the memory limit then.
+        "continent_masks": continent_masks,
     }
     # As many processes as the memory allows.
     grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
@@ -648,7 +650,8 @@ def _contour_chunk(setup, times):
 
     Runs in the main process or a worker, so it takes only what pickles (see
     `_contour_through_time`). Returns a list of
-    ``(time, continent_mask, contours, what setup["use"] returned)``, in the order of `times`.
+    ``(time, continent_mask, contours, what setup["use"] returned)``, in the order of `times`,
+    with each mask None unless ``setup["continent_masks"]``.
     """
     contourer = ContinentContouring(
         setup["rotation_model"],
@@ -669,7 +672,7 @@ def _contour_chunk(setup, times):
         results.append(
             (
                 time,
-                continent_mask,
+                continent_mask if setup["continent_masks"] else None,
                 contours,
                 use(setup["use_setup"], time, contours) if use is not None else None,
             )
