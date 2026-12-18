@@ -523,9 +523,12 @@ def _by_time_index(features, time_increment):
     step (its time over `time_increment`), as `_features_at` takes them."""
     by_time_index = {}
     for feature in features:
-        begin_time, end_time = feature.get_valid_time()
-        # The middle of its time step's window.
-        time_index = round(0.5 * (begin_time + end_time) / time_increment)
+        _, end_time = feature.get_valid_time()
+        # Valid from exactly half a step younger than its time (to just short of half a step
+        # older, so not the middle of the two).
+        time_index = time_index_at_or_after(
+            end_time + 0.5 * time_increment, time_increment
+        )
         by_time_index.setdefault(time_index, []).append(feature)
     return by_time_index
 

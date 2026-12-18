@@ -5995,6 +5995,9 @@ def test_each_time_step_reconstructs_only_its_own_contoured_features():
     # None at a time step with none; and features not by time step are all of them.
     assert _features_at(by_time_index, 1.0, 0.5) == []
     assert _features_at(features, 1.0, 0.5) is features
+    # Even at an increment as fine as the valid times' epsilon.
+    fine = [at(time, 1e-4, 0.0) for time in (0.0, 1e-4, 2e-4)]
+    assert sorted(_by_time_index(fine, 1e-4)) == [0, 1, 2]
 
 
 def test_a_missing_continents_file_is_reported_before_the_age_grids_are_read(
