@@ -19,7 +19,9 @@
 
 'generate-continent-contours' contours them; 'generate-passive-margins' does so for their
 passive margins, and 'generate-distance-grids' and 'paleobathymetry' as part of Step 2. Their
-defaults are the library's.
+defaults are the library's. Also the arguments 'generate-continent-contours' and
+'generate-passive-margins' share (`_add_contouring_command_arguments`): passive margins build on
+continent contouring, so neither command imports the other's module.
 """
 
 import inspect
@@ -30,6 +32,8 @@ from ..grids.passive_margins import (
     _checked_contouring_options,
     generate_passive_margins,
 )
+
+from ._common_args import _add_parallel_arguments
 
 _logger = logging.getLogger("gplately")
 
@@ -246,3 +250,113 @@ def _resolve_continent_files(args, plate_model):
         )
     _logger.info(f"Using continent files: {continent_files}")
     return continent_files
+
+
+def _add_contouring_command_arguments(cmd, *, passive_margins):
+    """The arguments of a command that contours continents through time:
+    'generate-passive-margins', or without the topologies and the option for finding passive
+    margins, 'generate-continent-contours'."""
+    _add_parallel_arguments(cmd)
+    cmd.add_argument(
+        metavar="output_dir",
+        help="(required) output directory",
+        dest="output_dir",
+    )
+    cmd.add_argument(
+        "-m",
+        "--model",
+        metavar="model_name",
+        dest="model_name",
+        default=None,
+        help="reconstruction model name (fetched via the Plate Model Manager); "
+        + (
+            "supplies rotations/topologies/continental polygons"
+            if passive_margins
+            else "supplies rotations/continental polygons"
+        )
+        + " unless overridden below",
+    )
+    cmd.add_argument(
+        "-f",
+        "--plate-model-repo",
+        metavar="plate_model_repo",
+        dest="plate_model_repo",
+        default="plate-model-repo",
+        help="local cache directory for -m/--model",
+    )
+    cmd.add_argument(
+        "--rotations",
+        metavar="rotation_filenames",
+        nargs="+",
+        dest="rotation_filenames",
+        default=[],
+        help="alternative to -m/--model",
+    )
+    if passive_margins:
+        cmd.add_argument(
+            "--topologies",
+            metavar="topology_filenames",
+            nargs="+",
+            dest="topology_filenames",
+            default=[],
+            help="alternative to -m/--model",
+        )
+    cmd.add_argument(
+        "--continents-to-contour",
+        metavar="continents_to_contour_filenames",
+        nargs="+",
+        dest="continents_to_contour_filenames",
+        default=[],
+        help="continental polygon (or craton) file(s) to contour; alternative to -m/--model",
+    )
+    cmd.add_argument(
+        "-e",
+        "--min-time",
+        metavar="min_time",
+        type=float,
+        default=0,
+        dest="min_time",
+        help="minimum time (Ma); default: 0",
+    )
+    cmd.add_argument(
+        "-s",
+        "--max-time",
+        metavar="max_time",
+        type=float,
+        default=100,
+        dest="max_time",
+        help="maximum time (Ma); default: 100",
+    )
+    cmd.add_argument(
+        "--time-step",
+        metavar="time_step",
+        type=float,
+        default=1,
+        dest="time_step",
+        help="time increment (Myr); default: 1",
+    )
+    cmd.add_argument(
+        "--decimal-places-in-time",
+        metavar="decimal_places_in_time",
+        type=int,
+        default=None,
+        dest="decimal_places_in_time",
+        help="decimal places of the reconstruction time in output filenames; default: 0, "
+        "which reproduces the original workflow's names. Raise it when using a fractional "
+        "time step, otherwise consecutive times share a filename and only the last is kept",
+    )
+    _add_contouring_arguments(
+        cmd.add_argument_group("continent contouring"),
+        # -r for short, as before. (The other commands' -r is --grid-spacing.)
+        point_spacing_flags=("-r", "--contour-point-spacing"),
+        passive_margins=passive_margins,
+    )
+    cmd.add_argument(
+        "-a",
+        "--anchor-plate-id",
+        metavar="anchor_plate_id",
+        type=int,
+        default=None,
+        dest="anchor_plate_id",
+        help="anchor plate ID; default: 0",
+    )

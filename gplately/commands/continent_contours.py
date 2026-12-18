@@ -19,9 +19,12 @@ import argparse
 import logging
 
 from ..grids.continent_contouring import generate_continent_contours
-from ._contouring_args import _contouring_kwargs, _resolve_continent_files
+from ._contouring_args import (
+    _add_contouring_command_arguments,
+    _contouring_kwargs,
+    _resolve_continent_files,
+)
 from ._common_args import _plate_model, _time_range
-from .passive_margins import _add_contouring_command_arguments
 
 _logger = logging.getLogger("gplately")
 
