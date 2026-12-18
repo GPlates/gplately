@@ -190,7 +190,7 @@ def generate_passive_margins(
     # topological features where proximity features go is silent and produces a plausible
     # grid. This is also the only chance to impose it: the names are about to be released.
     *,
-    continent_features,
+    continent_polygon_features,
     topological_features,
     times,
     point_spacing_degrees=0.25,
@@ -224,7 +224,7 @@ def generate_passive_margins(
     ----------
     rotation_model : pygplates.RotationModel, or any argument accepted by its constructor
         The rotation model.
-    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument
+    continent_polygon_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The continental polygons (or cratons) to contour -- *not* COB line segments or
         boundaries; see :class:`gplately.ContinentContouring`.
     topological_features : any argument accepted by pygplates.FeaturesFunctionArgument
@@ -321,7 +321,7 @@ def generate_passive_margins(
 
         margins = gplately.generate_passive_margins(
             rotation_files,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             topological_features=topologies,
             times=range(0, 410, 10),
             time_step=10,
@@ -339,7 +339,7 @@ def generate_passive_margins(
 
         margins = gplately.generate_passive_margins(
             rotation_files,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             topological_features=topologies,
             times=range(0, 410, 10),
             time_step=10,
@@ -361,7 +361,7 @@ def generate_passive_margins(
         rotation_model, default_anchor_plate_id=anchor_plate_id
     )
     continent_feature_list = pygplates.FeaturesFunctionArgument(
-        continent_features
+        continent_polygon_features
     ).get_features()
     topological_feature_list = pygplates.FeaturesFunctionArgument(
         topological_features

@@ -405,7 +405,7 @@ def _check_contouring_arguments(
     ]
     if given:
         raise ValueError(
-            f"{', '.join(given)} cannot be given with continent_features: the "
+            f"{', '.join(given)} cannot be given with continent_polygon_features: the "
             "contoured passive margins and continents take their place."
         )
     # Its keys (only the contouring options: Step 2 sets the rest of
@@ -444,7 +444,7 @@ def _contour_for_step_2(
     setup,
     extent,
     *,
-    continent_features,
+    continent_polygon_features,
     contouring_kwargs,
     contours_as_obstacles,
     anchor_plate_id,
@@ -471,7 +471,7 @@ def _contour_for_step_2(
     )
     contoured = generate_passive_margins(
         setup["rotation_model"],
-        continent_features=continent_features,
+        continent_polygon_features=continent_polygon_features,
         topological_features=setup["topological_features"],
         times=times,
         time_step=setup["time_increment"],
@@ -489,7 +489,7 @@ def _contour_for_step_2(
     if not passive_margins:
         raise ValueError(
             f"Contouring the continents found no passive margins at any of {times} Ma "
-            "for Step 2 to measure distances to: check continent_features (do they exist "
+            "for Step 2 to measure distances to: check continent_polygon_features (do they exist "
             "at those times?) and contouring_kwargs (is "
             "max_distance_of_subduction_from_active_margin_kms so large that every margin "
             "is active?)."
@@ -1249,7 +1249,7 @@ def generate_distance_grids(
     proximity_feature_types=None,
     distance_threshold_radians=None,
     continent_obstacle_features=None,
-    continent_features=None,
+    continent_polygon_features=None,
     contouring_kwargs=None,
     contours_as_obstacles=True,
     plate_boundary_obstacle_feature_types=_DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES,
@@ -1362,7 +1362,7 @@ def generate_distance_grids(
         -- see :mod:`gplately.lib.shortest_path`. ``None`` (the default) uses plain great-circle
         distance, which can be misleading where land lies between a point and the nearest
         margin (e.g. across a narrow isthmus).
-    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
+    continent_polygon_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
         Continental polygons to contour into continents, as the original workflow's
         ``use_continent_contouring`` does: :func:`gplately.generate_passive_margins` contours
         them, and the passive margins it finds are measured to (instead of
@@ -1383,7 +1383,7 @@ def generate_distance_grids(
         `continent_obstacle_features`.
     contouring_kwargs : dict, optional
         Contouring options for :func:`gplately.generate_passive_margins`, with
-        `continent_features`: ``point_spacing_degrees``, ``area_threshold_square_kms``,
+        `continent_polygon_features`: ``point_spacing_degrees``, ``area_threshold_square_kms``,
         ``buffer_and_gap_distance_kms`` (:func:`gplately.buffer_and_gap_ramp`, say),
         ``polygon_buffer_and_gap_distance_kms``, ``exclusion_area_threshold_square_kms``,
         ``separation_distance_threshold_radians`` and
@@ -1391,7 +1391,7 @@ def generate_distance_grids(
         time). Its other parameters (the rotations, topologies, times, anchor plate, output,
         processes and memory limit) are set from this function's own.
     contours_as_obstacles : bool, default: True
-        With `continent_features`, route distances around the contoured continents (and
+        With `continent_polygon_features`, route distances around the contoured continents (and
         `plate_boundary_obstacle_feature_types`), as the original does by default. ``False``
         measures straight-line distances to the contoured passive margins.
     plate_boundary_obstacle_feature_types : sequence of pygplates.FeatureType, optional
@@ -1458,7 +1458,7 @@ def generate_distance_grids(
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
         be written to the same file, if `proximity_features` is empty or contains
         polygons, if no topologies resolve at the youngest age grid's time (so nothing
-        could be reconstructed), if `continent_features` is given with `proximity_features`,
+        could be reconstructed), if `continent_polygon_features` is given with `proximity_features`,
         `proximity_feature_types` or `continent_obstacle_features`, if `contouring_kwargs`
         is given without it or has an invalid value, or if contouring finds no passive
         margins.
@@ -1486,7 +1486,7 @@ def generate_distance_grids(
         proximity_feature_types=proximity_feature_types,
         distance_threshold_radians=distance_threshold_radians,
         continent_obstacle_features=continent_obstacle_features,
-        continent_features=continent_features,
+        continent_polygon_features=continent_polygon_features,
         contouring_kwargs=contouring_kwargs,
         contours_as_obstacles=contours_as_obstacles,
         contour_output_directory=(
@@ -1534,7 +1534,7 @@ def _distance_grids(
     nprocs=-2,
     max_memory_usage_in_gb=None,
     kept_output_grids=0,
-    continent_features=None,
+    continent_polygon_features=None,
     contouring_kwargs=None,
     contours_as_obstacles=True,
     contour_output_directory=None,
@@ -1552,13 +1552,13 @@ def _distance_grids(
     tasks are still being computed. A caller that is done with each grid before asking for the
     next holds only one output grid at a time: about 52 MB at 0.1 degrees. A caller that keeps
     them says how many in `kept_output_grids`, so the memory limit allows for them. With
-    `continent_features`, the continents are contoured (into `contour_output_directory`, if
+    `continent_polygon_features`, the continents are contoured (into `contour_output_directory`, if
     given) when the iterator is first asked, before any distances are computed.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong
     # number or a missing grid at the end of a long run.
-    contouring = continent_features is not None
+    contouring = continent_polygon_features is not None
     if contouring:
         _check_contouring_arguments(
             contouring_kwargs,
@@ -1567,7 +1567,9 @@ def _distance_grids(
             continent_obstacle_features=continent_obstacle_features,
         )
     elif contouring_kwargs:
-        raise ValueError("contouring_kwargs needs continent_features (to contour).")
+        raise ValueError(
+            "contouring_kwargs needs continent_polygon_features (to contour)."
+        )
     requested_decimal_places_in_time = decimal_places_in_time
     (
         age_grid_filenames_and_times,
@@ -1676,7 +1678,7 @@ def _distance_grids(
             "Step 2: ocean points are reconstructed back to %g Ma, but the default "
             "proximity features, present-day passive margins, do not capture passive "
             "margins from before about %g Ma (before Pangea's breakup). Give proximity "
-            "features that do: contour continents (continent_features, or "
+            "features that do: contour continents (continent_polygon_features, or "
             "--contour-continents on the command line), or give passive margins from "
             "gplately.generate_passive_margins().",
             reconstructed_to,
@@ -1770,7 +1772,7 @@ def _distance_grids(
             _contour_for_step_2(
                 setup,
                 extent,
-                continent_features=continent_features,
+                continent_polygon_features=continent_polygon_features,
                 contouring_kwargs=contouring_kwargs or {},
                 contours_as_obstacles=contours_as_obstacles,
                 anchor_plate_id=anchor_plate_id,

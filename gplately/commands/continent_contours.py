@@ -45,7 +45,7 @@ def _run_generate_continent_contours(args):
 
     generate_continent_contours(
         rotation_model=rotation_files,
-        continent_features=continent_files,
+        continent_polygon_features=continent_files,
         times=times,
         anchor_plate_id=args.anchor_plate_id or 0,
         time_step=args.time_step,

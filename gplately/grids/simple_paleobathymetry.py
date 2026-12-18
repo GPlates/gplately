@@ -145,7 +145,7 @@ def simple_paleobathymetry(
     continent_obstacle_features=None,
     plate_boundary_obstacle_feature_types=None,
     shortest_path_grid_subdivision_depth=6,
-    continent_features=None,
+    continent_polygon_features=None,
     contouring_kwargs=None,
     contours_as_obstacles=True,
     distance_grids=None,
@@ -222,9 +222,9 @@ def simple_paleobathymetry(
         continents by *default*, as the original workflow does, by sourcing the geometries
         from the plate model. This function takes features rather than a model, so it has no
         way to do that, and a straight line is all it can default to.
-    continent_features, contouring_kwargs, contours_as_obstacles
+    continent_polygon_features, contouring_kwargs, contours_as_obstacles
         Passed to :func:`gplately.generate_distance_grids` (Step 2); see its docstring.
-        `continent_features` are continental polygons to contour into continents, as the
+        `continent_polygon_features` are continental polygons to contour into continents, as the
         original workflow's ``use_continent_contouring`` does: the passive margins found
         become Step 2's proximity features and, unless `contours_as_obstacles` is false,
         the continent contours its continent obstacles (instead of `proximity_features` and
@@ -246,7 +246,7 @@ def simple_paleobathymetry(
         skipped, as Step 2 skips one with no ocean points; none for any of them is an
         error. Step 2's own parameters are not used: giving `proximity_features`,
         `topological_features`, `proximity_feature_types`, `max_reconstruction_time`, the
-        obstacles, `continent_features` or `contouring_kwargs` too is an error, and
+        obstacles, `continent_polygon_features` or `contouring_kwargs` too is an error, and
         `internal_grid_spacing`, `time_increment`, `shortest_path_grid_subdivision_depth`
         and `contours_as_obstacles` are ignored.
     pybacktrack : bool, default: False
@@ -325,7 +325,7 @@ def simple_paleobathymetry(
 
     step_2_arguments = {
         "proximity_features": proximity_features,
-        "continent_features": continent_features,
+        "continent_features": continent_polygon_features,
         "contouring_kwargs": contouring_kwargs,
         "topological_features": topological_features,
         "proximity_feature_types": proximity_feature_types,
@@ -474,7 +474,7 @@ def simple_paleobathymetry(
             proximity_feature_types=proximity_feature_types,
             continent_obstacle_features=continent_obstacle_features,
             shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
-            continent_features=continent_features,
+            continent_polygon_features=continent_polygon_features,
             contouring_kwargs=contouring_kwargs,
             contours_as_obstacles=contours_as_obstacles,
             contour_output_directory=(

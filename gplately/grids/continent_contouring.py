@@ -72,7 +72,7 @@ def generate_continent_contours(
     rotation_model,
     # Everything after this point must be passed by name, as in generate_passive_margins().
     *,
-    continent_features,
+    continent_polygon_features,
     times,
     point_spacing_degrees=0.25,
     area_threshold_square_kms=0.0,
@@ -109,7 +109,7 @@ def generate_continent_contours(
     ----------
     rotation_model : pygplates.RotationModel, or any argument accepted by its constructor
         The rotation model.
-    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument
+    continent_polygon_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The continental polygons (or cratons) to contour -- *not* COB line segments or
         boundaries; see :class:`gplately.ContinentContouring`.
     times : sequence of float
@@ -192,7 +192,7 @@ def generate_continent_contours(
 
         contours = gplately.generate_continent_contours(
             rotation_files,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             times=range(0, 410, 10),
             time_step=10,
             buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
@@ -211,7 +211,7 @@ def generate_continent_contours(
         pygplates.RotationModel(
             rotation_model, default_anchor_plate_id=anchor_plate_id
         ),
-        pygplates.FeaturesFunctionArgument(continent_features).get_features(),
+        pygplates.FeaturesFunctionArgument(continent_polygon_features).get_features(),
         times,
         contourer_kwargs=contourer_kwargs,
         point_spacing_degrees=point_spacing_degrees,

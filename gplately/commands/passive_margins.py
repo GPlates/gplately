@@ -54,7 +54,7 @@ def _run_generate_passive_margins(args):
 
     generate_passive_margins(
         rotation_model=rotation_files,
-        continent_features=continent_files,
+        continent_polygon_features=continent_files,
         topological_features=topology_files,
         times=times,
         anchor_plate_id=args.anchor_plate_id or 0,

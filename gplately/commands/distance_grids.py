@@ -146,7 +146,7 @@ def _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs=None):
     if contouring_kwargs is not None:
         # The contoured continents are the obstacles (not the plate model's coastlines).
         return dict(
-            continent_features=_resolve_continent_files(args, plate_model),
+            continent_polygon_features=_resolve_continent_files(args, plate_model),
             contouring_kwargs=contouring_kwargs,
             contours_as_obstacles=args.route_around_continents is not False,
             shortest_path_grid_subdivision_depth=args.shortest_path_grid_depth,

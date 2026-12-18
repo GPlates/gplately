@@ -12,7 +12,7 @@ features are given. It suits most EarthByte Mesozoic–Cenozoic plate models pub
 2022, but not those with substantially altered COB outlines (the Clennett and Alfonso
 families), and it does not capture passive margins from before Pangea's breakup (beyond
 about 250 Ma). For those, give COB line segments that match the plate model, or contour the
-continents to find passive margins through time: the `continent_features` of
+continents to find passive margins through time: the `continent_polygon_features` of
 `gplately.simple_paleobathymetry()` and `gplately.generate_distance_grids()`
 (`gplately paleobathymetry --contour-continents`), or
 `gplately.generate_passive_margins()` (`gplately generate-passive-margins`) to pass its passive

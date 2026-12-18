@@ -1505,7 +1505,7 @@ def test_passive_margin_parameters_are_checked_before_any_contouring(
     with pytest.raises(ValueError, match=message):
         generate_passive_margins(
             rotation_model=rotation_model,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             topological_features=topology_features,
             times=[],
             **bad,
@@ -1548,7 +1548,7 @@ def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
     with gplately_caplog.at_level("WARNING", logger="gplately"):
         generate_passive_margins(
             rotation_model=rotation_model,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             topological_features=topology_features,
             times=[0.0, 1.0],
             point_spacing_degrees=2.0,
@@ -1819,7 +1819,7 @@ def test_passive_margins_count_the_masks_they_keep_against_the_limit(
     with pytest.raises(Stop):
         generate_passive_margins(
             rotation_model=rotation_model,
-            continent_features=continental_polygons,
+            continent_polygon_features=continental_polygons,
             topological_features=topology_features,
             times=[0.0, 1.0, 2.0],
             point_spacing_degrees=2.0,
@@ -1835,7 +1835,7 @@ def test_passive_margins_contoured_in_worker_processes_equal_those_contoured_her
     _, continental_polygons, _ = gplately_muller_static_geometries
     kwargs = dict(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0, 1.0, 2.0],
         point_spacing_degrees=2.0,
@@ -2201,7 +2201,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
     )
     args.func(args)
 
-    assert captured["continent_features"] == expected_continent_files
+    assert captured["continent_polygon_features"] == expected_continent_files
     assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
 
 
@@ -2249,7 +2249,7 @@ def test_adjacent_time_slices_do_not_overlap(
 
     result = generate_passive_margins(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0, time_step],
         point_spacing_degrees=4.0,
@@ -3593,7 +3593,7 @@ def test_generate_passive_margins(
 
     result = generate_passive_margins(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0],
         point_spacing_degrees=2.0,
@@ -3627,7 +3627,7 @@ def test_generate_passive_margins_output_directory(
     output_dir = tmp_path / "passive_margins"
     generate_passive_margins(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0],
         point_spacing_degrees=2.0,
@@ -3663,7 +3663,7 @@ def test_passive_margin_thresholds_can_be_functions(
     _, continental_polygons, _ = gplately_muller_static_geometries
     common = dict(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0, 10.0],
         point_spacing_degrees=2.0,
@@ -3861,7 +3861,7 @@ def test_passive_margins_take_a_buffer_per_polygon_or_per_continent_not_both(
     _, continental_polygons, _ = gplately_muller_static_geometries
     common = dict(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0],
         point_spacing_degrees=2.0,
@@ -3919,7 +3919,7 @@ def test_passive_margins_return_the_subduction_zones_that_made_margins_active(
     _, continental_polygons, _ = gplately_muller_static_geometries
     result = generate_passive_margins(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[0.0, 10.0],
         point_spacing_degrees=2.0,
@@ -4121,7 +4121,7 @@ def test_continent_contours_are_those_passive_margins_are_found_in(
     _, continental_polygons, _ = gplately_muller_static_geometries
     kwargs = dict(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         times=[0.0, 50.0],
         time_step=50.0,
         point_spacing_degrees=2.0,
@@ -4188,7 +4188,7 @@ def test_continent_contours_check_their_options_before_loading(kwargs, error, me
     with pytest.raises(error, match=message):
         gplately.generate_continent_contours(
             "no-such-rotations.rot",
-            continent_features="no-such-continents.gpml",
+            continent_polygon_features="no-such-continents.gpml",
             times=[0.0],
             **kwargs,
         )
@@ -4829,7 +4829,7 @@ def test_generate_continent_contours_command(monkeypatch):
     )
     args.func(args)
     assert passed["rotation_model"] == ["rotations.rot"]
-    assert passed["continent_features"] == [
+    assert passed["continent_polygon_features"] == [
         "continentalpolygons.gpml",
         "cratons.gpml",
     ]
@@ -5774,7 +5774,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
         age_grid_filenames_and_times=[
             (synthetic_age_grid_filename, time) for time in (0.0, 10.0)
         ],
-        continent_features="continents.gpml",
+        continent_polygon_features="continents.gpml",
         contouring_kwargs={"point_spacing_degrees": 1.0},
         output_directory=str(tmp_path),
         anchor_plate_id=701,
@@ -5870,12 +5870,12 @@ def test_simple_paleobathymetry_passes_contouring_to_step_2(
         rotation_model="rotations.rot",
         topological_features="topologies.gpml",
         age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
-        continent_features="continents.gpml",
+        continent_polygon_features="continents.gpml",
         contouring_kwargs={"point_spacing_degrees": 1.0},
         contours_as_obstacles=False,
         output_directory=str(tmp_path),
     )
-    assert passed["continent_features"] == "continents.gpml"
+    assert passed["continent_polygon_features"] == "continents.gpml"
     assert passed["contouring_kwargs"] == {"point_spacing_degrees": 1.0}
     assert passed["contours_as_obstacles"] is False
     # Beside the Distances folder, not in it.
@@ -5924,10 +5924,12 @@ def test_contouring_replaces_step_2s_proximity_features_and_obstacles(
             rotation_model="rotations.rot",
             topological_features="topologies.gpml",
             age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
-            continent_features="continents.gpml",
+            continent_polygon_features="continents.gpml",
             **extra,
         )
-    with pytest.raises(ValueError, match="contouring_kwargs needs continent_features"):
+    with pytest.raises(
+        ValueError, match="contouring_kwargs needs continent_polygon_features"
+    ):
         function(
             rotation_model="rotations.rot",
             topological_features="topologies.gpml",
@@ -5958,7 +5960,7 @@ def test_contouring_options_are_checked_before_any_work(
             rotation_model="rotations.rot",
             topological_features="topologies.gpml",
             age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
-            continent_features="continents.gpml",
+            continent_polygon_features="continents.gpml",
             contouring_kwargs=contouring_kwargs,
         )
 
@@ -6001,7 +6003,7 @@ def test_simple_paleobathymetry_contours_continents_end_to_end(
         grid_spacing=10.0,
         internal_grid_spacing=None,
         time_increment=5,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         contouring_kwargs={"point_spacing_degrees": 2.0},
         output_directory=str(tmp_path),
         nprocs=1,
@@ -6028,7 +6030,7 @@ def test_contoured_features_reconstruct_in_place_with_any_anchor_plate(
     _, continental_polygons, _ = gplately_muller_static_geometries
     result = generate_passive_margins(
         rotation_model=rotation_model,
-        continent_features=continental_polygons,
+        continent_polygon_features=continental_polygons,
         topological_features=topology_features,
         times=[100.0],
         point_spacing_degrees=2.0,
@@ -6095,7 +6097,10 @@ def test_pb_contours_continents(monkeypatch, tmp_path):
         "1",
         "--buffer-and-gap-ramp",
     )
-    assert passed["continent_features"] == ["continentalpolygons.gpml", "cratons.gpml"]
+    assert passed["continent_polygon_features"] == [
+        "continentalpolygons.gpml",
+        "cratons.gpml",
+    ]
     assert passed["contouring_kwargs"]["point_spacing_degrees"] == 1.0
     assert (
         passed["contouring_kwargs"]["buffer_and_gap_distance_kms"].pre_pangea_time
@@ -6112,7 +6117,7 @@ def test_pb_contours_continents(monkeypatch, tmp_path):
 
     # Giving the continents to contour is asking for contouring.
     run("--continents-to-contour", "mine.gpml")
-    assert passed["continent_features"] == ["mine.gpml"]
+    assert passed["continent_polygon_features"] == ["mine.gpml"]
     assert passed["contouring_kwargs"] == {}
 
     # The options need contouring, and their values are checked, before anything is
@@ -6184,7 +6189,7 @@ def test_gdg_contours_continents(monkeypatch, tmp_path):
         )
 
     run("--contour-continents", "--area-threshold-km2", "1000")
-    assert passed["continent_features"] == ["continentalpolygons.gpml"]
+    assert passed["continent_polygon_features"] == ["continentalpolygons.gpml"]
     assert passed["contouring_kwargs"] == {"area_threshold_square_kms": 1000.0}
     assert passed["contours_as_obstacles"] is True
     # Not the plate model's coastlines: the contoured continents are the obstacles.
@@ -6192,12 +6197,12 @@ def test_gdg_contours_continents(monkeypatch, tmp_path):
     assert passed["proximity_features"] is None
 
     run("--continents-to-contour", "mine.gpml", "--no-route-around-continents")
-    assert passed["continent_features"] == ["mine.gpml"]
+    assert passed["continent_polygon_features"] == ["mine.gpml"]
     assert passed["contours_as_obstacles"] is False
 
     # Without contouring, as before.
     run()
-    assert "continent_features" not in passed
+    assert "continent_polygon_features" not in passed
     assert passed["continent_obstacle_features"] == ["coastlines.gpml"]
     with pytest.raises(
         Exception, match="--area-threshold-km2 needs --contour-continents"
