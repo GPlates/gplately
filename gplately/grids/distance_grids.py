@@ -494,11 +494,35 @@ def _contour_for_step_2(
             "max_distance_of_subduction_from_active_margin_kms so large that every margin "
             "is active?)."
         )
-    setup["proximity_features"] = passive_margins
+    # Each time step's own, so that each step reconstructs only those (rather than every
+    # step's, most of them not valid at its time).
+    setup["proximity_features"] = _by_time_index(
+        passive_margins, setup["time_increment"]
+    )
     if contours_as_obstacles:
-        setup["continent_obstacle_features"] = list(
-            contoured["continent_contour_features"]
+        setup["continent_obstacle_features"] = _by_time_index(
+            contoured["continent_contour_features"], setup["time_increment"]
         )
+
+
+def _by_time_index(features, time_increment):
+    """Contoured `features`, each valid for one of Step 2's time steps, by the index of that
+    step (its time over `time_increment`), as `_features_at` takes them."""
+    by_time_index = {}
+    for feature in features:
+        begin_time, end_time = feature.get_valid_time()
+        # The middle of its time step's window.
+        time_index = round(0.5 * (begin_time + end_time) / time_increment)
+        by_time_index.setdefault(time_index, []).append(feature)
+    return by_time_index
+
+
+def _features_at(features, time, time_increment):
+    """The proximity or obstacle `features` to reconstruct at `time`: all of them, or for
+    contoured ones (by time index, from `_by_time_index`), that time step's."""
+    if isinstance(features, dict):
+        return features.get(time_index_at_or_after(time, time_increment), [])
+    return features
 
 
 def _checked_step_2_arguments(
@@ -710,7 +734,7 @@ def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
 def _resolve_proximity_geometries(setup, time):
     reconstructed_feature_geometries = []
     pygplates.reconstruct(
-        setup["proximity_features"],
+        _features_at(setup["proximity_features"], time, setup["time_increment"]),
         setup["rotation_model"],
         reconstructed_feature_geometries,
         time,
@@ -731,7 +755,9 @@ def _create_shortest_path_distance_grid(
     """
     reconstructed_obstacle_feature_geometries = []
     pygplates.reconstruct(
-        setup["continent_obstacle_features"],
+        _features_at(
+            setup["continent_obstacle_features"], time, setup["time_increment"]
+        ),
         setup["rotation_model"],
         reconstructed_obstacle_feature_geometries,
         time,

@@ -5771,9 +5771,22 @@ def fake_step_2_contouring(monkeypatch):
     def contour(rotation_model, **kwargs):
         fake.contoured.clear()
         fake.contoured.update(kwargs)
+
+        # A feature at each time, valid for its time step, as contouring's are.
+        def at_each_time():
+            features = []
+            for time in kwargs["times"]:
+                feature = pygplates.Feature()
+                feature.set_valid_time(
+                    time + 0.5 * kwargs["time_step"] - 1e-4,
+                    time - 0.5 * kwargs["time_step"],
+                )
+                features.append(feature)
+            return features
+
         return {
-            "passive_margin_features": ["passive margin"],
-            "continent_contour_features": ["contour"],
+            "passive_margin_features": at_each_time(),
+            "continent_contour_features": at_each_time(),
             "subduction_zone_features": [],
             "continent_masks": {},
         }
@@ -5833,10 +5846,14 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     # Whole Ma, as GPlately's other outputs' names have them by default.
     assert fake.contoured["decimal_places_in_time"] == 0
     # Step 2 measures to the contoured passive margins, around the contoured continents
-    # and the plate boundaries.
+    # and the plate boundaries: each time step to its own.
     [setup] = fake.setups
-    assert setup["proximity_features"] == ["passive margin"]
-    assert setup["continent_obstacle_features"] == ["contour"]
+    for features in (
+        setup["proximity_features"],
+        setup["continent_obstacle_features"],
+    ):
+        assert sorted(features) == list(range(24))
+        assert all(len(at_time) == 1 for at_time in features.values())
     assert setup["plate_boundary_obstacle_feature_types"] and all(
         isinstance(feature_type, pygplates.FeatureType)
         for feature_type in setup["plate_boundary_obstacle_feature_types"]
@@ -5846,7 +5863,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     fake.setups.clear()
     generate_distance_grids(rotation_model, contours_as_obstacles=False, **common)
     [setup] = fake.setups
-    assert setup["proximity_features"] == ["passive margin"]
+    assert sorted(setup["proximity_features"]) == list(range(24))
     assert setup["continent_obstacle_features"] is None
 
     # Contouring waits until the first grid is asked for: after the checks, and after the
@@ -5890,6 +5907,37 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     fake.patch_contouring(fail)
     fake.oldest = None
     assert generate_distance_grids(rotation_model, **common) == {}
+
+
+def test_each_time_step_reconstructs_only_its_own_contoured_features():
+    """Not every time step's, most of them not valid at its time."""
+    from gplately.grids.distance_grids import (
+        _by_time_index,
+        _features_at,
+        _resolve_proximity_geometries,
+    )
+
+    def at(time, time_step, latitude):
+        feature = pygplates.Feature()
+        feature.set_geometry(pygplates.PointOnSphere(latitude, 0.0))
+        feature.set_valid_time(time + 0.5 * time_step - 1e-4, time - 0.5 * time_step)
+        return feature
+
+    features = [
+        at(time, 0.5, latitude) for time, latitude in ((0.0, 10.0), (0.5, 20.0))
+    ]
+    by_time_index = _by_time_index(features, 0.5)
+    assert sorted(by_time_index) == [0, 1]
+    setup = {
+        "proximity_features": by_time_index,
+        "rotation_model": pygplates.RotationModel(pygplates.FeatureCollection()),
+        "time_increment": 0.5,
+    }
+    [geometry] = _resolve_proximity_geometries(setup, 0.5)
+    assert geometry.to_lat_lon() == pytest.approx((20.0, 0.0))
+    # None at a time step with none; and features not by time step are all of them.
+    assert _features_at(by_time_index, 1.0, 0.5) == []
+    assert _features_at(features, 1.0, 0.5) is features
 
 
 def test_simple_paleobathymetry_passes_contouring_to_step_2(
