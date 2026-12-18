@@ -24,12 +24,11 @@ import pygplates
 
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
+from ._common_args import _add_common_arguments, _resolve_age_grid_filenames_and_times
 from .sediment_thickness import (
-    _add_common_arguments,
     _add_distance_arguments,
     _find_distance_grids,
     _max_reconstruction_time,
-    _resolve_age_grid_filenames_and_times,
     _resolve_distance_grid_kwargs,
     _resolve_rotation_topology_proximity_files,
     _step_2_contouring_kwargs,

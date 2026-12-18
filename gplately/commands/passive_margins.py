@@ -18,31 +18,15 @@
 import argparse
 import logging
 
-from plate_model_manager import PlateModelManager
-
 from ..grids.passive_margins import generate_passive_margins
 from ._contouring_args import (
     _add_contouring_arguments,
     _contouring_kwargs,
     _resolve_continent_files,
 )
-from .sediment_thickness import _add_parallel_arguments, _time_range
+from ._common_args import _add_parallel_arguments, _plate_model, _time_range
 
 _logger = logging.getLogger("gplately")
-
-
-def _plate_model(args):
-    """-m/--model's plate model, or None."""
-    if not args.model_name:
-        return None
-    plate_model = PlateModelManager().get_model(
-        args.model_name, data_dir=args.plate_model_repo
-    )
-    if not plate_model:
-        raise Exception(
-            f"Unable to create PlateModel object for model {args.model_name}."
-        )
-    return plate_model
 
 
 def _run_generate_passive_margins(args):

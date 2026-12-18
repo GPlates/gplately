@@ -18,6 +18,7 @@ from gplately.__main__ import main as gplately_main
 
 # Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported below --
 # these are the gplately.commands modules backing the CLI subcommands of the same name.
+from gplately.commands import _common_args as common_args_cmd
 from gplately.commands import paleobathymetry as paleobathymetry_cmd
 from gplately.commands import passive_margins as passive_margins_cmd
 from gplately.commands import sediment_thickness as sediment_thickness_cmd
@@ -2172,7 +2173,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
             return PlateModelWithCratons()
 
     captured = {}
-    monkeypatch.setattr(passive_margins_cmd, "PlateModelManager", FakePlateModelManager)
+    monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         passive_margins_cmd,
         "generate_passive_margins",
@@ -4788,7 +4789,7 @@ def test_generate_continent_contours_command(monkeypatch):
             return PlateModel()
 
     passed = {}
-    monkeypatch.setattr(passive_margins_cmd, "PlateModelManager", FakePlateModelManager)
+    monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         continent_contours_cmd,
         "generate_continent_contours",
