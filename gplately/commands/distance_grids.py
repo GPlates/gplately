@@ -26,7 +26,7 @@ from ._contouring_args import (
     _resolve_continent_files,
 )
 from ._common_args import (
-    _add_common_arguments,
+    _add_age_grid_arguments,
     _add_parallel_arguments,
     _positive_float,
     _resolve_age_grid_filenames_and_times,
@@ -341,9 +341,11 @@ def _add_distance_arguments(cmd):
         nargs="+",
         dest="continent_obstacle_filenames",
         default=[],
-        help="continent/coastline file(s) to route around. Routing is on by default, so "
-        "this chooses where the files come from rather than switching anything on, and it "
-        "cannot be combined with --no-route-around-continents",
+        help="continent/coastline file(s) to route around; default: -m/--model's "
+        "Coastlines layer. Routing is on by default, so this chooses where the files come "
+        "from rather than switching anything on. It cannot be combined with "
+        "--no-route-around-continents, nor with contouring, which routes around the "
+        "contoured continents",
     )
     cmd.add_argument(
         "--shortest-path-grid-depth",
@@ -403,6 +405,6 @@ def add_parser(parser):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(distance_cmd)
+    _add_age_grid_arguments(distance_cmd)
     _add_distance_arguments(distance_cmd)
     distance_cmd.set_defaults(func=_run_generate_distance_grids)

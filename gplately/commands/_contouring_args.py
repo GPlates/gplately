@@ -33,7 +33,12 @@ from ..grids.passive_margins import (
     generate_passive_margins,
 )
 
-from ._common_args import _add_parallel_arguments
+from ._common_args import (
+    _add_anchor_plate_argument,
+    _add_output_and_model_arguments,
+    _add_parallel_arguments,
+    _add_time_arguments,
+)
 
 _logger = logging.getLogger("gplately")
 
@@ -43,7 +48,7 @@ def _default(function, parameter):
 
 
 # The contouring options: flag(s), destination, generate_passive_margins() parameter, help.
-_CONTOURING_OPTIONS = [
+_CONTOURING_FLAGS = [
     (
         ("--contour-point-spacing",),
         "point_spacing",
@@ -101,7 +106,7 @@ _RAMP_OPTIONS = [
 ]
 
 # Each generate_passive_margins() parameter the options set, and its flag (for messages).
-_FLAGS = {parameter: flags[-1] for flags, _, parameter, _ in _CONTOURING_OPTIONS} | {
+_FLAGS = {parameter: flags[-1] for flags, _, parameter, _ in _CONTOURING_FLAGS} | {
     "buffer_and_gap_distance_kms": "--buffer-and-gap-km"
 }
 
@@ -116,7 +121,7 @@ def _add_contouring_arguments(
     so that `_contouring_options_given` can tell which were given. Without `passive_margins`,
     the option for finding them (--max-distance-active-margin-km) is left out.
     """
-    for flags, dest, parameter, help_text in _CONTOURING_OPTIONS:
+    for flags, dest, parameter, help_text in _CONTOURING_FLAGS:
         if parameter not in _CONTOUR_OPTIONS and not passive_margins:
             continue
         if dest == "point_spacing" and point_spacing_flags:
@@ -168,7 +173,7 @@ def _contouring_options_given(args):
     contour)."""
     given = [
         flags[-1]
-        for flags, dest, _, _ in _CONTOURING_OPTIONS
+        for flags, dest, _, _ in _CONTOURING_FLAGS
         if getattr(args, dest, None) is not None
     ]
     if args.buffer_and_gap_km is not None:
@@ -187,7 +192,7 @@ def _contouring_kwargs(args):
     kwargs = {
         parameter: getattr(args, dest)
         # (A command without passive margins has no option for them.)
-        for _, dest, parameter, _ in _CONTOURING_OPTIONS
+        for _, dest, parameter, _ in _CONTOURING_FLAGS
         if getattr(args, dest, None) is not None
     }
     try:
@@ -257,32 +262,13 @@ def _add_contouring_command_arguments(cmd, *, passive_margins):
     'generate-passive-margins', or without the topologies and the option for finding passive
     margins, 'generate-continent-contours'."""
     _add_parallel_arguments(cmd)
-    cmd.add_argument(
-        metavar="output_dir",
-        help="(required) output directory",
-        dest="output_dir",
-    )
-    cmd.add_argument(
-        "-m",
-        "--model",
-        metavar="model_name",
-        dest="model_name",
-        default=None,
-        help="reconstruction model name (fetched via the Plate Model Manager); "
-        + (
-            "supplies rotations/topologies/continental polygons"
+    _add_output_and_model_arguments(
+        cmd,
+        supplies=(
+            "rotations/topologies/continental polygons"
             if passive_margins
-            else "supplies rotations/continental polygons"
-        )
-        + " unless overridden below",
-    )
-    cmd.add_argument(
-        "-f",
-        "--plate-model-repo",
-        metavar="plate_model_repo",
-        dest="plate_model_repo",
-        default="plate-model-repo",
-        help="local cache directory for -m/--model",
+            else "rotations/continental polygons"
+        ),
     )
     cmd.add_argument(
         "--rotations",
@@ -309,41 +295,14 @@ def _add_contouring_command_arguments(cmd, *, passive_margins):
         default=[],
         help="continental polygon (or craton) file(s) to contour; alternative to -m/--model",
     )
-    cmd.add_argument(
-        "-e",
-        "--min-time",
-        metavar="min_time",
-        type=float,
-        default=0,
-        dest="min_time",
-        help="minimum time (Ma); default: 0",
-    )
-    cmd.add_argument(
-        "-s",
-        "--max-time",
-        metavar="max_time",
-        type=float,
-        default=100,
-        dest="max_time",
-        help="maximum time (Ma); default: 100",
-    )
-    cmd.add_argument(
-        "--time-step",
-        metavar="time_step",
-        type=float,
-        default=1,
-        dest="time_step",
-        help="time increment (Myr); default: 1",
-    )
-    cmd.add_argument(
-        "--decimal-places-in-time",
-        metavar="decimal_places_in_time",
-        type=int,
-        default=None,
-        dest="decimal_places_in_time",
-        help="decimal places of the reconstruction time in output filenames; default: 0, "
-        "which reproduces the original workflow's names. Raise it when using a fractional "
-        "time step, otherwise consecutive times share a filename and only the last is kept",
+    _add_time_arguments(
+        cmd,
+        time_step_help="spacing (Myr) of the times to contour, between --min-time and "
+        "--max-time; default: 1. Each time's features are valid for its time step",
+        decimal_places_help="decimal places of the reconstruction time in the continent "
+        "masks' filenames; default: 0, which reproduces the original workflow's names. "
+        "Raise it when using a fractional time step, otherwise consecutive times share a "
+        "filename and only the last is kept",
     )
     _add_contouring_arguments(
         cmd.add_argument_group("continent contouring"),
@@ -351,12 +310,4 @@ def _add_contouring_command_arguments(cmd, *, passive_margins):
         point_spacing_flags=("-r", "--contour-point-spacing"),
         passive_margins=passive_margins,
     )
-    cmd.add_argument(
-        "-a",
-        "--anchor-plate-id",
-        metavar="anchor_plate_id",
-        type=int,
-        default=None,
-        dest="anchor_plate_id",
-        help="anchor plate ID; default: 0",
-    )
+    _add_anchor_plate_argument(cmd)

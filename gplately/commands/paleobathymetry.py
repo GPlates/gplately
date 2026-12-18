@@ -24,7 +24,7 @@ import pygplates
 
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
-from ._common_args import _add_common_arguments, _resolve_age_grid_filenames_and_times
+from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
 from .distance_grids import (
     _add_distance_arguments,
     _max_reconstruction_time,
@@ -193,7 +193,7 @@ def add_parser(parser):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(cmd)
+    _add_age_grid_arguments(cmd)
     _add_distance_arguments(cmd)
     cmd.add_argument(
         "--distance-grids-dir",

@@ -25,7 +25,7 @@ from ..grids._utils import (
     resolve_decimal_places_in_time,
 )
 from ..grids.sediment_thickness import generate_sediment_thickness_grids
-from ._common_args import _add_common_arguments, _resolve_age_grid_filenames_and_times
+from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
 
 _logger = logging.getLogger("gplately")
 
@@ -105,7 +105,7 @@ def add_parser(parser):
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(
+    _add_age_grid_arguments(
         sediment_cmd,
         grid_spacing_help="spacing (degrees) of the distance grids to read, as it appears "
         "in their filenames, which is also the spacing of the output grids; default: 0.1, "

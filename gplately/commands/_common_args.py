@@ -91,14 +91,8 @@ def _time_range(min_time, max_time, time_step):
 
 def _resolve_age_grid_filenames_and_times(args):
     times = _time_range(args.min_time, args.max_time, args.time_step)
-    if args.model_name:
-        plate_model = PlateModelManager().get_model(
-            args.model_name, data_dir=args.plate_model_repo
-        )
-        if not plate_model:
-            raise Exception(
-                f"Unable to create PlateModel object for model {args.model_name}."
-            )
+    plate_model = _plate_model(args)
+    if plate_model:
         age_grid_filenames_and_times = [
             (plate_model.get_age_grid(t), float(t)) for t in times
         ]
@@ -110,7 +104,7 @@ def _resolve_age_grid_filenames_and_times(args):
         raise Exception(
             "No age grid source given: use -m/--model or --age-grid-template."
         )
-    return age_grid_filenames_and_times, plate_model if args.model_name else None
+    return age_grid_filenames_and_times, plate_model
 
 
 def _plate_model(args):
@@ -127,7 +121,8 @@ def _plate_model(args):
     return plate_model
 
 
-def _add_common_arguments(cmd, grid_spacing_help=None):
+def _add_output_and_model_arguments(cmd, *, supplies):
+    """output_dir, and -m/--model (which `supplies` the inputs it names) with its cache."""
     cmd.add_argument(
         metavar="output_dir",
         help="(required) output directory",
@@ -140,7 +135,7 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
         dest="model_name",
         default=None,
         help="reconstruction model name (fetched via the Plate Model Manager); "
-        "supplies rotations/topologies/age-grids unless overridden below",
+        f"supplies {supplies} unless overridden below",
     )
     cmd.add_argument(
         "-f",
@@ -150,14 +145,10 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
         default="plate-model-repo",
         help="local cache directory for -m/--model",
     )
-    cmd.add_argument(
-        "--age-grid-template",
-        metavar="age_grid_template",
-        dest="age_grid_template",
-        default=None,
-        help="alternative to -m/--model: a filename template for local age grids, "
-        "using '{time}' for the reconstruction age in Ma, e.g. 'agegrids/age_{time:.0f}Ma.nc'",
-    )
+
+
+def _add_time_arguments(cmd, *, time_step_help, decimal_places_help):
+    """-e/--min-time, -s/--max-time, --time-step and --decimal-places-in-time."""
     cmd.add_argument(
         "-e",
         "--min-time",
@@ -182,11 +173,7 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
         type=float,
         default=1,
         dest="time_step",
-        help="spacing (Myr) of the times to generate output for, between --min-time and "
-        "--max-time; default: 1. This selects which times get output; how finely each "
-        "point's lifetime is sampled is --time-increment, which every output time must be "
-        "a multiple of (so a fractional step below 1 Myr needs --time-increment set to "
-        "match)",
+        help=time_step_help,
     )
     cmd.add_argument(
         "--decimal-places-in-time",
@@ -194,10 +181,45 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
         type=int,
         default=None,
         dest="decimal_places_in_time",
-        help="decimal places of the reconstruction time in output filenames; by default 1 "
-        "for the mean-distance grids and 0 for all the others, which reproduces the "
-        "original workflows' names. Raise it when using a fractional time step, otherwise "
-        "consecutive times share a filename and only the last is kept",
+        help=decimal_places_help,
+    )
+
+
+def _add_anchor_plate_argument(cmd):
+    cmd.add_argument(
+        "-a",
+        "--anchor-plate-id",
+        metavar="anchor_plate_id",
+        type=int,
+        default=None,
+        dest="anchor_plate_id",
+        help="anchor plate ID; default: 0",
+    )
+
+
+def _add_age_grid_arguments(cmd, grid_spacing_help=None):
+    """The arguments of a command that runs on age grids: 'paleobathymetry',
+    'generate-distance-grids' and 'generate-sediment-grids'."""
+    _add_output_and_model_arguments(cmd, supplies="rotations/topologies/age-grids")
+    cmd.add_argument(
+        "--age-grid-template",
+        metavar="age_grid_template",
+        dest="age_grid_template",
+        default=None,
+        help="alternative to -m/--model: a filename template for local age grids, "
+        "using '{time}' for the reconstruction age in Ma, e.g. 'agegrids/age_{time:.0f}Ma.nc'",
+    )
+    _add_time_arguments(
+        cmd,
+        time_step_help="spacing (Myr) of the times to generate output for, between "
+        "--min-time and --max-time; default: 1. This selects which times get output; how "
+        "finely each point's lifetime is sampled is --time-increment, which every output "
+        "time must be a multiple of (so a fractional step below 1 Myr needs "
+        "--time-increment set to match)",
+        decimal_places_help="decimal places of the reconstruction time in output "
+        "filenames; by default 1 for the mean-distance grids and 0 for all the others, "
+        "which reproduces the original workflows' names. Raise it when using a fractional "
+        "time step, otherwise consecutive times share a filename and only the last is kept",
     )
     cmd.add_argument(
         "-r",
@@ -210,12 +232,4 @@ def _add_common_arguments(cmd, grid_spacing_help=None):
         or "spacing (degrees) of the output grids; default: 0.1, the original workflow's "
         "output spacing",
     )
-    cmd.add_argument(
-        "-a",
-        "--anchor-plate-id",
-        metavar="anchor_plate_id",
-        type=int,
-        default=None,
-        dest="anchor_plate_id",
-        help="anchor plate ID; default: 0",
-    )
+    _add_anchor_plate_argument(cmd)
