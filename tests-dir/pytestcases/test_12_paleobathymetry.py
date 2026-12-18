@@ -19,9 +19,9 @@ from gplately.__main__ import main as gplately_main
 # Aliased to avoid clashing with the Step 4 `paleobathymetry` function imported below --
 # these are the gplately.commands modules backing the CLI subcommands of the same name.
 from gplately.commands import _common_args as common_args_cmd
+from gplately.commands import distance_grids as distance_grids_cmd
 from gplately.commands import paleobathymetry as paleobathymetry_cmd
 from gplately.commands import passive_margins as passive_margins_cmd
-from gplately.commands import sediment_thickness as sediment_thickness_cmd
 from gplately.grids._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
@@ -889,7 +889,7 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
 )
 def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(argv):
     """Before the plate model and its age grids are downloaded, not after."""
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(argv)
 
@@ -898,7 +898,7 @@ def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(argv):
     "add_parser, argv",
     [
         (
-            sediment_thickness_cmd.add_parser,
+            distance_grids_cmd.add_parser,
             ["generate-distance-grids", "out", "-j", "0"],
         ),
         (paleobathymetry_cmd.add_parser, ["paleobathymetry", "out", "-j", "two"]),
@@ -907,7 +907,7 @@ def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(argv):
             ["generate-passive-margins", "out", "-j", "0"],
         ),
         (
-            sediment_thickness_cmd.add_parser,
+            distance_grids_cmd.add_parser,
             ["generate-distance-grids", "out", "--max-memory-gb", "0"],
         ),
     ],
@@ -1172,13 +1172,13 @@ def test_sediment_grids_cli_hands_the_library_distance_grid_filenames(
     """Which it reads one at a time."""
     times = [0.0, 1.0]
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_age_grid_filenames_and_times",
         lambda args: ([("unused.nc", time) for time in times], None),
     )
     calls = []
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "generate_sediment_thickness_grids",
         lambda pairs, distance_grids, **kwargs: calls.append(
             (list(pairs), dict(distance_grids), kwargs["return_grids"])
@@ -1187,8 +1187,8 @@ def test_sediment_grids_cli_hands_the_library_distance_grid_filenames(
     for time in times:
         (tmp_path / distance_grid_filename(0.1, time, 1)).write_text("")
 
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
-    sediment_thickness_cmd._run_generate_sediment_grids(
+    parser = _build_subparser(distance_grids_cmd.add_parser)
+    distance_grids_cmd._run_generate_sediment_grids(
         parser.parse_args(
             [
                 "generate-sediment-grids",
@@ -2089,13 +2089,13 @@ def test_cli_skips_times_whose_distance_grid_was_never_written(monkeypatch, tmp_
     """
     times = [0.0, 1.0]
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_age_grid_filenames_and_times",
         lambda args: ([("unused.nc", time) for time in times], None),
     )
     captured = {}
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "generate_sediment_thickness_grids",
         lambda pairs, distance_grids, **kwargs: captured.update(
             pairs=pairs, distance_grids=distance_grids
@@ -2111,11 +2111,11 @@ def test_cli_skips_times_whose_distance_grid_was_never_written(monkeypatch, tmp_
 
     # Nothing written at all: that is a mistake, not a skip.
     with pytest.raises(Exception, match="No distance grids found"):
-        sediment_thickness_cmd._run_generate_sediment_grids(args)
+        distance_grids_cmd._run_generate_sediment_grids(args)
 
     # Only 1 Ma written: 0 Ma was skipped upstream, so carry on with what exists.
     (tmp_path / distance_grid_filename(0.5, 1.0, 1)).write_text("")
-    sediment_thickness_cmd._run_generate_sediment_grids(args)
+    distance_grids_cmd._run_generate_sediment_grids(args)
     assert [time for _, time in captured["pairs"]] == [1.0]
     assert sorted(captured["distance_grids"]) == [1.0]
 
@@ -2136,7 +2136,7 @@ def test_cli_does_not_take_proximity_features_from_the_plate_model():
         rotation_filenames=None, topology_filenames=None, proximity_filenames=[]
     )
     _, _, proximity_files = (
-        sediment_thickness_cmd._resolve_rotation_topology_proximity_files(
+        distance_grids_cmd._resolve_rotation_topology_proximity_files(
             args, PlateModelWithCOBs()
         )
     )
@@ -2805,7 +2805,7 @@ def test_pybacktrack_uses_one_process_where_starting_more_would_not_pay():
     "add_parser, argv",
     [
         (paleobathymetry_cmd.add_parser, ["paleobathymetry", "outdir"]),
-        (sediment_thickness_cmd.add_parser, ["generate-distance-grids", "outdir"]),
+        (distance_grids_cmd.add_parser, ["generate-distance-grids", "outdir"]),
     ],
 )
 def test_time_step_and_time_increment_are_independent(add_parser, argv):
@@ -2825,31 +2825,31 @@ def test_distance_grids_cli_passes_the_reconstruction_increment(monkeypatch, tmp
     """The CLI must hand generate_distance_grids() --time-increment, not --time-step."""
     captured = {}
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_age_grid_filenames_and_times",
         lambda args: ([("unused.nc", 0.0)], None),
     )
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_rotation_topology_proximity_files",
         lambda args, plate_model, contouring=False: ("rot", "topo", "cobs"),
     )
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_distance_grid_kwargs",
         lambda args, model, contouring_kwargs=None: {},
     )
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "generate_distance_grids",
         lambda **kwargs: captured.update(kwargs),
     )
 
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(
         ["generate-distance-grids", str(tmp_path), "--time-step", "10"]
     )
-    sediment_thickness_cmd._run_generate_distance_grids(args)
+    distance_grids_cmd._run_generate_distance_grids(args)
 
     assert captured["time_increment"] == 1
     # And both spacings, at their defaults: compute at 0.5 degrees, filter up to 0.1.
@@ -3015,7 +3015,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
 
     times = [0.0, 0.5, 1.0]
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_age_grid_filenames_and_times",
         lambda args: ([("unused.nc", time) for time in times], None),
     )
@@ -3035,7 +3035,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
         decimal_places_in_time=None,
     )
     with pytest.raises(ValueError, match="decimal_places_in_time"):
-        sediment_thickness_cmd._run_generate_sediment_grids(args)
+        distance_grids_cmd._run_generate_sediment_grids(args)
 
 
 def test_decimal_places_in_time_defaults_when_none():
@@ -4440,9 +4440,9 @@ class _PlateModelStub:
 
 
 def _distance_grid_kwargs(argv, layers):
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(["generate-distance-grids", "outdir"] + argv)
-    return sediment_thickness_cmd._resolve_distance_grid_kwargs(
+    return distance_grids_cmd._resolve_distance_grid_kwargs(
         args, _PlateModelStub(layers)
     )
 
@@ -4503,7 +4503,7 @@ def test_a_failed_coastlines_lookup_does_abort_when_routing_was_asked_for():
 
 
 def test_generate_distance_grids_parser_defaults():
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(["generate-distance-grids", "outdir"])
 
     assert args.command == "generate-distance-grids"
@@ -4527,11 +4527,11 @@ def test_generate_distance_grids_parser_defaults():
     assert args.route_around_continents is None
     assert args.continent_obstacle_filenames == []
     assert args.shortest_path_grid_depth == 6
-    assert args.func is sediment_thickness_cmd._run_generate_distance_grids
+    assert args.func is distance_grids_cmd._run_generate_distance_grids
 
 
 def test_generate_distance_grids_parser_all_flags():
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(
         [
             "generate-distance-grids",
@@ -4593,14 +4593,14 @@ def test_generate_distance_grids_parser_all_flags():
 
 
 def test_generate_distance_grids_alias_gdg_resolves_same_subcommand():
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(["gdg", "outdir"])
     assert args.output_dir == "outdir"
-    assert args.func is sediment_thickness_cmd._run_generate_distance_grids
+    assert args.func is distance_grids_cmd._run_generate_distance_grids
 
 
 def test_generate_sediment_grids_parser_defaults():
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(
         ["generate-sediment-grids", "outdir", "--distance-grids-dir", "distances"]
     )
@@ -4614,16 +4614,16 @@ def test_generate_sediment_grids_parser_defaults():
     assert args.time_step == 1
     assert args.grid_spacing == 0.1
     assert args.anchor_plate_id is None
-    assert args.func is sediment_thickness_cmd._run_generate_sediment_grids
+    assert args.func is distance_grids_cmd._run_generate_sediment_grids
 
 
 @pytest.mark.parametrize(
     "add_parser, argv",
     [
         (paleobathymetry_cmd.add_parser, ["paleobathymetry", "outdir"]),
-        (sediment_thickness_cmd.add_parser, ["generate-distance-grids", "outdir"]),
+        (distance_grids_cmd.add_parser, ["generate-distance-grids", "outdir"]),
         (
-            sediment_thickness_cmd.add_parser,
+            distance_grids_cmd.add_parser,
             ["generate-sediment-grids", "outdir", "--distance-grids-dir", "distances"],
         ),
         (passive_margins_cmd.add_parser, ["generate-passive-margins", "outdir"]),
@@ -4645,17 +4645,17 @@ def test_decimal_places_in_time_flag_on_every_subcommand(add_parser, argv):
 def test_generate_sediment_grids_requires_distance_grids_dir():
     # --distance-grids-dir is the one flag marked required=True across all four parsers --
     # this is real argparse-enforced validation, not just a default, so it's worth pinning.
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["generate-sediment-grids", "outdir"])
 
 
 def test_generate_sediment_grids_alias_gsg_resolves_same_subcommand():
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
     args = parser.parse_args(["gsg", "outdir", "--distance-grids-dir", "distances"])
     assert args.output_dir == "outdir"
     assert args.distance_grids_dir == "distances"
-    assert args.func is sediment_thickness_cmd._run_generate_sediment_grids
+    assert args.func is distance_grids_cmd._run_generate_sediment_grids
 
 
 def test_generate_passive_margins_parser_defaults():
@@ -5386,19 +5386,19 @@ def test_cli_reconstructs_no_further_back_than_the_plate_models_oldest_time():
             return 250
 
     args = argparse.Namespace(max_reconstruction_time=None, topology_filenames=[])
-    assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) == 250.0
-    assert sediment_thickness_cmd._max_reconstruction_time(args, None) is None
+    assert distance_grids_cmd._max_reconstruction_time(args, PlateModel()) == 250.0
+    assert distance_grids_cmd._max_reconstruction_time(args, None) is None
     # Not with topologies of one's own, which the model's oldest time says nothing about.
     args.topology_filenames = ["deep_time_topologies.gpml"]
-    assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) is None
+    assert distance_grids_cmd._max_reconstruction_time(args, PlateModel()) is None
     args.max_reconstruction_time = 100.0
-    assert sediment_thickness_cmd._max_reconstruction_time(args, PlateModel()) == 100.0
+    assert distance_grids_cmd._max_reconstruction_time(args, PlateModel()) == 100.0
 
 
 @pytest.mark.parametrize(
     "add_parser, command",
     [
-        (sediment_thickness_cmd.add_parser, "generate-distance-grids"),
+        (distance_grids_cmd.add_parser, "generate-distance-grids"),
         (paleobathymetry_cmd.add_parser, "paleobathymetry"),
     ],
 )
@@ -5651,7 +5651,7 @@ def test_cli_says_the_default_proximity_features_do_not_suit_some_models(
             topology_filenames=None,
             proximity_filenames=[],
         )
-        sediment_thickness_cmd._resolve_rotation_topology_proximity_files(
+        distance_grids_cmd._resolve_rotation_topology_proximity_files(
             args, PlateModel()
         )
         assert ("do not suit" in gplately_caplog.text) == warned
@@ -6154,21 +6154,21 @@ def test_gdg_contours_continents(monkeypatch, tmp_path):
             return 250
 
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "_resolve_age_grid_filenames_and_times",
         lambda args: ([("age_0.nc", 0.0)], PlateModel()),
     )
     passed = {}
     monkeypatch.setattr(
-        sediment_thickness_cmd,
+        distance_grids_cmd,
         "generate_distance_grids",
         lambda **kwargs: passed.update(kwargs),
     )
-    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
 
     def run(*options):
         passed.clear()
-        sediment_thickness_cmd._run_generate_distance_grids(
+        distance_grids_cmd._run_generate_distance_grids(
             parser.parse_args(["gdg", str(tmp_path / "out"), *options])
         )
 
