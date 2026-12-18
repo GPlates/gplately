@@ -326,7 +326,8 @@ def simple_paleobathymetry(
     step_2_arguments = {
         "proximity_features": proximity_features,
         "continent_polygon_features": continent_polygon_features,
-        "contouring_kwargs": contouring_kwargs,
+        # (An empty dict is no options, as Step 2 has it.)
+        "contouring_kwargs": contouring_kwargs or None,
         "topological_features": topological_features,
         "proximity_feature_types": proximity_feature_types,
         "max_reconstruction_time": max_reconstruction_time,
