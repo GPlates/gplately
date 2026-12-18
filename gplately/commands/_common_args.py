@@ -27,6 +27,8 @@ import math
 
 from plate_model_manager import PlateModelManager
 
+from ._plate_model_args import DEFAULT_MODEL_REPO
+
 
 def _positive_float(value):
     """argparse type for a spacing: checked as it is parsed, before anything is downloaded."""
@@ -112,7 +114,7 @@ def _plate_model(args):
     if not args.model_name:
         return None
     plate_model = PlateModelManager().get_model(
-        args.model_name, data_dir=args.plate_model_repo
+        args.model_name, data_dir=args.model_repo
     )
     if not plate_model:
         raise Exception(
@@ -138,12 +140,12 @@ def _add_output_and_model_arguments(cmd, *, supplies):
         f"supplies {supplies} unless overridden below",
     )
     cmd.add_argument(
-        "-f",
-        "--plate-model-repo",
-        metavar="plate_model_repo",
-        dest="plate_model_repo",
-        default="plate-model-repo",
-        help="local cache directory for -m/--model",
+        "--model-repo",
+        metavar="DIR",
+        dest="model_repo",
+        default=DEFAULT_MODEL_REPO,
+        help="folder to download plate models to (only used with -m/--model); default: "
+        f"{DEFAULT_MODEL_REPO}",
     )
 
 

@@ -16,15 +16,15 @@ gplately gpmdb -m Zahirovic2022 -o test-gpmdb.gpmlz
 pmm download muller2025 plate-model-repo
 
 gplately paleobathymetry test-paleobathymetry \
-    -m muller2025 -f plate-model-repo \
+    -m muller2025 --model-repo plate-model-repo \
     -e 0 -s 1 --time-step 1 -r 10 --max-reconstruction-time 5
 
 gplately gdg test-distance-grids \
-    -m muller2025 -f plate-model-repo \
+    -m muller2025 --model-repo plate-model-repo \
     -e 0 -s 1 --time-step 1 -r 10 --max-reconstruction-time 5
 
 gplately gsg test-sediment-grids \
-    -m muller2025 -f plate-model-repo \
+    -m muller2025 --model-repo plate-model-repo \
     -e 0 -s 1 --time-step 1 -r 10 \
     --distance-grids-dir test-distance-grids
 

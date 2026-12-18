@@ -4311,7 +4311,7 @@ def test_paleobathymetry_parser_defaults():
     assert args.command == "paleobathymetry"
     assert args.output_dir == "outdir"
     assert args.model_name is None
-    assert args.plate_model_repo == "plate-model-repo"
+    assert args.model_repo == "plate-model-repo"
     assert args.age_grid_template is None
     assert args.min_time == 0
     assert args.max_time == 100
@@ -4347,7 +4347,7 @@ def test_paleobathymetry_parser_all_flags():
             "outdir",
             "-m",
             "muller2025",
-            "-f",
+            "--model-repo",
             "my-repo",
             "--age-grid-template",
             "agegrids/age_{time:.0f}Ma.nc",
@@ -4394,7 +4394,7 @@ def test_paleobathymetry_parser_all_flags():
 
     assert args.output_dir == "outdir"
     assert args.model_name == "muller2025"
-    assert args.plate_model_repo == "my-repo"
+    assert args.model_repo == "my-repo"
     assert args.age_grid_template == "agegrids/age_{time:.0f}Ma.nc"
     assert args.min_time == 0
     assert args.max_time == 50
@@ -4553,7 +4553,7 @@ def test_generate_distance_grids_parser_all_flags():
             "outdir",
             "-m",
             "muller2025",
-            "-f",
+            "--model-repo",
             "my-repo",
             "--age-grid-template",
             "agegrids/age_{time:.0f}Ma.nc",
@@ -4589,7 +4589,7 @@ def test_generate_distance_grids_parser_all_flags():
 
     assert args.output_dir == "outdir"
     assert args.model_name == "muller2025"
-    assert args.plate_model_repo == "my-repo"
+    assert args.model_repo == "my-repo"
     assert args.age_grid_template == "agegrids/age_{time:.0f}Ma.nc"
     assert args.min_time == 10
     assert args.max_time == 60
@@ -4680,7 +4680,7 @@ def test_generate_passive_margins_parser_defaults():
     assert args.command == "generate-passive-margins"
     assert args.output_dir == "outdir"
     assert args.model_name is None
-    assert args.plate_model_repo == "plate-model-repo"
+    assert args.model_repo == "plate-model-repo"
     assert args.nprocs == -2
     assert args.max_memory_usage_in_gb is None
     assert args.rotation_filenames == []
@@ -4709,7 +4709,7 @@ def test_generate_passive_margins_parser_all_flags():
             "outdir",
             "-m",
             "muller2025",
-            "-f",
+            "--model-repo",
             "my-repo",
             "--rotations",
             "a.rot",
@@ -4740,7 +4740,7 @@ def test_generate_passive_margins_parser_all_flags():
 
     assert args.output_dir == "outdir"
     assert args.model_name == "muller2025"
-    assert args.plate_model_repo == "my-repo"
+    assert args.model_repo == "my-repo"
     assert args.rotation_filenames == ["a.rot"]
     assert args.topology_filenames == ["topo.gpml"]
     assert args.continents_to_contour_filenames == ["continents.gpml"]
