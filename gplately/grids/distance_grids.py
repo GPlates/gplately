@@ -479,10 +479,12 @@ def _contour_for_step_2(
         for time in times
         if time_index_at_or_after(time, time_increment) not in passive_margins
     ]
+    # (In the command line's terms too: gdg and pb report this as it is.)
     advice = (
-        "check continent_polygon_features (do they exist at those times?) and "
-        "contouring_kwargs (is max_distance_of_subduction_from_active_margin_kms so large "
-        "that every margin is active?)"
+        "check the continents contoured (continent_polygon_features, or "
+        "--contour-continents/--continents-to-contour: do they exist at those times?) and "
+        "the contouring options (is max_distance_of_subduction_from_active_margin_kms, or "
+        "--max-distance-active-margin-km, so large that every margin is active?)"
     )
     if len(without) == len(times):
         raise ValueError(

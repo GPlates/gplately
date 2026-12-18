@@ -5942,6 +5942,8 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
         "no passive margins at 22 of its 24 time steps (2, 3, 4, ..., 21, 22, 23 Ma)"
         in gplately_caplog.text
     )
+    # With advice in the command line's terms too.
+    assert "--max-distance-active-margin-km" in gplately_caplog.text
     fake.margin_times = None
 
     # Contouring that finds no passive margins says so.
