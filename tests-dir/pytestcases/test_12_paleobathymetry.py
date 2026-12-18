@@ -4271,6 +4271,8 @@ def _build_subparser(add_parser_func):
         ("gsg", "generate-sediment-grids"),
         ("generate-passive-margins", "generate-passive-margins"),
         ("gpm", "generate-passive-margins"),
+        ("generate-continent-contours", "generate-continent-contours"),
+        ("gcont", "generate-continent-contours"),
     ],
 )
 def test_gplately_command_registers_the_subcommand(
@@ -4751,6 +4753,118 @@ def test_generate_passive_margins_requires_output_dir():
     parser = _build_subparser(passive_margins_cmd.add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["generate-passive-margins"])
+
+
+def test_generate_continent_contours_command(monkeypatch):
+    """gpm's arguments, but no topologies, nor the option for finding passive margins."""
+    from gplately.commands import continent_contours as continent_contours_cmd
+
+    parser = _build_subparser(continent_contours_cmd.add_parser)
+    args = parser.parse_args(["gcont", "outdir"])
+    assert args.func is continent_contours_cmd._run_generate_continent_contours
+    assert args.point_spacing == 0.25
+    assert args.exclusion_area_threshold_km2 == 800000.0
+    assert not hasattr(args, "max_distance_active_margin_km")
+    assert not hasattr(args, "topology_filenames")
+    for options in (
+        ["--topologies", "topologies.gpml"],
+        ["--max-distance-active-margin-km", "100"],
+    ):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["gcont", "outdir", *options])
+
+    class PlateModel:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+        def get_avail_layers(self):
+            return ["Rotations", "ContinentalPolygons", "Cratons"]
+
+    class FakePlateModelManager:
+        def get_model(self, model_name, data_dir=None):
+            return PlateModel()
+
+    passed = {}
+    monkeypatch.setattr(passive_margins_cmd, "PlateModelManager", FakePlateModelManager)
+    monkeypatch.setattr(
+        continent_contours_cmd,
+        "generate_continent_contours",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    args = parser.parse_args(
+        [
+            "generate-continent-contours",
+            "outdir",
+            "-m",
+            "a-model",
+            "-s",
+            "20",
+            "--time-step",
+            "10",
+            "-r",
+            "1",
+            "--buffer-and-gap-ramp",
+            "-a",
+            "701",
+        ]
+    )
+    args.func(args)
+    assert passed["rotation_model"] == ["rotations.rot"]
+    assert passed["continent_features"] == [
+        "continentalpolygons.gpml",
+        "cratons.gpml",
+    ]
+    assert passed["times"] == [0.0, 10.0, 20.0]
+    assert passed["time_step"] == 10.0
+    assert passed["point_spacing_degrees"] == 1.0
+    assert passed["buffer_and_gap_distance_kms"].pre_pangea_time == 300.0
+    assert passed["anchor_plate_id"] == 701
+    assert passed["output_directory"] == "outdir"
+    assert "topological_features" not in passed
+
+    # A bad value is reported before anything is fetched, in terms of the flags.
+    monkeypatch.setattr(continent_contours_cmd, "_plate_model", None)
+    with pytest.raises(ValueError, match="--contour-point-spacing must be positive"):
+        args.func(parser.parse_args(["gcont", "outdir", "-r", "0"]))
+
+
+def test_generate_continent_contours_command_end_to_end(
+    monkeypatch, tmp_path, muller_2019_model
+):
+    out = tmp_path / "contours"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "gplately",
+            "gcont",
+            str(out),
+            "--rotations",
+            *muller_2019_model.get_rotation_model(),
+            "--continents-to-contour",
+            *muller_2019_model.get_layer("ContinentalPolygons"),
+            "-s",
+            "10",
+            "--time-step",
+            "10",
+            "-r",
+            "5",
+            "-j",
+            "1",
+        ],
+    )
+    gplately_main()
+    assert sorted(path.name for path in out.iterdir()) == [
+        "continent_contour_features.gpmlz",
+        "continent_mask_0.nc",
+        "continent_mask_10.nc",
+    ]
+    assert len(
+        pygplates.FeatureCollection(str(out / "continent_contour_features.gpmlz"))
+    )
 
 
 @requires_pybacktrack

@@ -316,6 +316,21 @@ ramps down through Pangea's assembly (the original workflow's opt-in ramp: 2.5 d
 
    $ gplately gpm output -m merdith2021 -e 0 -s 400 --time-step 10 --buffer-and-gap-ramp
 
+generate-continent-contours (gcont)
+-------------------------------------
+
+Dynamically contour continents through time, as ``gplately generate-passive-margins`` does, but
+write only the contours (the continent-ocean boundaries, passive and active margins alike) and a
+continent mask for each time, without splitting the contours into passive margins. It needs no
+topologies. Its options are ``generate-passive-margins``'s, less ``--topologies`` and
+``--max-distance-active-margin-km``.
+
+👉 contour continents back to 400 Ma with the deep-time buffer/gap ramp
+
+.. code:: console
+
+   $ gplately gcont output -m merdith2021 -e 0 -s 400 --time-step 10 --buffer-and-gap-ramp
+
 fix-crossovers (fc)
 ---------------------
 

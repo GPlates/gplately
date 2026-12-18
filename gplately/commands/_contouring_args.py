@@ -17,14 +17,15 @@
 
 """The continent-contouring options of the commands that contour continents.
 
-'generate-passive-margins' contours them for their passive margins; 'generate-distance-grids'
-and 'paleobathymetry' do so as part of Step 2. Their defaults are the library's.
+'generate-continent-contours' contours them; 'generate-passive-margins' does so for their
+passive margins, and 'generate-distance-grids' and 'paleobathymetry' as part of Step 2. Their
+defaults are the library's.
 """
 
 import inspect
 import logging
 
-from ..grids.continent_contouring import buffer_and_gap_ramp
+from ..grids.continent_contouring import _CONTOUR_OPTIONS, buffer_and_gap_ramp
 from ..grids.passive_margins import (
     _checked_contouring_options,
     generate_passive_margins,
@@ -101,14 +102,19 @@ _FLAGS = {parameter: flags[-1] for flags, _, parameter, _ in _CONTOURING_OPTIONS
 }
 
 
-def _add_contouring_arguments(group, *, point_spacing_flags=None, optional=False):
+def _add_contouring_arguments(
+    group, *, point_spacing_flags=None, optional=False, passive_margins=True
+):
     """The contouring options, in `group` (an argument group, say).
 
     `point_spacing_flags` replaces ``--contour-point-spacing`` (to add a short flag). If
     `optional` (for a command that contours only when asked to), the options default to None,
-    so that `_contouring_options_given` can tell which were given.
+    so that `_contouring_options_given` can tell which were given. Without `passive_margins`,
+    the option for finding them (--max-distance-active-margin-km) is left out.
     """
     for flags, dest, parameter, help_text in _CONTOURING_OPTIONS:
+        if parameter not in _CONTOUR_OPTIONS and not passive_margins:
+            continue
         if dest == "point_spacing" and point_spacing_flags:
             flags = point_spacing_flags
         default = _default(generate_passive_margins, parameter)
@@ -159,7 +165,7 @@ def _contouring_options_given(args):
     given = [
         flags[-1]
         for flags, dest, _, _ in _CONTOURING_OPTIONS
-        if getattr(args, dest) is not None
+        if getattr(args, dest, None) is not None
     ]
     if args.buffer_and_gap_km is not None:
         given.append("--buffer-and-gap-km")
@@ -176,8 +182,9 @@ def _contouring_kwargs(args):
     checked, so that a bad value is reported before anything is fetched."""
     kwargs = {
         parameter: getattr(args, dest)
+        # (A command without passive margins has no option for them.)
         for _, dest, parameter, _ in _CONTOURING_OPTIONS
-        if getattr(args, dest) is not None
+        if getattr(args, dest, None) is not None
     }
     try:
         buffer_and_gap_distance_kms = _buffer_and_gap(args)

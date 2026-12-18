@@ -26,6 +26,7 @@ from gplately import __version__
 
 from .commands._plate_model_args import add_model_arguments
 from .commands import (
+    continent_contours,
     seafloor_grids,
     feature_filter_cmd,
     list_models,
@@ -146,6 +147,9 @@ def main():
 
     # add "generate-passive-margins" sub-command
     passive_margins.add_parser(subparser)
+
+    # add "generate-continent-contours" sub-command
+    continent_contours.add_parser(subparser)
 
     # add "fix crossovers" sub-command
     fix_crossovers_cmd = subparser.add_parser(

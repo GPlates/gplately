@@ -31,21 +31,26 @@ from .sediment_thickness import _add_parallel_arguments, _time_range
 _logger = logging.getLogger("gplately")
 
 
+def _plate_model(args):
+    """-m/--model's plate model, or None."""
+    if not args.model_name:
+        return None
+    plate_model = PlateModelManager().get_model(
+        args.model_name, data_dir=args.plate_model_repo
+    )
+    if not plate_model:
+        raise Exception(
+            f"Unable to create PlateModel object for model {args.model_name}."
+        )
+    return plate_model
+
+
 def _run_generate_passive_margins(args):
     times = _time_range(args.min_time, args.max_time, args.time_step)
     # Checked before anything is loaded.
     contouring_kwargs = _contouring_kwargs(args)
 
-    plate_model = None
-    if args.model_name:
-        plate_model = PlateModelManager().get_model(
-            args.model_name, data_dir=args.plate_model_repo
-        )
-        if not plate_model:
-            raise Exception(
-                f"Unable to create PlateModel object for model {args.model_name}."
-            )
-
+    plate_model = _plate_model(args)
     rotation_files = args.rotation_filenames or (
         plate_model.get_rotation_model() if plate_model else None
     )
@@ -103,6 +108,13 @@ def add_parser(parser):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.set_defaults(func=_run_generate_passive_margins)
+    _add_contouring_command_arguments(cmd, passive_margins=True)
+
+
+def _add_contouring_command_arguments(cmd, *, passive_margins):
+    """The arguments of a command that contours continents through time:
+    'generate-passive-margins', or without the topologies and the option for finding passive
+    margins, 'generate-continent-contours'."""
     _add_parallel_arguments(cmd)
     cmd.add_argument(
         metavar="output_dir",
@@ -116,7 +128,12 @@ def add_parser(parser):
         dest="model_name",
         default=None,
         help="reconstruction model name (fetched via the Plate Model Manager); "
-        "supplies rotations/topologies/continental polygons unless overridden below",
+        + (
+            "supplies rotations/topologies/continental polygons"
+            if passive_margins
+            else "supplies rotations/continental polygons"
+        )
+        + " unless overridden below",
     )
     cmd.add_argument(
         "-f",
@@ -134,14 +151,15 @@ def add_parser(parser):
         default=[],
         help="alternative to -m/--model",
     )
-    cmd.add_argument(
-        "--topologies",
-        metavar="topology_filenames",
-        nargs="+",
-        dest="topology_filenames",
-        default=[],
-        help="alternative to -m/--model",
-    )
+    if passive_margins:
+        cmd.add_argument(
+            "--topologies",
+            metavar="topology_filenames",
+            nargs="+",
+            dest="topology_filenames",
+            default=[],
+            help="alternative to -m/--model",
+        )
     cmd.add_argument(
         "--continents-to-contour",
         metavar="continent_filenames",
@@ -190,6 +208,7 @@ def add_parser(parser):
         cmd.add_argument_group("continent contouring"),
         # -r for short, as before. (The other commands' -r is --grid-spacing.)
         point_spacing_flags=("-r", "--contour-point-spacing"),
+        passive_margins=passive_margins,
     )
     cmd.add_argument(
         "-a",
