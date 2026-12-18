@@ -485,24 +485,54 @@ def _contour_for_step_2(
         max_memory_usage_in_gb=max_memory_usage_in_gb,
         **contouring_kwargs,
     )
-    passive_margins = list(contoured["passive_margin_features"])
-    if not passive_margins:
-        raise ValueError(
-            f"Contouring the continents found no passive margins at any of {times} Ma "
-            "for Step 2 to measure distances to: check continent_polygon_features (do they exist "
-            "at those times?) and contouring_kwargs (is "
-            "max_distance_of_subduction_from_active_margin_kms so large that every margin "
-            "is active?)."
-        )
+    time_increment = setup["time_increment"]
     # Each time step's own, so that each step reconstructs only those (rather than every
     # step's, most of them not valid at its time).
-    setup["proximity_features"] = _by_time_index(
-        passive_margins, setup["time_increment"]
+    passive_margins = _by_time_index(
+        contoured["passive_margin_features"], time_increment
     )
+    without = [
+        time
+        for time in times
+        if time_index_at_or_after(time, time_increment) not in passive_margins
+    ]
+    advice = (
+        "check continent_polygon_features (do they exist at those times?) and "
+        "contouring_kwargs (is max_distance_of_subduction_from_active_margin_kms so large "
+        "that every margin is active?)"
+    )
+    if len(without) == len(times):
+        raise ValueError(
+            "Contouring the continents found no passive margins for Step 2 to measure "
+            f"distances to, at any of its {len(times)} time step(s) ({_times_text(times)} "
+            f"Ma): {advice}."
+        )
+    if without:
+        logger.warning(
+            "Step 2: contouring the continents found no passive margins at %d of its %d "
+            "time steps (%s Ma). At those, every ocean point is recorded at the greatest "
+            "distance there is (half the Earth's circumference), raising its mean: %s.",
+            len(without),
+            len(times),
+            _times_text(without),
+            advice,
+        )
+    setup["proximity_features"] = passive_margins
     if contours_as_obstacles:
         setup["continent_obstacle_features"] = _by_time_index(
-            contoured["continent_contour_features"], setup["time_increment"]
+            contoured["continent_contour_features"], time_increment
         )
+
+
+def _times_text(times):
+    """`times`, or the first and last few of many, for a message."""
+    if len(times) <= 6:
+        return ", ".join(f"{time:g}" for time in times)
+    return (
+        ", ".join(f"{time:g}" for time in times[:3])
+        + ", ..., "
+        + ", ".join(f"{time:g}" for time in times[-3:])
+    )
 
 
 def _by_time_index(features, time_increment):

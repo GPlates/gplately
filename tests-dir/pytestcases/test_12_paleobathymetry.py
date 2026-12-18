@@ -5752,11 +5752,12 @@ def test_continents_are_contoured_at_each_step_2_time_step(
 def fake_step_2_contouring(monkeypatch):
     """Step 2 with contouring, an extent and its tasks faked: records what contouring is
     given (``contoured``) and the setup Step 2's tasks would get (``setups``), and sets how
-    far back the extent goes (``oldest``, None for no ocean points)."""
+    far back the extent goes (``oldest``, None for no ocean points) and the times contouring
+    finds passive margins at (``margin_times``, None for all of them)."""
     from gplately.grids import passive_margins as passive_margins_module
     from gplately.grids import distance_grids as distance_grids_module
 
-    fake = argparse.Namespace(contoured={}, setups=[], oldest=23.0)
+    fake = argparse.Namespace(contoured={}, setups=[], oldest=23.0, margin_times=None)
 
     def patch_contouring(function):
         # With the real one's signature, which the contouring options are checked against.
@@ -5773,9 +5774,9 @@ def fake_step_2_contouring(monkeypatch):
         fake.contoured.update(kwargs)
 
         # A feature at each time, valid for its time step, as contouring's are.
-        def at_each_time():
+        def at_each_time(times):
             features = []
-            for time in kwargs["times"]:
+            for time in times:
                 feature = pygplates.Feature()
                 feature.set_valid_time(
                     time + 0.5 * kwargs["time_step"] - 1e-4,
@@ -5785,8 +5786,10 @@ def fake_step_2_contouring(monkeypatch):
             return features
 
         return {
-            "passive_margin_features": at_each_time(),
-            "continent_contour_features": at_each_time(),
+            "passive_margin_features": at_each_time(
+                kwargs["times"] if fake.margin_times is None else fake.margin_times
+            ),
+            "continent_contour_features": at_each_time(kwargs["times"]),
             "subduction_zone_features": [],
             "continent_masks": {},
         }
@@ -5815,6 +5818,7 @@ def fake_step_2_contouring(monkeypatch):
 
 def test_contoured_passive_margins_and_continents_feed_step_2(
     fake_step_2_contouring,
+    gplately_caplog,
     tmp_path,
     synthetic_age_grid_filename,
     gplately_muller_reconstruction_files,
@@ -5890,6 +5894,17 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     assert fake.contoured["times"] == [0.0, 0.5, 1.0, 1.5, 2.0]
     assert fake.contoured["decimal_places_in_time"] == 1
 
+    # Time steps with no passive margins are warned of, and summarised when many.
+    fake.oldest = 23.0
+    fake.margin_times = [0.0, 1.0]
+    with gplately_caplog.at_level("WARNING", logger="gplately"):
+        generate_distance_grids(rotation_model, **common)
+    assert (
+        "no passive margins at 22 of its 24 time steps (2, 3, 4, ..., 21, 22, 23 Ma)"
+        in gplately_caplog.text
+    )
+    fake.margin_times = None
+
     # Contouring that finds no passive margins says so.
     fake.patch_contouring(
         lambda rotation_model, **kwargs: {
@@ -5897,7 +5912,10 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
             "continent_contour_features": [],
         },
     )
-    with pytest.raises(ValueError, match="found no passive margins"):
+    with pytest.raises(
+        ValueError,
+        match=r"any of its 24 time step\(s\) \(0, 1, 2, ..., 21, 22, 23 Ma\)",
+    ):
         generate_distance_grids(rotation_model, **common)
 
     # With no ocean points in any age grid there is nothing to contour, or to measure.
