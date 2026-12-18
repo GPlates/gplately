@@ -27,12 +27,12 @@ from ..lib.paleobathymetry import AGE_DEPTH_MODELS
 from ._common_args import _add_common_arguments, _resolve_age_grid_filenames_and_times
 from .distance_grids import (
     _add_distance_arguments,
-    _find_distance_grids,
     _max_reconstruction_time,
     _resolve_distance_grid_kwargs,
     _resolve_rotation_topology_proximity_files,
     _step_2_contouring_kwargs,
 )
+from .sediment_grids import _find_distance_grids
 
 _logger = logging.getLogger("gplately")
 

@@ -37,6 +37,7 @@ from .commands import (
     reset_feature_type,
     ridge_spreading_rate,
     rotate_grid,
+    sediment_grids,
     subduction_convergence,
 )
 from .ptt import (
@@ -141,6 +142,7 @@ def main():
 
     # add "generate-distance-grids"/"generate-sediment-grids" sub-commands
     distance_grids.add_parser(subparser)
+    sediment_grids.add_parser(subparser)
 
     # add "paleobathymetry" sub-command
     paleobathymetry.add_parser(subparser)
