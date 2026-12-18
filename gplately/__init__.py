@@ -64,8 +64,8 @@ from .grids.simple_paleobathymetry import simple_paleobathymetry
 from .grids.distance_grids import (
     generate_input_points_grid,
     generate_distance_grids,
-    generate_sediment_thickness_grids,
 )
+from .grids.sediment_thickness import generate_sediment_thickness_grids
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
 from .grids.continent_contouring import (
     buffer_and_gap_ramp,

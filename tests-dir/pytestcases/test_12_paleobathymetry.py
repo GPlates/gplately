@@ -47,8 +47,8 @@ from gplately.grids.distance_grids import (
     _upscale_mean_distances,
     generate_distance_grids,
     generate_input_points_grid,
-    generate_sediment_thickness_grids,
 )
+from gplately.grids.sediment_thickness import generate_sediment_thickness_grids
 from gplately.grids.simple_paleobathymetry import simple_paleobathymetry
 from gplately.lib import shortest_path
 from gplately.lib.paleobathymetry import (
@@ -578,8 +578,9 @@ def test_public_api_exports_paleobathymetry():
 
 
 # =============================================================================
-# gplately.grids.distance_grids -- Step 2 (generate_distance_grids) and Step 3's
-# grid-level driver (generate_sediment_thickness_grids)
+# gplately.grids.distance_grids -- Step 2 (generate_distance_grids) -- and
+# gplately.grids.sediment_thickness -- Step 3's grid-level driver
+# (generate_sediment_thickness_grids)
 # =============================================================================
 
 
@@ -3025,7 +3026,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
     monkeypatch, tmp_path
 ):
     """The library checks the output names before it reads a distance grid."""
-    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.grids import sediment_thickness as sediment_thickness_module
 
     times = [0.0, 0.5, 1.0]
     monkeypatch.setattr(
@@ -3037,7 +3038,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
     def fail_if_read(*args, **kwargs):
         raise AssertionError("distance grids were read before the collision was caught")
 
-    monkeypatch.setattr(distance_grids_module, "read_netcdf_grid", fail_if_read)
+    monkeypatch.setattr(sediment_thickness_module, "read_netcdf_grid", fail_if_read)
     # Distinct at the distance grids' one decimal place, so all of them are found.
     for time in times:
         (tmp_path / distance_grid_filename(0.5, time, 1)).write_text("")

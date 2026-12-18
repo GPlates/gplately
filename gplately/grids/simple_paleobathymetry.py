@@ -61,11 +61,8 @@ from .pybacktrack_paleobathymetry import (
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
-from .distance_grids import (
-    _distance_grids,
-    _sample_ages_on_grid,
-    _sediment_thickness_filename,
-)
+from .distance_grids import _distance_grids
+from .sediment_thickness import _sample_ages_on_grid, _sediment_thickness_filename
 
 logger = logging.getLogger("gplately")
 
