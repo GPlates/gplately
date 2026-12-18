@@ -5530,6 +5530,16 @@ def test_step_2_arguments_go_with_computing_step_2(synthetic_age_grid_filename):
             max_reconstruction_time=100.0,
             distance_grids=_flat_distance_grids([0.0]),
         )
+    # Named as the parameter is.
+    with pytest.raises(
+        ValueError, match="^continent_polygon_features is for computing"
+    ):
+        simple_paleobathymetry(
+            rotation_model=None,
+            age_grid_filenames_and_times=pairs,
+            continent_polygon_features="continents.gpml",
+            distance_grids=_flat_distance_grids([0.0]),
+        )
     with pytest.raises(TypeError, match="topological_features is needed"):
         simple_paleobathymetry(
             rotation_model="rotations.rot", age_grid_filenames_and_times=pairs

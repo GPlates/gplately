@@ -325,7 +325,7 @@ def simple_paleobathymetry(
 
     step_2_arguments = {
         "proximity_features": proximity_features,
-        "continent_features": continent_polygon_features,
+        "continent_polygon_features": continent_polygon_features,
         "contouring_kwargs": contouring_kwargs,
         "topological_features": topological_features,
         "proximity_feature_types": proximity_feature_types,
