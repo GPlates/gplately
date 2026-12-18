@@ -241,8 +241,8 @@ def add_parser(parser):
         "does, and measure Step 2's distances to the passive margins found (routing around "
         "the contoured continents, unless --no-route-around-continents): needed for deep "
         "time, beyond about 250 Ma. The polygons are -m/--model's continental polygons (and "
-        "cratons), or --continents. Contoured back as far as Step 2 reconstructs, at "
-        "--time-step, and written to output_dir/ContinentContours",
+        "cratons), or --continents. Contoured at every --time-increment, back as far as "
+        "Step 2 reconstructs, and written to output_dir/ContinentContours",
     )
     cmd.add_argument(
         "--continents",

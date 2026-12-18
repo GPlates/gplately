@@ -212,8 +212,8 @@ great-circle distances, which are much faster but are not what the workflow comp
 ``--contour-continents`` contours the plate model's continental polygons (or
 ``--continents``) through time, as ``gplately generate-passive-margins`` does, and measures
 Step 2's distances to the passive margins found, routing around the contoured continents. They
-are contoured back as far as Step 2 reconstructs, and written to the ``ContinentContours``
-folder. ``generate-passive-margins``'s contouring options apply, its point spacing as
+are contoured at every ``--time-increment``, back as far as Step 2 reconstructs, and written
+to the ``ContinentContours`` folder. ``generate-passive-margins``'s contouring options apply, its point spacing as
 ``--contour-point-spacing``.
 
 👉 deep-time paleobathymetry, contouring the continents with the deep-time buffer/gap ramp
