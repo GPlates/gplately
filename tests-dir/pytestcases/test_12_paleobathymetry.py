@@ -5621,6 +5621,27 @@ def test_pb_reuses_distance_grids_from_an_earlier_run(monkeypatch, tmp_path):
                 ]
             )
         )
+    # Contouring's too, before anything is fetched, and saying so (not that they need
+    # --contour-continents, which is refused here too).
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "_resolve_age_grid_filenames_and_times",
+        lambda args: pytest.fail("fetched"),
+    )
+    with pytest.raises(
+        Exception, match="^--buffer-and-gap-ramp is for computing Step 2"
+    ):
+        paleobathymetry_cmd._run_paleobathymetry(
+            parser.parse_args(
+                [
+                    "paleobathymetry",
+                    str(tmp_path / "out"),
+                    "--distance-grids-dir",
+                    str(tmp_path),
+                    "--buffer-and-gap-ramp",
+                ]
+            )
+        )
 
 
 def test_age_grids_past_the_oldest_time_reconstructed_are_skipped(

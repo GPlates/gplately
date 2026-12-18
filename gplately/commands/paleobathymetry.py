@@ -25,6 +25,7 @@ import pygplates
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
 from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
+from ._contouring_args import _contouring_options_given
 from .distance_grids import (
     _add_distance_arguments,
     _max_reconstruction_time,
@@ -51,8 +52,13 @@ def _run_paleobathymetry(args):
 
 
 def _run_paleobathymetry_in(args, scratch_dir):
-    # The contouring options checked before anything is fetched.
-    contouring_kwargs = _step_2_contouring_kwargs(args)
+    # Checked before anything is fetched: with --distance-grids-dir, that no option of Step
+    # 2's is given (contouring among them), and otherwise the contouring options.
+    if args.distance_grids_dir:
+        _refuse_step_2_options(args)
+        contouring_kwargs = None
+    else:
+        contouring_kwargs = _step_2_contouring_kwargs(args)
 
     age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
         args
@@ -60,25 +66,6 @@ def _run_paleobathymetry_in(args, scratch_dir):
     if args.distance_grids_dir:
         # Step 2's grids from an earlier run: nothing of Step 2's is needed, except the
         # rotations for Step 5.
-        step_2_options = [
-            flag
-            for flag, value in (
-                ("--proximity-features", args.proximity_filenames),
-                ("--proximity-feature-types", args.proximity_feature_types),
-                ("--topologies", args.topology_filenames),
-                ("--continent-obstacles", args.continent_obstacle_filenames),
-                ("--route-around-continents", args.route_around_continents),
-                ("--max-reconstruction-time", args.max_reconstruction_time),
-                ("--contour-continents", args.contour_continents or None),
-                ("--continents-to-contour", args.continents_to_contour_filenames),
-            )
-            if value is not None and value != []
-        ]
-        if step_2_options:
-            raise Exception(
-                f"{', '.join(step_2_options)} {'is' if len(step_2_options) == 1 else 'are'} "
-                "for computing Step 2's distance grids, which --distance-grids-dir replaces."
-            )
         rotation_files = args.rotation_filenames or (
             plate_model.get_rotation_model() if plate_model else None
         )
@@ -166,6 +153,29 @@ def _run_paleobathymetry_in(args, scratch_dir):
         **kwargs,
     )
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")
+
+
+def _refuse_step_2_options(args):
+    """--distance-grids-dir replaces Step 2, so none of its options may be given."""
+    step_2_options = [
+        flag
+        for flag, value in (
+            ("--proximity-features", args.proximity_filenames),
+            ("--proximity-feature-types", args.proximity_feature_types),
+            ("--topologies", args.topology_filenames),
+            ("--continent-obstacles", args.continent_obstacle_filenames),
+            ("--route-around-continents", args.route_around_continents),
+            ("--max-reconstruction-time", args.max_reconstruction_time),
+            ("--contour-continents", args.contour_continents or None),
+            ("--continents-to-contour", args.continents_to_contour_filenames),
+        )
+        if value is not None and value != []
+    ] + _contouring_options_given(args)
+    if step_2_options:
+        raise Exception(
+            f"{', '.join(step_2_options)} {'is' if len(step_2_options) == 1 else 'are'} "
+            "for computing Step 2's distance grids, which --distance-grids-dir replaces."
+        )
 
 
 def add_parser(parser):
