@@ -21,6 +21,7 @@ import logging
 from ..grids.passive_margins import generate_passive_margins
 from ._contouring_args import (
     _add_contouring_command_arguments,
+    _add_passive_margin_arguments,
     _contouring_kwargs,
     _resolve_continent_files,
 )
@@ -92,4 +93,19 @@ def add_parser(parser):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.set_defaults(func=_run_generate_passive_margins)
-    _add_contouring_command_arguments(cmd, passive_margins=True)
+    _add_passive_margin_command_arguments(cmd)
+
+
+def _add_passive_margin_command_arguments(cmd):
+    """'generate-continent-contours''s arguments, and the topologies and the option for finding
+    passive margins in the contours."""
+    contouring = _add_contouring_command_arguments(cmd)
+    cmd.add_argument(
+        "--topologies",
+        metavar="topology_filenames",
+        nargs="+",
+        dest="topology_filenames",
+        default=[],
+        help="alternative to -m/--model",
+    )
+    _add_passive_margin_arguments(contouring)

@@ -80,4 +80,4 @@ def add_parser(parser):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cmd.set_defaults(func=_run_generate_continent_contours)
-    _add_contouring_command_arguments(cmd, passive_margins=False)
+    _add_contouring_command_arguments(cmd)

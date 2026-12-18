@@ -21,6 +21,7 @@ import logging
 from ..grids.distance_grids import generate_distance_grids
 from ._contouring_args import (
     _add_contouring_arguments,
+    _add_passive_margin_arguments,
     _contouring_kwargs,
     _contouring_options_given,
     _resolve_continent_files,
@@ -383,6 +384,7 @@ def _add_distance_arguments(cmd):
         "--contour-continents as well)",
     )
     _add_contouring_arguments(contouring, optional=True)
+    _add_passive_margin_arguments(contouring, optional=True)
 
 
 def add_parser(parser):
