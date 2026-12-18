@@ -214,8 +214,7 @@ time, as ``gplately generate-passive-margins`` does, and measures Step 2's dista
 passive margins found, routing around the contoured continents; ``--continents-to-contour``
 contours files of your own instead. They are contoured at every ``--time-increment``, back as
 far as Step 2 reconstructs, and written to the ``ContinentContours`` folder.
-``generate-passive-margins``'s contouring options apply (with either flag), its point spacing
-as ``--contour-point-spacing``.
+``generate-passive-margins``'s contouring options apply, with either flag.
 
 👉 deep-time paleobathymetry, contouring the continents with the deep-time buffer/gap ramp
 
