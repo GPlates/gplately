@@ -54,7 +54,7 @@ from .data_server import DataServer
 from .raster import Raster
 from .lib.paleobathymetry import (
     AGE_DEPTH_MODELS,
-    DUTKIEWICZ_2017_SEDIMENT_THICKNESS,
+    DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS,
     age_to_basement_depth,
     dutkiewicz_2017_sediment_thickness,
     sediment_isostatic_correction,
@@ -195,7 +195,7 @@ __all__ = [
     # constants
     "EARTH_RADIUS",
     "AGE_DEPTH_MODELS",
-    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS",
+    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
 ]
 
 

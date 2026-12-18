@@ -46,7 +46,7 @@ Steps 3 and 4 -- sediment thickness, and its isostatic correction:
 
    gplately.generate_sediment_thickness_grids
    gplately.dutkiewicz_2017_sediment_thickness
-   gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS
+   gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS
    gplately.sediment_isostatic_correction
    gplately.paleobathymetry
 

@@ -356,7 +356,7 @@ def test_dutkiewicz_constants_are_the_originals():
     code below to tell from rounding differences.
     """
     original = _ORIGINAL_SEDIMENT_THICKNESS_CONFIG
-    ours = gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS
+    ours = gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS
     assert ours["max_age"] == original["max_age"]
     assert ours["mean_age"] == original["mean_age"]
     assert ours["mean_distance_km"] == original["mean_distance"]
@@ -568,7 +568,7 @@ def test_everything_in_all_actually_exists():
 def test_public_api_exports_paleobathymetry():
     for name in (
         "AGE_DEPTH_MODELS",
-        "DUTKIEWICZ_2017_SEDIMENT_THICKNESS",
+        "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
         "age_to_basement_depth",
         "dutkiewicz_2017_sediment_thickness",
         "sediment_isostatic_correction",

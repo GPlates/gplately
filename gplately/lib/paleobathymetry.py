@@ -42,7 +42,7 @@ import numpy as np
 
 __all__ = [
     "AGE_DEPTH_MODELS",
-    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS",
+    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
     "age_to_basement_depth",
     "dutkiewicz_2017_sediment_thickness",
     "sediment_isostatic_correction",
@@ -211,7 +211,7 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
 #: Dutkiewicz, A., Müller, R.D., Wang, X., O'Callaghan, S., Cannon, J. & Wright, N.M. (2017).
 #: Predicting sediment thickness on vanished ocean crust since 200 Ma. *Geochemistry,
 #: Geophysics, Geosystems*, 18, 4586-4603.
-DUTKIEWICZ_2017_SEDIMENT_THICKNESS = {
+DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS = {
     "mean_age": 61.18406823,
     "mean_distance_km": 1835.28118479,
     "variance_age": 1934.6999014,
@@ -236,15 +236,17 @@ DUTKIEWICZ_2017_SEDIMENT_THICKNESS = {
 def dutkiewicz_2017_sediment_thickness(
     age,
     distance_to_margin_km,
-    mean_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["mean_age"],
-    mean_distance_km=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["mean_distance_km"],
-    variance_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["variance_age"],
-    variance_distance_km2=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["variance_distance_km2"],
-    polynomial_coefficients=DUTKIEWICZ_2017_SEDIMENT_THICKNESS[
+    mean_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS["mean_age"],
+    mean_distance_km=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS["mean_distance_km"],
+    variance_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS["variance_age"],
+    variance_distance_km2=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS[
+        "variance_distance_km2"
+    ],
+    polynomial_coefficients=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS[
         "polynomial_coefficients"
     ],
-    max_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["max_age"],
-    max_distance_km=DUTKIEWICZ_2017_SEDIMENT_THICKNESS["max_distance_km"],
+    max_age=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS["max_age"],
+    max_distance_km=DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS["max_distance_km"],
 ):
     """dutkiewicz_2017_sediment_thickness(age, distance_to_margin_km, mean_age=..., mean_distance_km=..., variance_age=..., variance_distance_km2=..., polynomial_coefficients=..., max_age=..., max_distance_km=...)
 
@@ -255,9 +257,9 @@ def dutkiewicz_2017_sediment_thickness(
     sediment thickness to standardised seafloor age and standardised distance to the nearest
     passive continental margin (older, nearer-margin crust has thicker sediment cover). Its
     constants default to the published ones, in
-    :data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`, which explains them; give others to
-    use a relationship refitted to a different present-day age grid or sediment-thickness
-    dataset.
+    :data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`, which explains them;
+    give others to use a relationship refitted to a different present-day age grid or
+    sediment-thickness dataset.
 
     Parameters
     ----------
@@ -270,28 +272,29 @@ def dutkiewicz_2017_sediment_thickness(
         :func:`gplately.generate_distance_grids`).
     mean_age : float, optional
         The mean seafloor age (Ma) that standardises the ages. Defaults to the published value
-        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
     mean_distance_km : float, optional
         The mean distance (km) that standardises the distances. Defaults to the published value
-        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
     variance_age : float, optional
         The variance of the seafloor ages (Ma²) that standardises them. Defaults to the
-        published value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        published value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
     variance_distance_km2 : float, optional
         The variance of the distances (km²) that standardises them. Defaults to the published
-        value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
     polynomial_coefficients : sequence of float, optional
         The ten coefficients of the degree-3 polynomial in standardised age and distance.
-        Default to the published values (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`,
-        which says what each multiplies).
+        Default to the published values
+        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`, which says what each
+        multiplies).
     max_age : float or None, optional
         An age above this (Ma) is clamped to it before standardising, since the fit is only
         meaningful within the range it was fitted over. ``None`` does not clamp ages. Defaults
-        to the published value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        to the published value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
     max_distance_km : float or None, optional
         A distance above this (km) is clamped to it, likewise. ``None`` does not clamp
         distances. Defaults to the published value
-        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS`).
+        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
 
     Returns
     -------
