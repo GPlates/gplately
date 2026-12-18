@@ -61,7 +61,7 @@ from .lib.paleobathymetry import (
     paleobathymetry,
 )
 from .grids.simple_paleobathymetry import simple_paleobathymetry
-from .grids.sediment_thickness import (
+from .grids.distance_grids import (
     generate_input_points_grid,
     generate_distance_grids,
     generate_sediment_thickness_grids,

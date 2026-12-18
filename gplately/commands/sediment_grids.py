@@ -24,7 +24,7 @@ from ..grids._utils import (
     distance_grid_filename,
     resolve_decimal_places_in_time,
 )
-from ..grids.sediment_thickness import generate_sediment_thickness_grids
+from ..grids.distance_grids import generate_sediment_thickness_grids
 from ._common_args import _add_common_arguments, _resolve_age_grid_filenames_and_times
 
 _logger = logging.getLogger("gplately")

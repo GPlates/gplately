@@ -25,7 +25,7 @@ optionally Step 5, over a series of seafloor-age grids:
 * Steps 1, 3 and 4 apply the formulas in :mod:`gplately.lib.paleobathymetry` -- seafloor age
   -> basement depth, age and distance to a passive margin -> sediment thickness, and the
   combination of the two into paleobathymetry, corrected for sediment loading.
-* Step 2 calls :mod:`gplately.grids.sediment_thickness` (`gplately#445
+* Step 2 calls :mod:`gplately.grids.distance_grids` (`gplately#445
   <https://github.com/GPlates/gplately/issues/445>`__) for each ocean point's lifetime-mean
   distance to the nearest passive continental margin, which Step 3 needs.
 * Step 5 calls :mod:`gplately.grids.pybacktrack_paleobathymetry` (`gplately#447
@@ -61,7 +61,7 @@ from .pybacktrack_paleobathymetry import (
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
-from .sediment_thickness import (
+from .distance_grids import (
     _distance_grids,
     _sample_ages_on_grid,
     _sediment_thickness_filename,

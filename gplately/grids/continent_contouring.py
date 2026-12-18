@@ -19,7 +19,7 @@
 
 The core that its uses share: :func:`gplately.generate_passive_margins` splits the contours
 into passive margins (``passive_margins.py``), and Step 2 measures distances to those
-(``sediment_thickness.py``). It drives gplately's continent-contouring engine
+(``distance_grids.py``). It drives gplately's continent-contouring engine
 (:class:`gplately.ContinentContouring`) through time, in the options' units (km and km², and
 functions of time), and makes each time's contours features valid for that time step.
 

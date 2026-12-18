@@ -19,7 +19,7 @@
 
 A port of EarthByte's `predicting-sediment-thickness
 <https://github.com/EarthByte/predicting-sediment-thickness>`__ ``shortest_path.py``, used by
-:mod:`gplately.grids.sediment_thickness` (`gplately#445
+:mod:`gplately.grids.distance_grids` (`gplately#445
 <https://github.com/GPlates/gplately/issues/445>`__) to route distances *around* continents
 (rather than a great-circle straight line) when a straight line would otherwise cut through
 land -- see that module's ``continent_obstacle_features`` argument, and its docstring for why

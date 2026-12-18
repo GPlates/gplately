@@ -18,7 +18,7 @@
 import argparse
 import logging
 
-from ..grids.sediment_thickness import generate_distance_grids
+from ..grids.distance_grids import generate_distance_grids
 from ._contouring_args import (
     _add_contouring_arguments,
     _contouring_kwargs,

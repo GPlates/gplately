@@ -42,7 +42,7 @@ from gplately.grids.pybacktrack_paleobathymetry import (
     merge_pybacktrack_paleobathymetry,
     ocean_age_to_depth_function,
 )
-from gplately.grids.sediment_thickness import (
+from gplately.grids.distance_grids import (
     _check_proximity_features,
     _upscale_mean_distances,
     generate_distance_grids,
@@ -578,7 +578,7 @@ def test_public_api_exports_paleobathymetry():
 
 
 # =============================================================================
-# gplately.grids.sediment_thickness -- Step 2 (generate_distance_grids) and Step 3's
+# gplately.grids.distance_grids -- Step 2 (generate_distance_grids) and Step 3's
 # grid-level driver (generate_sediment_thickness_grids)
 # =============================================================================
 
@@ -1382,10 +1382,10 @@ def test_distances_computed_in_worker_processes_equal_those_computed_here(
     gplately_muller_static_geometries,
     synthetic_age_grid_filename,
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     # One age grid per task, so two age grids make two tasks, one for each process.
-    monkeypatch.setattr(sediment_thickness_module, "_MIN_AGE_GRIDS_PER_TASK", 1)
+    monkeypatch.setattr(distance_grids_module, "_MIN_AGE_GRIDS_PER_TASK", 1)
     kwargs = _distance_grids_kwargs(
         gplately_muller_reconstruction_files,
         gplately_muller_static_geometries,
@@ -1429,7 +1429,7 @@ def test_task_memory_is_measured_where_it_is_built(
     gplately_muller_static_geometries,
     synthetic_age_grid_filename,
 ):
-    from gplately.grids.sediment_thickness import _measure_task_memory
+    from gplately.grids.distance_grids import _measure_task_memory
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     coastlines, _, cobs = gplately_muller_static_geometries
@@ -1462,7 +1462,7 @@ def test_worker_processes_are_given_absolute_age_grid_paths(
     """Workers keep the working directory they started in, which can since have changed."""
     import shutil
 
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     shutil.copy(synthetic_age_grid_filename, tmp_path / "age.nc")
     monkeypatch.chdir(tmp_path)
@@ -1473,7 +1473,7 @@ def test_worker_processes_are_given_absolute_age_grid_paths(
         num_points = generate_input_points_grid(setup["point_spacing"])[2].size
         return [(f, t, np.full(num_points, np.nan)) for f, t in age_grids]
 
-    monkeypatch.setattr(sediment_thickness_module, "_distance_task", fake_task)
+    monkeypatch.setattr(distance_grids_module, "_distance_task", fake_task)
     kwargs = _distance_grids_kwargs(
         gplately_muller_reconstruction_files,
         gplately_muller_static_geometries,
@@ -1564,7 +1564,7 @@ def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
 def _plan(
     point_counts, max_workers, budget_gb, fixed_gb=0.5, held=126, step=700, **kwargs
 ):
-    from gplately.grids.sediment_thickness import _plan_distance_tasks
+    from gplately.grids.distance_grids import _plan_distance_tasks
 
     return _plan_distance_tasks(
         point_counts, max_workers, budget_gb * 1e9, fixed_gb * 1e9, held, step, **kwargs
@@ -1624,7 +1624,7 @@ def test_each_age_grids_result_counts_twice_against_its_task():
 
 
 def test_grids_kept_for_the_caller_come_out_of_the_budget(monkeypatch):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
     from gplately.utils import compute_resources
 
     monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
@@ -1633,7 +1633,7 @@ def test_grids_kept_for_the_caller_come_out_of_the_budget(monkeypatch):
     output_points = 3601 * 1801
 
     def budget(kept):
-        plan, _ = sediment_thickness_module._choose_distance_tasks(
+        plan, _ = distance_grids_module._choose_distance_tasks(
             {}, counts, 1, 20.0, 1000, output_points, kept_output_grids=kept
         )
         return plan.budget_bytes
@@ -1642,7 +1642,7 @@ def test_grids_kept_for_the_caller_come_out_of_the_budget(monkeypatch):
 
 
 def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
     from gplately.utils import compute_resources
 
     measured = []
@@ -1652,19 +1652,19 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
         # 0.4 GB of fixed cost; 120 and 650 bytes per point.
         return (1e9, 1.4e9, 120.0, 650.0)
 
-    monkeypatch.setattr(sediment_thickness_module, "_measure_task_memory", fake_measure)
+    monkeypatch.setattr(distance_grids_module, "_measure_task_memory", fake_measure)
     monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
     counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
 
     # Plenty of memory: the generous estimate does not limit the plan, so nothing is measured.
-    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+    plan, tasks = distance_grids_module._choose_distance_tasks(
         {}, counts, 1, 64.0, num_points=260_000, num_output_points=0
     )
     assert measured == []
     assert (plan.batch_size, len(tasks)) == (30, 1)
 
     # 1.5 GB: the generous estimate (2.5 GB per task) would not fit; measured, it does.
-    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+    plan, tasks = distance_grids_module._choose_distance_tasks(
         {}, counts, 1, 1.5, num_points=260_000, num_output_points=0
     )
     assert measured == ["age_0.nc"]
@@ -1678,17 +1678,17 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
 def test_step_2_warns_when_even_one_age_grid_on_one_process_may_not_fit(
     monkeypatch, gplately_caplog
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
     from gplately.utils import compute_resources
 
     monkeypatch.setattr(
-        sediment_thickness_module,
+        distance_grids_module,
         "_measure_task_memory",
         lambda setup, filename, time: (1e9, 1.4e9, 120.0, 650.0),
     )
     monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
     counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(3)]
-    plan, tasks = sediment_thickness_module._choose_distance_tasks(
+    plan, tasks = distance_grids_module._choose_distance_tasks(
         {}, counts, 1, 0.1, num_points=260_000, num_output_points=0
     )
     assert not plan.fits
@@ -3025,7 +3025,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
     monkeypatch, tmp_path
 ):
     """The library checks the output names before it reads a distance grid."""
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     times = [0.0, 0.5, 1.0]
     monkeypatch.setattr(
@@ -3037,7 +3037,7 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
     def fail_if_read(*args, **kwargs):
         raise AssertionError("distance grids were read before the collision was caught")
 
-    monkeypatch.setattr(sediment_thickness_module, "read_netcdf_grid", fail_if_read)
+    monkeypatch.setattr(distance_grids_module, "read_netcdf_grid", fail_if_read)
     # Distinct at the distance grids' one decimal place, so all of them are found.
     for time in times:
         (tmp_path / distance_grid_filename(0.5, time, 1)).write_text("")
@@ -4260,7 +4260,7 @@ def test_target_unreachable_when_completely_enclosed():
 
 
 # =============================================================================
-# gplately.commands.{paleobathymetry,sediment_thickness,passive_margins} -- CLI
+# gplately.commands.{paleobathymetry,distance_grids,sediment_grids,passive_margins} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',
 # 'generate-sediment-grids'/'gsg' and 'generate-passive-margins'/'gpm' (#463). These are
 # fast and offline: they parse arguments without running the commands.
@@ -5305,7 +5305,7 @@ def test_the_default_proximity_features_are_the_passive_margins_shipped():
 def test_distance_grids_measure_to_the_shipped_passive_margins_by_default(
     monkeypatch, synthetic_age_grid_filename, gplately_muller_reconstruction_files
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     checked = []
@@ -5317,7 +5317,7 @@ def test_distance_grids_measure_to_the_shipped_passive_margins_by_default(
         checked.append(len(features))
         raise Stop
 
-    monkeypatch.setattr(sediment_thickness_module, "_check_proximity_features", record)
+    monkeypatch.setattr(distance_grids_module, "_check_proximity_features", record)
     with pytest.raises(Stop):
         generate_distance_grids(
             rotation_model,
@@ -5331,7 +5331,7 @@ def test_step_2_finds_the_oldest_time_its_topologies_resolve(
     gplately_muller_reconstruction_files,
 ):
     """Muller et al. (2019)'s topologies stop at about 250 Ma."""
-    from gplately.grids.sediment_thickness import _oldest_time_topologies_resolve
+    from gplately.grids.distance_grids import _oldest_time_topologies_resolve
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     topologies = list(topology_features)
@@ -5362,11 +5362,11 @@ def test_step_2_reconstructs_no_further_back_than_its_topologies(
     applied,
 ):
     """Past them the points would stop moving, and every step would add to their means."""
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     monkeypatch.setattr(
-        sediment_thickness_module,
+        distance_grids_module,
         "_oldest_time_topologies_resolve",
         lambda *args: 5.0,
     )
@@ -5379,7 +5379,7 @@ def test_step_2_reconstructs_no_further_back_than_its_topologies(
         applied_times.append(setup["max_reconstruction_time"])
         raise Stop
 
-    monkeypatch.setattr(sediment_thickness_module, "_choose_distance_tasks", record)
+    monkeypatch.setattr(distance_grids_module, "_choose_distance_tasks", record)
     with pytest.raises(Stop):
         generate_distance_grids(
             rotation_model,
@@ -5606,13 +5606,13 @@ def test_age_grids_past_the_oldest_time_reconstructed_are_skipped(
     monkeypatch, synthetic_age_grid_filename, gplately_muller_reconstruction_files
 ):
     """Rather than written as grids of NaN, so that Step 5 is refused up front."""
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     monkeypatch.setattr(
-        sediment_thickness_module, "_oldest_time_topologies_resolve", lambda *args: 5.0
+        distance_grids_module, "_oldest_time_topologies_resolve", lambda *args: 5.0
     )
-    skipped, grids = sediment_thickness_module._distance_grids(
+    skipped, grids = distance_grids_module._distance_grids(
         rotation_model,
         topological_features=topology_features,
         age_grid_filenames_and_times=[
@@ -5630,15 +5630,15 @@ def test_the_default_proximity_features_are_said_not_to_reach_deep_time(
     synthetic_age_grid_filename,
     gplately_muller_reconstruction_files,
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     monkeypatch.setattr(
-        sediment_thickness_module, "_oldest_time_topologies_resolve", lambda *args: None
+        distance_grids_module, "_oldest_time_topologies_resolve", lambda *args: None
     )
     for time, warned in ((0.0, False), (260.0, True)):
         gplately_caplog.clear()
-        _, grids = sediment_thickness_module._distance_grids(
+        _, grids = distance_grids_module._distance_grids(
             rotation_model,
             topological_features=topology_features,
             age_grid_filenames_and_times=[(synthetic_age_grid_filename, time)],
@@ -5701,7 +5701,7 @@ class _Extent:
 def test_continents_are_contoured_at_each_step_2_time_step(
     time_increment, time_range, times
 ):
-    from gplately.grids.sediment_thickness import _contour_times
+    from gplately.grids.distance_grids import _contour_times
 
     assert _contour_times(_Extent(time_range), time_increment) == pytest.approx(times)
 
@@ -5712,7 +5712,7 @@ def fake_step_2_contouring(monkeypatch):
     given (``contoured``) and the setup Step 2's tasks would get (``setups``), and sets how
     far back the extent goes (``oldest``, None for no ocean points)."""
     from gplately.grids import passive_margins as passive_margins_module
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     fake = argparse.Namespace(contoured={}, setups=[], oldest=23.0)
 
@@ -5737,7 +5737,7 @@ def fake_step_2_contouring(monkeypatch):
         }
 
     def extent(rotation_model, topological_features, age_grid_filenames_and_times, *_):
-        return sediment_thickness_module._Step2Extent(
+        return distance_grids_module._Step2Extent(
             [],
             (
                 [(filename, time, 1) for filename, time in age_grid_filenames_and_times]
@@ -5753,10 +5753,8 @@ def fake_step_2_contouring(monkeypatch):
         return argparse.Namespace(num_workers=1), []
 
     patch_contouring(contour)
-    monkeypatch.setattr(sediment_thickness_module, "_step_2_extent_of", extent)
-    monkeypatch.setattr(
-        sediment_thickness_module, "_choose_distance_tasks", choose_tasks
-    )
+    monkeypatch.setattr(distance_grids_module, "_step_2_extent_of", extent)
+    monkeypatch.setattr(distance_grids_module, "_choose_distance_tasks", choose_tasks)
     return fake
 
 
@@ -5766,7 +5764,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     synthetic_age_grid_filename,
     gplately_muller_reconstruction_files,
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     fake = fake_step_2_contouring
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
@@ -5812,9 +5810,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     # Contouring waits until the first grid is asked for: after the checks, and after the
     # age grids Step 2 skips are known (so a caller can stop first, as Step 5 does).
     fake.contoured.clear()
-    _, distance_grids = sediment_thickness_module._distance_grids(
-        rotation_model, **common
-    )
+    _, distance_grids = distance_grids_module._distance_grids(rotation_model, **common)
     assert not fake.contoured
     assert list(distance_grids) == []
     assert fake.contoured
@@ -5950,12 +5946,12 @@ def test_contouring_replaces_step_2s_proximity_features_and_obstacles(
 def test_contouring_options_are_checked_before_any_work(
     monkeypatch, synthetic_age_grid_filename, contouring_kwargs, error, message
 ):
-    from gplately.grids import sediment_thickness as sediment_thickness_module
+    from gplately.grids import distance_grids as distance_grids_module
 
     def fail(*args, **kwargs):
         raise AssertionError("work started")
 
-    monkeypatch.setattr(sediment_thickness_module, "_step_2_extent_of", fail)
+    monkeypatch.setattr(distance_grids_module, "_step_2_extent_of", fail)
     with pytest.raises(error, match=message):
         simple_paleobathymetry(
             rotation_model="rotations.rot",
