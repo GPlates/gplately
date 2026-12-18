@@ -238,7 +238,7 @@ def _step_2_contouring_kwargs(args):
     Checked before anything is fetched: the options need contouring, their values must be
     valid, and the options contouring replaces must not be given.
     """
-    if not (args.contour_continents or args.continent_filenames):
+    if not (args.contour_continents or args.continents_to_contour_filenames):
         given = _contouring_options_given(args)
         if given:
             raise Exception(
@@ -616,9 +616,9 @@ def _add_distance_arguments(cmd):
     )
     contouring.add_argument(
         "--continents-to-contour",
-        metavar="continent_filenames",
+        metavar="continents_to_contour_filenames",
         nargs="+",
-        dest="continent_filenames",
+        dest="continents_to_contour_filenames",
         default=[],
         help="contour these continental polygon (or craton) file(s) instead (no need for "
         "--contour-continents as well)",

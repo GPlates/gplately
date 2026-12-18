@@ -224,13 +224,13 @@ def _buffer_and_gap(args):
 
 def _resolve_continent_files(args, plate_model):
     """--continents-to-contour, or the plate model's continental polygons (and Cratons)."""
-    continent_files = args.continent_filenames or (
+    continent_files = args.continents_to_contour_filenames or (
         plate_model.get_layer("ContinentalPolygons", return_none_if_not_exist=True)
         if plate_model
         else None
     )
     if (
-        not args.continent_filenames
+        not args.continents_to_contour_filenames
         and continent_files
         and "Cratons" in plate_model.get_avail_layers()
     ):

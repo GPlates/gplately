@@ -71,7 +71,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
                 ("--route-around-continents", args.route_around_continents),
                 ("--max-reconstruction-time", args.max_reconstruction_time),
                 ("--contour-continents", args.contour_continents or None),
-                ("--continents-to-contour", args.continent_filenames),
+                ("--continents-to-contour", args.continents_to_contour_filenames),
             )
             if value is not None and value != []
         ]

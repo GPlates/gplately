@@ -4669,7 +4669,7 @@ def test_generate_passive_margins_parser_defaults():
     assert args.max_memory_usage_in_gb is None
     assert args.rotation_filenames == []
     assert args.topology_filenames == []
-    assert args.continent_filenames == []
+    assert args.continents_to_contour_filenames == []
     assert args.min_time == 0
     assert args.max_time == 100
     assert args.time_step == 1
@@ -4727,7 +4727,7 @@ def test_generate_passive_margins_parser_all_flags():
     assert args.plate_model_repo == "my-repo"
     assert args.rotation_filenames == ["a.rot"]
     assert args.topology_filenames == ["topo.gpml"]
-    assert args.continent_filenames == ["continents.gpml"]
+    assert args.continents_to_contour_filenames == ["continents.gpml"]
     assert args.min_time == 0
     assert args.max_time == 200
     assert args.time_step == 10

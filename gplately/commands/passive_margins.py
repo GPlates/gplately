@@ -162,9 +162,9 @@ def _add_contouring_command_arguments(cmd, *, passive_margins):
         )
     cmd.add_argument(
         "--continents-to-contour",
-        metavar="continent_filenames",
+        metavar="continents_to_contour_filenames",
         nargs="+",
-        dest="continent_filenames",
+        dest="continents_to_contour_filenames",
         default=[],
         help="continental polygon (or craton) file(s) to contour; alternative to -m/--model",
     )
