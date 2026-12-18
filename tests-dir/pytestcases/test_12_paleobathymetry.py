@@ -6027,6 +6027,14 @@ def test_a_missing_continents_file_is_reported_before_the_age_grids_are_read(
     assert not (tmp_path / "out").exists()
 
 
+def test_times_in_messages_are_told_apart():
+    from gplately.grids.distance_grids import _times_text
+
+    assert _times_text([1234.0, 1234.125, 1234.25]) == "1234, 1234.125, 1234.25"
+    assert _times_text([3 * 0.1]) == "0.3"
+    assert _times_text([float(time) for time in range(10)]) == "0, 1, 2, ..., 7, 8, 9"
+
+
 def test_simple_paleobathymetry_passes_contouring_to_step_2(
     monkeypatch, tmp_path, synthetic_age_grid_filename
 ):

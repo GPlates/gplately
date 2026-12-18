@@ -510,13 +510,15 @@ def _contour_for_step_2(
 
 
 def _times_text(times):
-    """`times`, or the first and last few of many, for a message."""
+    """`times`, or the first and last few of many, for a message. (To 10 significant digits:
+    enough for any time step's, and not a multiple's float error, as 0.30000000000000004.)
+    """
     if len(times) <= 6:
-        return ", ".join(f"{time:g}" for time in times)
+        return ", ".join(f"{time:.10g}" for time in times)
     return (
-        ", ".join(f"{time:g}" for time in times[:3])
+        ", ".join(f"{time:.10g}" for time in times[:3])
         + ", ..., "
-        + ", ".join(f"{time:g}" for time in times[-3:])
+        + ", ".join(f"{time:.10g}" for time in times[-3:])
     )
 
 
