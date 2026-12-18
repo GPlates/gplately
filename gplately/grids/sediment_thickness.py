@@ -388,23 +388,6 @@ def _oldest_time_topologies_resolve(
     return first * time_increment
 
 
-# generate_passive_margins()'s parameters that Step 2 sets from its own.
-_CONTOURING_ARGUMENTS_SET_HERE = frozenset(
-    {
-        "rotation_model",
-        "continent_features",
-        "topological_features",
-        "times",
-        "time_step",
-        "anchor_plate_id",
-        "output_directory",
-        "decimal_places_in_time",
-        "nprocs",
-        "max_memory_usage_in_gb",
-    }
-)
-
-
 def _check_contouring_arguments(
     contouring_kwargs,
     *,
@@ -430,13 +413,9 @@ def _check_contouring_arguments(
             f"{', '.join(given)} cannot be given with continent_features: the "
             "contoured passive margins and continents take their place."
         )
-    set_here = sorted(set(contouring_kwargs or {}) & _CONTOURING_ARGUMENTS_SET_HERE)
-    if set_here:
-        raise TypeError(
-            f"contouring_kwargs cannot set {', '.join(set_here)}: Step 2 sets them from "
-            "its own parameters."
-        )
-    # Its keys and values, now rather than when contouring starts.
+    # Its keys (only the contouring options: Step 2 sets the rest of
+    # generate_passive_margins()'s parameters from its own) and values, now rather than when
+    # contouring starts.
     _checked_contouring_options(contouring_kwargs or {})
 
 
@@ -1408,12 +1387,14 @@ def generate_distance_grids(
         later run can reuse them by giving them as `proximity_features` and
         `continent_obstacle_features`.
     contouring_kwargs : dict, optional
-        Options for :func:`gplately.generate_passive_margins`, with `continent_features`:
-        its thresholds (any of which can vary with time), ``point_spacing_degrees``,
-        ``buffer_and_gap_distance_kms`` (:func:`gplately.buffer_and_gap_ramp`, say) and so
-        on. Not those set from this function's own parameters (the rotations, topologies,
-        times, anchor plate, output, processes and memory limit): giving them is a
-        `TypeError`.
+        Contouring options for :func:`gplately.generate_passive_margins`, with
+        `continent_features`: ``point_spacing_degrees``, ``area_threshold_square_kms``,
+        ``buffer_and_gap_distance_kms`` (:func:`gplately.buffer_and_gap_ramp`, say),
+        ``polygon_buffer_and_gap_distance_kms``, ``exclusion_area_threshold_square_kms``,
+        ``separation_distance_threshold_radians`` and
+        ``max_distance_of_subduction_from_active_margin_kms`` (the thresholds can vary with
+        time). Its other parameters (the rotations, topologies, times, anchor plate, output,
+        processes and memory limit) are set from this function's own.
     contours_as_obstacles : bool, default: True
         With `continent_features`, route distances around the contoured continents (and
         `plate_boundary_obstacle_feature_types`), as the original does by default. ``False``
@@ -1487,8 +1468,7 @@ def generate_distance_grids(
         is given without it or has an invalid value, or if contouring finds no passive
         margins.
     TypeError
-        If `contouring_kwargs` has a key :func:`gplately.generate_passive_margins` does not
-        take, or one set from this function's own parameters.
+        If `contouring_kwargs` has a key that is not one of the contouring options.
     """
     if not return_grids and not output_directory:
         raise ValueError(

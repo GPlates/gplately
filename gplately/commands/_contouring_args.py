@@ -24,9 +24,9 @@ and 'paleobathymetry' do so as part of Step 2. Their defaults are the library's.
 import inspect
 import logging
 
+from ..grids.continent_contouring import buffer_and_gap_ramp
 from ..grids.passive_margins import (
     _checked_contouring_options,
-    buffer_and_gap_ramp,
     generate_passive_margins,
 )
 

@@ -29,9 +29,9 @@ this descends from the *simple_paleobathymetry* version rather than that one: it
 contour by walking ``get_points()`` where ``create_passive_margins.py`` walks
 ``get_segments()``, and it inherits bug fixes the other had not had applied. Some behaviour
 *is* taken from ``create_passive_margins.py``, which the ancestor lacks: the valid-time
-epsilon below, the ``subduction_zone_features`` output, thresholds that can be functions of
+epsilon (in ``continent_contouring.py``), the ``subduction_zone_features`` output, thresholds that can be functions of
 time (and the buffer/gap of continent or polygon), and a buffer/gap per continental polygon.
-The ancestor's own opt-in buffer/gap ramp is :func:`buffer_and_gap_ramp`. The
+The ancestor's own opt-in buffer/gap ramp is :func:`gplately.buffer_and_gap_ramp`. The
 parameter defaults here likewise follow the `paleobathymetry-workflow
 <https://github.com/EarthByte/paleobathymetry-workflow>`__ set that
 *simple_paleobathymetry* adopted (0.25 degree spacing, no area threshold, an
@@ -52,51 +52,38 @@ margins that existed in the past but not at present day.
 * :func:`passive_margin_polylines` -- split one continent-contour polyline into its
   passive-margin segments (the core "use case" logic).
 * :func:`generate_passive_margins` -- the full driver: contour continents through time and
-  split each contour, using :class:`gplately.ContinentContouring`.
-* :func:`buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's
-  assembly, for deep-time runs.
+  split each contour. The contouring through time is ``continent_contouring.py``'s, which
+  :func:`gplately.buffer_and_gap_ramp` is from too.
 """
 
 import inspect
-import itertools
 import logging
 import math
 import os
 
-import numpy as np
 import pygplates
 
-from ._grids import write_netcdf_grid
-from ._utils import (
-    DEFAULT_DECIMAL_PLACES_IN_TIME,
-    check_times_are_distinct_in_filenames,
-    format_time_in_filename,
-    resolve_decimal_places_in_time,
+from .continent_contouring import (
+    _CONTOUR_OPTIONS,
+    _contour_through_time,
+    _contourer_kwargs,
+    _snapshot,
 )
-from ..ptt.continent_contours import ContinentContouring
 
 logger = logging.getLogger("gplately")
-
-# Subtracted from each feature's begin time so that a feature covering one time slice ends
-# just before the next slice's feature begins. Taken from continent-contouring's
-# create_passive_margins.py, which does this in three places; the ancestor this module
-# otherwise follows (simple_paleobathymetry's generate_continent_contours.py) has no
-# equivalent, so this is adopted from the sibling rather than restored from the ancestor. Without it the slices share their boundary
-# instant and every feature overlaps its neighbour there, which shows up in GPlates as two
-# sets of margins drawn on top of each other at every interval boundary.
-_VALID_TIME_EPSILON = 1e-4
 
 __all__ = [
     "passive_margin_polylines",
     "generate_passive_margins",
-    "buffer_and_gap_ramp",
 ]
 
-# A contouring process's memory, generously: measured with Muller et al. (2019) at 0.25 degree
-# spacing, a process peaks at about 0.6 GB -- about 0.3 GB for Python, gplately and the
-# features, and 170 bytes per point of the contouring grid. Used only to cap how many run.
-_CONTOUR_PROCESS_BYTES = int(1e9)
-_CONTOUR_BYTES_PER_GRID_POINT = 250
+# The options that shape the contours and the passive margins: what a caller that sets the
+# rest of generate_passive_margins()'s parameters from its own (Step 2, say) lets its callers
+# give it.
+_CONTOURING_OPTIONS = (
+    *_CONTOUR_OPTIONS,
+    "max_distance_of_subduction_from_active_margin_kms",
+)
 
 
 def passive_margin_polylines(
@@ -253,8 +240,8 @@ def generate_passive_margins(
         function takes the time (Ma), and optionally the contoured continent
         (:class:`gplately.ContouredContinent`), and optionally a list of
         the ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (whose features give
-        their plate IDs). :func:`buffer_and_gap_ramp` makes one that ramps down through Pangea's
-        assembly, for deep-time runs.
+        their plate IDs). :func:`gplately.buffer_and_gap_ramp` makes one that ramps down
+        through Pangea's assembly, for deep-time runs.
     polygon_buffer_and_gap_distance_kms : float or callable, optional
         Expand each continental polygon instead, by this distance, before contouring. A
         function takes the time (Ma), and optionally the polygon (a
@@ -287,8 +274,9 @@ def generate_passive_margins(
         ``continent_mask_<time>.nc`` per time (a global grid, 1.0 where continental crust, 0.0
         elsewhere, at `point_spacing_degrees` resolution).
     decimal_places_in_time : int, optional
-        Decimal places of the reconstruction time in the ``continent_mask_<time>.nc`` filenames. Defaults to 0,
-        reproducing the filenames of the workflow this was ported from. Times that are not
+        Decimal places of the reconstruction time in the ``continent_mask_<time>.nc``
+        filenames. Defaults to 0, reproducing the filenames of the workflow this was ported
+        from. Times that are not
         distinct at this resolution would overwrite each other, so a clash raises
         `ValueError` rather than silently discarding grids -- raise this value when using a
         fractional time step. It is the same rule as pyBacktrack's
@@ -363,11 +351,8 @@ def generate_passive_margins(
         polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_distance_kms,
         exclusion_area_threshold_square_kms=exclusion_area_threshold_square_kms,
         separation_distance_threshold_radians=separation_distance_threshold_radians,
-        max_distance_of_subduction_from_active_margin_kms=(
-            max_distance_of_subduction_from_active_margin_kms
-        ),
     )
-    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+    _check_max_distance_of_subduction(max_distance_of_subduction_from_active_margin_kms)
 
     rotation_model = pygplates.RotationModel(
         rotation_model, default_anchor_plate_id=anchor_plate_id
@@ -379,137 +364,52 @@ def generate_passive_margins(
         topological_features
     ).get_features()
 
-    from ..utils.compute_resources import (
-        check_max_memory_usage_in_gb,
-        memory_limit_and_budget_bytes,
-        resolve_nprocs,
-        worker_processes,
+    contour_features, continent_masks, used = _contour_through_time(
+        rotation_model,
+        continent_feature_list,
+        times,
+        contourer_kwargs=contourer_kwargs,
+        point_spacing_degrees=point_spacing_degrees,
+        anchor_plate_id=anchor_plate_id,
+        time_step=time_step,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
+        use=_passive_margins_at,
+        use_setup={
+            "rotation_model": rotation_model,
+            "topological_features": topological_feature_list,
+            "max_distance_radians": (
+                max_distance_of_subduction_from_active_margin_kms
+                / pygplates.Earth.mean_radius_in_kms
+            ),
+        },
     )
-
-    max_workers = resolve_nprocs(nprocs)
-    check_max_memory_usage_in_gb(max_memory_usage_in_gb)
-    # Materialised because the filename check below walks it before the main loop does.
-    times = [float(time) for time in times]
-    decimal_places_in_time = resolve_decimal_places_in_time(
-        decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
-    )
-    if output_directory:
-        check_times_are_distinct_in_filenames(
-            times, decimal_places_in_time, "continent_mask_{}.nc"
-        )
-        os.makedirs(output_directory, exist_ok=True)
-
-    # Everything a worker needs, in a form that pickles.
-    setup = {
-        "rotation_model": rotation_model,
-        "continent_features": continent_feature_list,
-        "topological_features": topological_feature_list,
-        "contourer_kwargs": contourer_kwargs,
-        "max_distance_radians": (
-            max_distance_of_subduction_from_active_margin_kms / earth_radius_km
-        ),
-    }
-    # As many processes as the memory allows.
-    grid_points = (math.floor(360.0 / point_spacing_degrees) + 1) * (
-        math.floor(180.0 / point_spacing_degrees) + 1
-    )
-    # Less the continent masks this process keeps, to return: one byte per point per time.
-    limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
-        max_memory_usage_in_gb, reserve_bytes=grid_points * len(times)
-    )
-    process_bytes = _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
-    processes_that_fit = int(budget_bytes // process_bytes)
-    if times and processes_that_fit < 1:
-        logger.warning(
-            "Contouring may exceed the memory limit (%.1f GB) even on one process. Raise "
-            "max_memory_usage_in_gb (--max-memory-gb), or use a coarser "
-            "point_spacing_degrees.",
-            limit_bytes / 1e9,
-        )
-    max_workers = max(1, min(max_workers, processes_that_fit))
-
-    # Chunks of consecutive times, two per process, so each process's setup (a contourer, and
-    # the features sent to it) is shared by several times.
-    num_workers = min(max_workers, len(times)) if times else 1
-    chunk_size = max(1, math.ceil(len(times) / (2 * num_workers)))
-    chunks = [
-        times[start : start + chunk_size] for start in range(0, len(times), chunk_size)
-    ]
-    num_workers = min(num_workers, len(chunks)) if chunks else 1
-    # Features are built here, in order of time, so the output is the same however many
-    # processes contoured it.
-    contour_features = []
+    # In order of time, as the contours are.
     passive_margin_features = []
     subduction_zone_features = []
-    continent_masks = {}
-
-    def snapshot(geometry, time):
-        """A feature of `geometry` as it is at `time`, valid for that time step only.
-
-        Its plate is the anchor plate, so it reconstructs to where it is at its own time
-        (the contouring is in the anchor plate's frame), and to the right place in another
-        anchor plate's frame. Without one it would be plate 0, which only stays put when the
-        anchor plate is 0 too.
-        """
-        feature = pygplates.Feature()
-        feature.set_geometry(geometry)
-        feature.set_reconstruction_plate_id(anchor_plate_id)
-        feature.set_valid_time(
-            time + 0.5 * time_step - _VALID_TIME_EPSILON,
-            time - 0.5 * time_step,
+    for time, (margins_of_each_contour, subduction_zone_sections) in used:
+        # One feature per subduction zone, with the parts of it that bound plates at this
+        # time. As create_passive_margins.py writes them (to show which margins were active,
+        # for checking): plain features, without the subduction zone's type, name or
+        # polarity.
+        subduction_zone_features.extend(
+            _snapshot(subduction_zone_lines, time, time_step, anchor_plate_id)
+            for subduction_zone_lines in subduction_zone_sections
         )
-        return feature
-
-    def add(chunk_result):
-        for (
-            time,
-            continent_mask,
-            contours_and_margins,
-            subduction_zone_sections,
-        ) in chunk_result:
-            continent_masks[time] = continent_mask
-            # One feature per subduction zone, with the parts of it that bound plates at this
-            # time. As create_passive_margins.py writes them (to show which margins were
-            # active, for checking): plain features, without the subduction zone's type,
-            # name or polarity.
-            for subduction_zone_lines in subduction_zone_sections:
-                subduction_zone_features.append(snapshot(subduction_zone_lines, time))
-            for contour, margins in contours_and_margins:
-                contour_features.append(snapshot(contour, time))
-                for margin in margins:
-                    passive_margin_features.append(snapshot(margin, time))
-            if output_directory:
-                mask_path = os.path.join(
-                    output_directory,
-                    "continent_mask_{}.nc".format(
-                        format_time_in_filename(time, decimal_places_in_time)
-                    ),
-                )
-                write_netcdf_grid(mask_path, continent_mask.astype("float64"))
-
-    if num_workers == 1:
-        for chunk in chunks:
-            add(_contour_times(setup, chunk))
-    else:
-        # Workers of this call's own, stopped when it is done (or fails). In order of time.
-        # (Every result is kept, so there is nothing to gain by limiting how many wait.)
-        with worker_processes(num_workers) as executor:
-            for chunk_result in executor.map(
-                _contour_times, itertools.repeat(setup, len(chunks)), chunks
-            ):
-                add(chunk_result)
-    contour_feature_collection = pygplates.FeatureCollection(contour_features)
+        passive_margin_features.extend(
+            _snapshot(margin, time, time_step, anchor_plate_id)
+            for margins in margins_of_each_contour
+            for margin in margins
+        )
     passive_margin_feature_collection = pygplates.FeatureCollection(
         passive_margin_features
     )
     subduction_zone_feature_collection = pygplates.FeatureCollection(
         subduction_zone_features
     )
-
     if output_directory:
-        contour_feature_collection.write(
-            os.path.join(output_directory, "continent_contour_features.gpmlz")
-        )
         passive_margin_feature_collection.write(
             os.path.join(output_directory, "passive_margin_features.gpmlz")
         )
@@ -518,196 +418,16 @@ def generate_passive_margins(
         )
 
     return {
-        "continent_contour_features": contour_feature_collection,
+        "continent_contour_features": contour_features,
         "passive_margin_features": passive_margin_feature_collection,
         "subduction_zone_features": subduction_zone_feature_collection,
         "continent_masks": continent_masks,
     }
 
 
-def buffer_and_gap_ramp(
-    pre_pangea_time=300.0,
-    post_pangea_time=250.0,
-    pre_pangea_distance_degrees=2.5,
-    post_pangea_distance_degrees=0.0,
-    small_continent_area_threshold_square_kms=500000.0,
-):
-    """A buffer/gap distance that ramps down through Pangea's assembly, for deep-time runs.
-
-    *simple_paleobathymetry*'s opt-in ``buffer_and_gap_mode: ramp``, with its defaults. Pass
-    the result as :func:`generate_passive_margins`'s `buffer_and_gap_distance_kms`. Before
-    `pre_pangea_time` (Ma) each contoured continent is expanded by
-    `pre_pangea_distance_degrees`, after `post_pangea_time` by
-    `post_pangea_distance_degrees`, and in between by a linear interpolation of the two; a
-    continent smaller than `small_continent_area_threshold_square_kms` gets that distance
-    reduced in proportion to its area. Pre-Pangea passive margins are poorly captured by
-    present-day continent-ocean boundaries, and the larger buffer closes the gaps between
-    the continental blocks that assembled it.
-
-    Returns
-    -------
-    callable
-        A function of the time (Ma) and the contoured continent, returning the buffer/gap
-        distance in km.
-    """
-    for name, value in (
-        ("pre_pangea_time", pre_pangea_time),
-        ("post_pangea_time", post_pangea_time),
-        ("pre_pangea_distance_degrees", pre_pangea_distance_degrees),
-        ("post_pangea_distance_degrees", post_pangea_distance_degrees),
-        (
-            "small_continent_area_threshold_square_kms",
-            small_continent_area_threshold_square_kms,
-        ),
-    ):
-        if not (math.isfinite(value) and value >= 0):
-            raise ValueError(f"{name} must not be negative, not {value!r}.")
-    if not pre_pangea_time > post_pangea_time:
-        raise ValueError(
-            f"pre_pangea_time ({pre_pangea_time}) must be older than post_pangea_time "
-            f"({post_pangea_time})."
-        )
-    return _BufferAndGapRamp(
-        float(pre_pangea_time),
-        float(post_pangea_time),
-        float(pre_pangea_distance_degrees),
-        float(post_pangea_distance_degrees),
-        float(small_continent_area_threshold_square_kms),
-    )
-
-
-class _BufferAndGapRamp:
-    """What :func:`buffer_and_gap_ramp` returns (a class, so that it pickles and prints)."""
-
-    def __init__(
-        self,
-        pre_pangea_time,
-        post_pangea_time,
-        pre_pangea_distance_degrees,
-        post_pangea_distance_degrees,
-        small_continent_area_threshold_square_kms,
-    ):
-        self.pre_pangea_time = pre_pangea_time
-        self.post_pangea_time = post_pangea_time
-        self.pre_pangea_distance_degrees = pre_pangea_distance_degrees
-        self.post_pangea_distance_degrees = post_pangea_distance_degrees
-        self.small_continent_area_threshold_square_kms = (
-            small_continent_area_threshold_square_kms
-        )
-
-    def __call__(self, time, contoured_continent):
-        # As simple_paleobathymetry's _make_buffer_and_gap_ramp(), in radians and steradians.
-        earth_radius_km = pygplates.Earth.mean_radius_in_kms
-        pre_radians = math.radians(self.pre_pangea_distance_degrees)
-        post_radians = math.radians(self.post_pangea_distance_degrees)
-        if time > self.pre_pangea_time:
-            distance_radians = pre_radians
-        elif time < self.post_pangea_time:
-            distance_radians = post_radians
-        else:
-            interp = float(time - self.post_pangea_time) / (
-                self.pre_pangea_time - self.post_pangea_time
-            )
-            distance_radians = interp * pre_radians + (1 - interp) * post_radians
-        area_threshold_steradians = self.small_continent_area_threshold_square_kms / (
-            earth_radius_km * earth_radius_km
-        )
-        area_steradians = contoured_continent.get_area()
-        if area_steradians < area_threshold_steradians:
-            distance_radians *= area_steradians / area_threshold_steradians
-        return distance_radians * earth_radius_km
-
-    def __repr__(self):
-        return (
-            f"buffer_and_gap_ramp(pre_pangea_time={self.pre_pangea_time!r}, "
-            f"post_pangea_time={self.post_pangea_time!r}, "
-            f"pre_pangea_distance_degrees={self.pre_pangea_distance_degrees!r}, "
-            f"post_pangea_distance_degrees={self.post_pangea_distance_degrees!r}, "
-            "small_continent_area_threshold_square_kms="
-            f"{self.small_continent_area_threshold_square_kms!r})"
-        )
-
-
-def _contourer_kwargs(
-    *,
-    point_spacing_degrees,
-    area_threshold_square_kms,
-    buffer_and_gap_distance_kms,
-    polygon_buffer_and_gap_distance_kms,
-    exclusion_area_threshold_square_kms,
-    separation_distance_threshold_radians,
+def _check_max_distance_of_subduction(
     max_distance_of_subduction_from_active_margin_kms,
 ):
-    """generate_passive_margins()'s contouring options, checked, as ContinentContouring's.
-
-    Loads nothing, so a bad value is reported before any work: here rather than from inside
-    each process after the features have been sent to it (or not at all, with no times).
-    """
-    earth_radius_km = pygplates.Earth.mean_radius_in_kms
-    if (
-        buffer_and_gap_distance_kms is not None
-        and polygon_buffer_and_gap_distance_kms is not None
-    ):
-        raise ValueError(
-            "Give buffer_and_gap_distance_kms (per contoured continent) or "
-            "polygon_buffer_and_gap_distance_kms (per continental polygon), not both."
-        )
-    if isinstance(polygon_buffer_and_gap_distance_kms, _BufferAndGapRamp):
-        raise TypeError(
-            "buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
-            "by a continent's area): pass it as buffer_and_gap_distance_kms, not "
-            "polygon_buffer_and_gap_distance_kms."
-        )
-    radians = earth_radius_km
-    steradians = earth_radius_km * earth_radius_km
-    # Omitted rather than passed as None when unset, and it has to stay that way: the
-    # engine reads an explicit None as *zero* separation
-    # (gplately.ptt.continent_contours.ContinentContouring), which merges nothing and is a
-    # different result from its own default. "Simplifying" this into an unconditional
-    # keyword argument would change the output without changing anything visible here.
-    contourer_kwargs = {}
-    if separation_distance_threshold_radians is not None:
-        contourer_kwargs["continent_separation_distance_threshold_radians"] = (
-            _in_engine_units(
-                "separation_distance_threshold_radians",
-                separation_distance_threshold_radians,
-                1.0,
-            )
-        )
-    # Likewise omitted when unset: the engine takes a different path for a polygon buffer of
-    # zero than for none.
-    if polygon_buffer_and_gap_distance_kms is not None:
-        contourer_kwargs["continent_polygon_buffer_and_gap_distance_radians"] = (
-            _in_engine_units(
-                "polygon_buffer_and_gap_distance_kms",
-                polygon_buffer_and_gap_distance_kms,
-                radians,
-                max_arguments=2,
-            )
-        )
-    contourer_kwargs.update(
-        continent_contouring_point_spacing_degrees=point_spacing_degrees,
-        continent_contouring_area_threshold_steradians=_in_engine_units(
-            "area_threshold_square_kms", area_threshold_square_kms, steradians
-        ),
-        # None (no buffer) is the same to the engine as zero.
-        continent_contouring_buffer_and_gap_distance_radians=_in_engine_units(
-            "buffer_and_gap_distance_kms",
-            buffer_and_gap_distance_kms,
-            radians,
-            max_arguments=3,
-        ),
-        continent_exclusion_area_threshold_steradians=_in_engine_units(
-            "exclusion_area_threshold_square_kms",
-            exclusion_area_threshold_square_kms,
-            steradians,
-        ),
-    )
-    if not (math.isfinite(point_spacing_degrees) and point_spacing_degrees > 0):
-        raise ValueError(
-            f"point_spacing_degrees must be positive, not {point_spacing_degrees!r}."
-        )
-    # (The thresholds are checked as they are converted, above.)
     if not (
         math.isfinite(max_distance_of_subduction_from_active_margin_kms)
         and max_distance_of_subduction_from_active_margin_kms >= 0
@@ -716,149 +436,66 @@ def _contourer_kwargs(
             "max_distance_of_subduction_from_active_margin_kms must not be negative, not "
             f"{max_distance_of_subduction_from_active_margin_kms!r}."
         )
-    return contourer_kwargs
 
 
 def _checked_contouring_options(options):
-    """Check `options` for generate_passive_margins() before any work: its own, and valid."""
-    parameters = inspect.signature(generate_passive_margins).parameters
-    unknown = sorted(set(options) - set(parameters))
+    """Check `options` for generate_passive_margins() before any work: contouring options
+    (``_CONTOURING_OPTIONS``), and valid."""
+    unknown = sorted(set(options) - set(_CONTOURING_OPTIONS))
     if unknown:
         raise TypeError(
-            f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not "
-            "generate_passive_margins() options."
+            f"{', '.join(unknown)} "
+            + (
+                "is not a contouring option"
+                if len(unknown) == 1
+                else "are not contouring options"
+            )
+            + f"; those are {', '.join(_CONTOURING_OPTIONS)}."
         )
-    _contourer_kwargs(
-        **{
-            name: options.get(name, parameters[name].default)
-            for name in inspect.signature(_contourer_kwargs).parameters
-        }
+    parameters = inspect.signature(generate_passive_margins).parameters
+    values = {
+        name: options.get(name, parameters[name].default)
+        for name in _CONTOURING_OPTIONS
+    }
+    _contourer_kwargs(**{name: values[name] for name in _CONTOUR_OPTIONS})
+    _check_max_distance_of_subduction(
+        values["max_distance_of_subduction_from_active_margin_kms"]
     )
 
 
-def _in_engine_units(name, value, per_engine_unit, max_arguments=1):
-    """`value` (a number, or a function returning one) in ContinentContouring's units.
+def _passive_margins_at(use_setup, time, contours):
+    """The passive margins of each of `contours`, at `time`, and the subduction zones that
+    make the rest of them active margins (a list of lines for each subduction zone).
 
-    `per_engine_unit` is how many of `value`'s units make one of the engine's (km per radian,
-    say). A function is wrapped to check and convert what it returns, keeping its number of
-    arguments, which the engine reads to decide what to pass it.
+    Runs where the contours are contoured, perhaps in another process (see
+    `_contour_through_time`).
     """
-    if value is None:
-        return None
-    if not callable(value):
-        return _non_negative_number(name, value) / per_engine_unit
-    try:
-        num_arguments = len(inspect.signature(value).parameters)
-    except (TypeError, ValueError):
-        raise TypeError(
-            f"{name} is a function whose arguments cannot be told (from its signature)."
-        ) from None
-    if not 1 <= num_arguments <= max_arguments:
-        raise TypeError(
-            f"{name} is a function of {num_arguments} argument(s), not "
-            + ("1 (the time)." if max_arguments == 1 else f"1 to {max_arguments}.")
-        )
-
-    def checked(result, time):
-        return _non_negative_number(name, result, time) / per_engine_unit
-
-    if num_arguments == 1:
-
-        def converted(time):
-            return checked(value(time), time)
-
-    elif num_arguments == 2:
-
-        def converted(time, second):
-            return checked(value(time, second), time)
-
-    else:
-
-        def converted(time, second, third):
-            return checked(value(time, second, third), time)
-
-    return converted
-
-
-def _non_negative_number(name, value, time=None):
-    """`value` as a float, if it is a non-negative number (`time` if a function returned it)."""
-    what = name if time is None else f"{name}'s function, at {time} Ma,"
-    number = None
-    if not isinstance(value, (bool, np.bool_, str, bytes)):
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            pass
-    if number is None:
-        raise TypeError(
-            f"{name} must be a number, or a function returning one, not {value!r}."
-            if time is None
-            else f"{what} returned {value!r}, not a number."
-        )
-    if not (math.isfinite(number) and number >= 0):
-        raise ValueError(
-            f"{name} must not be negative, not {value!r}."
-            if time is None
-            else f"{what} returned {value!r}, which must not be negative."
-        )
-    return number
-
-
-def _contour_times(setup, times):
-    """Contour the continents at each of `times`, and split each contour into passive margins.
-
-    Runs in the main process or a worker, so it takes only what pickles (see
-    `generate_passive_margins`). Returns a list of
-    ``(time, continent_mask, [(contour, passive_margins), ...], subduction_zone_sections)``,
-    in the order of `times`, where `subduction_zone_sections` has a list of lines for each
-    subduction zone.
-    """
-    contourer = ContinentContouring(
-        setup["rotation_model"],
-        setup["continent_features"],
-        **setup["contourer_kwargs"],
+    subduction_zone_lines = []
+    subduction_zone_sections = []
+    resolved_topologies = []
+    shared_boundary_sections = []
+    pygplates.resolve_topologies(
+        use_setup["topological_features"],
+        use_setup["rotation_model"],
+        resolved_topologies,
+        time,
+        shared_boundary_sections,
     )
-    results = []
-    for time in times:
-        subduction_zone_lines = []
-        subduction_zone_sections = []
-        resolved_topologies = []
-        shared_boundary_sections = []
-        pygplates.resolve_topologies(
-            setup["topological_features"],
-            setup["rotation_model"],
-            resolved_topologies,
-            time,
-            shared_boundary_sections,
+    for shared_boundary_section in shared_boundary_sections:
+        if (
+            shared_boundary_section.get_feature().get_feature_type()
+            == pygplates.FeatureType.gpml_subduction_zone
+        ):
+            section_lines = [
+                shared_sub_segment.get_resolved_geometry()
+                for shared_sub_segment in shared_boundary_section.get_shared_sub_segments()
+            ]
+            subduction_zone_lines.extend(section_lines)
+            subduction_zone_sections.append(section_lines)
+    margins_of_each_contour = [
+        passive_margin_polylines(
+            contour, subduction_zone_lines, use_setup["max_distance_radians"]
         )
-        for shared_boundary_section in shared_boundary_sections:
-            if (
-                shared_boundary_section.get_feature().get_feature_type()
-                == pygplates.FeatureType.gpml_subduction_zone
-            ):
-                section_lines = [
-                    shared_sub_segment.get_resolved_geometry()
-                    for shared_sub_segment in shared_boundary_section.get_shared_sub_segments()
-                ]
-                subduction_zone_lines.extend(section_lines)
-                subduction_zone_sections.append(section_lines)
-        continent_mask, contoured_continents = (
-            contourer.get_continent_mask_and_contoured_continents(time)
-        )
-        contours_and_margins = []
-        for contoured_continent in contoured_continents:
-            for contour in contoured_continent.get_contours():
-                contours_and_margins.append(
-                    (
-                        contour,
-                        passive_margin_polylines(
-                            contour,
-                            subduction_zone_lines,
-                            setup["max_distance_radians"],
-                        ),
-                    )
-                )
-        results.append(
-            (time, continent_mask, contours_and_margins, subduction_zone_sections)
-        )
-    return results
+        for contour in contours
+    ]
+    return margins_of_each_contour, subduction_zone_sections

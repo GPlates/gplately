@@ -31,8 +31,8 @@ from gplately.grids._utils import (
     time_index_at_or_after,
     uniform_time_step,
 )
+from gplately.grids.continent_contouring import _VALID_TIME_EPSILON
 from gplately.grids.passive_margins import (
-    _VALID_TIME_EPSILON,
     generate_passive_margins,
     passive_margin_polylines,
 )
@@ -1513,19 +1513,19 @@ def test_passive_margins_run_in_fewer_processes_when_memory_is_short(
     gplately_muller_reconstruction_files,
     gplately_muller_static_geometries,
 ):
-    from gplately.grids import passive_margins as passive_margins_module
+    from gplately.grids import continent_contouring as continent_contouring_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     _, continental_polygons, _ = gplately_muller_static_geometries
     contoured_here = []
-    real_contour_times = passive_margins_module._contour_times
+    real_contour_chunk = continent_contouring_module._contour_chunk
 
-    def recording_contour_times(setup, times):
+    def recording_contour_chunk(setup, times):
         contoured_here.extend(times)
-        return real_contour_times(setup, times)
+        return real_contour_chunk(setup, times)
 
     monkeypatch.setattr(
-        passive_margins_module, "_contour_times", recording_contour_times
+        continent_contouring_module, "_contour_chunk", recording_contour_chunk
     )
     # Too little memory for even one contouring process, so it runs here, in one, and says
     # it may not fit.
@@ -3685,7 +3685,7 @@ def test_threshold_functions_are_converted_keeping_their_arguments():
     """The engine decides what to pass a function by how many arguments it takes."""
     import inspect
 
-    from gplately.grids.passive_margins import _in_engine_units
+    from gplately.grids.continent_contouring import _in_engine_units
 
     class Schedule:
         def __call__(self, time, continent, polygons):
@@ -3839,7 +3839,7 @@ def test_buffer_and_gap_ramp_checks_its_values():
 def test_passive_margins_take_a_buffer_per_polygon_or_per_continent_not_both(
     monkeypatch, gplately_muller_reconstruction_files, gplately_muller_static_geometries
 ):
-    from gplately.grids import passive_margins as passive_margins_module
+    from gplately.grids import continent_contouring as continent_contouring_module
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     _, continental_polygons, _ = gplately_muller_static_geometries
@@ -3874,7 +3874,7 @@ def test_passive_margins_take_a_buffer_per_polygon_or_per_continent_not_both(
         given.append(kwargs)
         raise Stop
 
-    monkeypatch.setattr(passive_margins_module, "ContinentContouring", record)
+    monkeypatch.setattr(continent_contouring_module, "ContinentContouring", record)
     earth_radius_km = pygplates.Earth.mean_radius_in_kms
     for polygon_buffer in (111.0, lambda time, polygon: 111.0):
         with pytest.raises(Stop):
@@ -3930,7 +3930,6 @@ def test_passive_margins_return_the_subduction_zones_that_made_margins_active(
     features = list(result["subduction_zone_features"])
     assert len(features) == expected > 0
     # Valid for their own time step, as the contours and margins are.
-    from gplately.grids.passive_margins import _VALID_TIME_EPSILON
 
     begin, end = features[0].get_valid_time()
     assert begin == pytest.approx(5.0 - _VALID_TIME_EPSILON)
@@ -4089,10 +4088,10 @@ def test_contouring_reads_continental_polygons_from_files_once(tmp_path):
 
 
 def test_public_api_exports_passive_margins():
-    from gplately.grids import passive_margins as passive_margins_module
+    from gplately.grids import continent_contouring as continent_contouring_module
 
     _assert_public("buffer_and_gap_ramp")
-    assert "buffer_and_gap_ramp" in passive_margins_module.__all__
+    assert "buffer_and_gap_ramp" in continent_contouring_module.__all__
     for name in ("generate_passive_margins", "passive_margin_polylines"):
         assert hasattr(gplately, name)
 
@@ -5697,7 +5696,12 @@ def test_simple_paleobathymetry_passes_contouring_to_step_2(
             ValueError,
             "cannot be given with",
         ),
-        ({"contouring_kwargs": {"times": [0.0]}}, TypeError, "cannot set times"),
+        # Step 2 sets the rest of generate_passive_margins()'s parameters.
+        (
+            {"contouring_kwargs": {"times": [0.0]}},
+            TypeError,
+            "times is not a contouring option",
+        ),
     ],
 )
 def test_contouring_replaces_step_2s_proximity_features_and_obstacles(
