@@ -31,6 +31,12 @@ from ..grids.sediment_thickness import (
     generate_distance_grids,
     generate_sediment_thickness_grids,
 )
+from ._contouring_args import (
+    _add_contouring_arguments,
+    _contouring_kwargs,
+    _contouring_options_given,
+    _resolve_continent_files,
+)
 
 _logger = logging.getLogger("gplately")
 
@@ -225,12 +231,53 @@ def _find_distance_grids(args, age_grid_filenames_and_times, warn_of_missing=Tru
     return distance_paths
 
 
-def _resolve_distance_grid_kwargs(args, plate_model):
-    """Resolve the continent-obstacle-routing kwargs shared by 'generate-distance-grids' and
-    'paleobathymetry'. Returns a dict suitable for **-splatting into generate_distance_grids()
-    (or gplately.simple_paleobathymetry()) -- empty if obstacle routing
-    was not requested.
+def _step_2_contouring_kwargs(args):
+    """With --contour-continents or --continents-to-contour, Step 2's `contouring_kwargs`, from
+    the contouring options; otherwise None.
+
+    Checked before anything is fetched: the options need contouring, their values must be
+    valid, and the options contouring replaces must not be given.
     """
+    if not (args.contour_continents or args.continent_filenames):
+        given = _contouring_options_given(args)
+        if given:
+            raise Exception(
+                f"{', '.join(given)} {'needs' if len(given) == 1 else 'need'} "
+                "--contour-continents (or --continents-to-contour)."
+            )
+        return None
+    replaced = [
+        flag
+        for flag, value in (
+            ("--proximity-features", args.proximity_filenames),
+            ("--proximity-feature-types", args.proximity_feature_types),
+            ("--continent-obstacles", args.continent_obstacle_filenames),
+        )
+        if value
+    ]
+    if replaced:
+        raise Exception(
+            f"{', '.join(replaced)} cannot be given when contouring continents: the "
+            "contoured passive margins and continents take their place."
+        )
+    return _contouring_kwargs(args)
+
+
+def _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs=None):
+    """Resolve the continent-obstacle-routing (and contouring) kwargs shared by
+    'generate-distance-grids' and 'paleobathymetry'. Returns a dict suitable for
+    **-splatting into generate_distance_grids() (or gplately.simple_paleobathymetry()) --
+    empty if neither obstacle routing nor contouring was requested. `contouring_kwargs` is
+    what `_step_2_contouring_kwargs` returned.
+    """
+    if contouring_kwargs is not None:
+        # The contoured continents are the obstacles (not the plate model's coastlines).
+        return dict(
+            continent_features=_resolve_continent_files(args, plate_model),
+            contouring_kwargs=contouring_kwargs,
+            contours_as_obstacles=args.route_around_continents is not False,
+            shortest_path_grid_subdivision_depth=args.shortest_path_grid_depth,
+        )
     if args.continent_obstacle_filenames and args.route_around_continents is False:
         raise Exception(
             "--continent-obstacles and --no-route-around-continents contradict each other: "
@@ -286,13 +333,19 @@ def _resolve_distance_grid_kwargs(args, plate_model):
 
 
 def _run_generate_distance_grids(args):
+    # Checked before anything is fetched.
+    contouring_kwargs = _step_2_contouring_kwargs(args)
     age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
         args
     )
     rotation_files, topology_files, proximity_files = (
-        _resolve_rotation_topology_proximity_files(args, plate_model)
+        _resolve_rotation_topology_proximity_files(
+            args, plate_model, contouring=contouring_kwargs is not None
+        )
     )
-    distance_grid_kwargs = _resolve_distance_grid_kwargs(args, plate_model)
+    distance_grid_kwargs = _resolve_distance_grid_kwargs(
+        args, plate_model, contouring_kwargs
+    )
 
     generate_distance_grids(
         rotation_model=rotation_files,
@@ -545,6 +598,33 @@ def _add_distance_arguments(cmd):
         "(spacing = 90/2^depth degrees); default: 6",
     )
 
+    contouring = cmd.add_argument_group(
+        "continent contouring",
+        "Contour continental polygons through time, as 'generate-passive-margins' does, and "
+        "measure Step 2's distances to the passive margins found (instead of "
+        "--proximity-features), routing around the contoured continents (instead of "
+        "--continent-obstacles) unless --no-route-around-continents: needed for deep time, "
+        "beyond about 250 Ma. The continents are contoured at every --time-increment, back "
+        "as far as Step 2 reconstructs, and written to output_dir/ContinentContours. The "
+        "options below need --contour-continents or --continents-to-contour.",
+    )
+    contouring.add_argument(
+        "--contour-continents",
+        action="store_true",
+        dest="contour_continents",
+        help="contour -m/--model's continental polygons (and cratons)",
+    )
+    contouring.add_argument(
+        "--continents-to-contour",
+        metavar="continent_filenames",
+        nargs="+",
+        dest="continent_filenames",
+        default=[],
+        help="contour these continental polygon (or craton) file(s) instead (no need for "
+        "--contour-continents as well)",
+    )
+    _add_contouring_arguments(contouring, optional=True)
+
 
 def add_parser(parser):
     """add command line argument parsers for 'generate-distance-grids' and 'generate-sediment-grids'"""
@@ -557,9 +637,12 @@ def add_parser(parser):
         description=(
             "For each ocean point in a seafloor-age grid, reconstruct it backward through "
             "time and compute its lifetime-mean distance to the nearest passive-margin "
-            "continent-ocean-boundary line segment.\n\n"
+            "continent-ocean-boundary line segment, or (--contour-continents) to the "
+            "nearest passive margin of continents contoured through time.\n\n"
             "Example usage:\n"
             "    gplately gdg output_dir -m muller2025 --proximity-features cobs.gpml -e 0 -s 10\n"
+            "    gplately gdg output_dir -m muller2022 -e 300 -s 400 --time-step 10 "
+            "--contour-continents\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

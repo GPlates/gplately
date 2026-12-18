@@ -967,10 +967,12 @@ def test_paleobathymetry_cli_passes_both_spacings(monkeypatch, tmp_path):
     monkeypatch.setattr(
         paleobathymetry_cmd,
         "_resolve_rotation_topology_proximity_files",
-        lambda args, plate_model: ("rot", "topo", "cobs"),
+        lambda args, plate_model, contouring=False: ("rot", "topo", "cobs"),
     )
     monkeypatch.setattr(
-        paleobathymetry_cmd, "_resolve_distance_grid_kwargs", lambda args, model: {}
+        paleobathymetry_cmd,
+        "_resolve_distance_grid_kwargs",
+        lambda args, model, contouring_kwargs=None: {},
     )
     monkeypatch.setattr(
         paleobathymetry_cmd,
@@ -2147,8 +2149,9 @@ def test_cli_does_not_take_proximity_features_from_the_plate_model():
     [
         # From the plate model: its separate Cratons layer is merged in.
         ([], ["continentalpolygons.gpml", "cratons.gpml"]),
-        # Given with --continents: used as they are, even though -m supplies the rest.
-        (["--continents", "mine.gpml"], ["mine.gpml"]),
+        # Given with --continents-to-contour: used as they are, even though -m supplies
+        # the rest.
+        (["--continents-to-contour", "mine.gpml"], ["mine.gpml"]),
     ],
 )
 def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
@@ -2828,10 +2831,12 @@ def test_distance_grids_cli_passes_the_reconstruction_increment(monkeypatch, tmp
     monkeypatch.setattr(
         sediment_thickness_cmd,
         "_resolve_rotation_topology_proximity_files",
-        lambda args, plate_model: ("rot", "topo", "cobs"),
+        lambda args, plate_model, contouring=False: ("rot", "topo", "cobs"),
     )
     monkeypatch.setattr(
-        sediment_thickness_cmd, "_resolve_distance_grid_kwargs", lambda args, model: {}
+        sediment_thickness_cmd,
+        "_resolve_distance_grid_kwargs",
+        lambda args, model, contouring_kwargs=None: {},
     )
     monkeypatch.setattr(
         sediment_thickness_cmd,
@@ -3953,19 +3958,26 @@ def test_each_contour_arc_is_tested_against_the_subduction_zones_once():
 
 
 def test_gpm_buffer_and_gap_ramp_options():
+    from gplately.commands._contouring_args import _contouring_kwargs
+
+    def buffer_and_gap(args):
+        return _contouring_kwargs(args).get("buffer_and_gap_distance_kms")
+
     parser = _build_subparser(passive_margins_cmd.add_parser)
 
     args = parser.parse_args(
         ["gpm", "outdir", "--buffer-and-gap-ramp", "--ramp-pre-pangea-degrees", "3"]
     )
-    ramp = passive_margins_cmd._buffer_and_gap(args)
+    ramp = buffer_and_gap(args)
     assert ramp.pre_pangea_distance_degrees == 3.0
     # The rest are buffer_and_gap_ramp()'s defaults.
     assert (ramp.pre_pangea_time, ramp.post_pangea_time) == (300.0, 250.0)
 
     # A constant distance otherwise.
     args = parser.parse_args(["gpm", "outdir", "--buffer-and-gap-km", "50"])
-    assert passive_margins_cmd._buffer_and_gap(args) == 50.0
+    assert buffer_and_gap(args) == 50.0
+    # None, the library's default, given neither.
+    assert buffer_and_gap(parser.parse_args(["gpm", "outdir"])) is None
 
     # Not both; and the ramp's values only with the ramp.
     with pytest.raises(SystemExit):
@@ -3974,7 +3986,7 @@ def test_gpm_buffer_and_gap_ramp_options():
         )
     args = parser.parse_args(["gpm", "outdir", "--ramp-pre-pangea-time", "400"])
     with pytest.raises(ValueError, match="--ramp-pre-pangea-time"):
-        passive_margins_cmd._buffer_and_gap(args)
+        buffer_and_gap(args)
     # A bad value is reported in terms of the flags.
     args = parser.parse_args(
         ["gpm", "outdir", "--buffer-and-gap-ramp", "--ramp-pre-pangea-time", "200"]
@@ -3982,7 +3994,7 @@ def test_gpm_buffer_and_gap_ramp_options():
     with pytest.raises(
         ValueError, match="--ramp-pre-pangea-time .* older than --ramp-post-pangea-time"
     ):
-        passive_margins_cmd._buffer_and_gap(args)
+        buffer_and_gap(args)
 
 
 # -- The contouring engine (ContinentContouring) ----------------------------------
@@ -4580,7 +4592,8 @@ def test_generate_passive_margins_parser_defaults():
     assert args.time_step == 1
     assert args.point_spacing == 0.25
     assert args.area_threshold_km2 == 0.0
-    assert args.buffer_and_gap_km == 0.0
+    # None, the library's default (no buffer).
+    assert args.buffer_and_gap_km is None
     assert args.buffer_and_gap_ramp is False
     assert args.pre_pangea_time is None
     assert args.exclusion_area_threshold_km2 == 800000.0
@@ -4603,7 +4616,7 @@ def test_generate_passive_margins_parser_all_flags():
             "a.rot",
             "--topologies",
             "topo.gpml",
-            "--continents",
+            "--continents-to-contour",
             "continents.gpml",
             "-e",
             "0",
@@ -4641,6 +4654,9 @@ def test_generate_passive_margins_parser_all_flags():
     assert args.exclusion_area_threshold_km2 == 500000
     assert args.max_distance_active_margin_km == 300
     assert args.anchor_plate_id == 701
+    # -r is short for --contour-point-spacing, as other commands spell it.
+    args = parser.parse_args(["gpm", "outdir", "--contour-point-spacing", "0.5"])
+    assert args.point_spacing == 0.5
 
 
 def test_generate_passive_margins_alias_gpm_resolves_same_subcommand():
@@ -5876,14 +5892,19 @@ def test_pb_contours_continents(monkeypatch, tmp_path):
     # Only the options given: the library's defaults otherwise.
     assert "area_threshold_square_kms" not in passed["contouring_kwargs"]
     assert passed["contours_as_obstacles"] is True
-    assert "proximity_features" not in passed
+    assert passed["proximity_features"] is None
     assert passed["max_reconstruction_time"] == 250.0
 
     run("--contour-continents", "--no-route-around-continents")
     assert passed["contours_as_obstacles"] is False
 
-    # The options need --contour-continents (checked before anything is fetched), and
-    # replace the proximity features.
+    # Giving the continents to contour is asking for contouring.
+    run("--continents-to-contour", "mine.gpml")
+    assert passed["continent_features"] == ["mine.gpml"]
+    assert passed["contouring_kwargs"] == {}
+
+    # The options need contouring, and their values are checked, before anything is
+    # fetched; and the contoured margins replace the proximity features.
     def fail(args):
         raise AssertionError("fetched")
 
@@ -5892,8 +5913,83 @@ def test_pb_contours_continents(monkeypatch, tmp_path):
             paleobathymetry_cmd, "_resolve_age_grid_filenames_and_times", fail
         )
         with pytest.raises(
-            Exception, match="--buffer-and-gap-ramp needs --contour-continents"
+            Exception,
+            match="--buffer-and-gap-ramp needs --contour-continents "
+            r"\(or --continents-to-contour\)",
         ):
             run("--buffer-and-gap-ramp")
-    with pytest.raises(Exception, match="--proximity-features cannot be given"):
-        run("--contour-continents", "--proximity-features", "cobs.gpml")
+        with pytest.raises(
+            ValueError, match="--contour-point-spacing must be positive"
+        ):
+            run("--contour-continents", "--contour-point-spacing", "-1")
+        # (A name that ends another's, translated whole.)
+        with pytest.raises(
+            ValueError, match="^--exclusion-area-threshold-km2 must not be negative"
+        ):
+            run("--contour-continents", "--exclusion-area-threshold-km2", "-1")
+        with pytest.raises(ValueError, match="--ramp-pre-pangea-time"):
+            run(
+                "--contour-continents",
+                "--buffer-and-gap-ramp",
+                "--ramp-pre-pangea-time",
+                "100",
+            )
+        with pytest.raises(Exception, match="--proximity-features cannot be given"):
+            run("--contour-continents", "--proximity-features", "cobs.gpml")
+
+
+def test_gdg_contours_continents(monkeypatch, tmp_path):
+    class PlateModel:
+        def get_rotation_model(self):
+            return ["rotations.rot"]
+
+        def get_layer(self, name, return_none_if_not_exist=False):
+            return [f"{name.lower()}.gpml"]
+
+        def get_avail_layers(self):
+            return ["Rotations", "Topologies", "ContinentalPolygons", "Coastlines"]
+
+        def get_big_time(self):
+            return 250
+
+    monkeypatch.setattr(
+        sediment_thickness_cmd,
+        "_resolve_age_grid_filenames_and_times",
+        lambda args: ([("age_0.nc", 0.0)], PlateModel()),
+    )
+    passed = {}
+    monkeypatch.setattr(
+        sediment_thickness_cmd,
+        "generate_distance_grids",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    parser = _build_subparser(sediment_thickness_cmd.add_parser)
+
+    def run(*options):
+        passed.clear()
+        sediment_thickness_cmd._run_generate_distance_grids(
+            parser.parse_args(["gdg", str(tmp_path / "out"), *options])
+        )
+
+    run("--contour-continents", "--area-threshold-km2", "1000")
+    assert passed["continent_features"] == ["continentalpolygons.gpml"]
+    assert passed["contouring_kwargs"] == {"area_threshold_square_kms": 1000.0}
+    assert passed["contours_as_obstacles"] is True
+    # Not the plate model's coastlines: the contoured continents are the obstacles.
+    assert "continent_obstacle_features" not in passed
+    assert passed["proximity_features"] is None
+
+    run("--continents-to-contour", "mine.gpml", "--no-route-around-continents")
+    assert passed["continent_features"] == ["mine.gpml"]
+    assert passed["contours_as_obstacles"] is False
+
+    # Without contouring, as before.
+    run()
+    assert "continent_features" not in passed
+    assert passed["continent_obstacle_features"] == ["coastlines.gpml"]
+    with pytest.raises(
+        Exception, match="--area-threshold-km2 needs --contour-continents"
+    ):
+        run("--area-threshold-km2", "1000")
+    with pytest.raises(Exception, match="--continent-obstacles cannot be given"):
+        run("--contour-continents", "--continent-obstacles", "coast.gpml")

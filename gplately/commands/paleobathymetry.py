@@ -24,12 +24,6 @@ import pygplates
 
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
-from .passive_margins import (
-    _add_contouring_arguments,
-    _contouring_kwargs,
-    _contouring_options_given,
-    _resolve_continent_files,
-)
 from .sediment_thickness import (
     _add_common_arguments,
     _add_distance_arguments,
@@ -38,6 +32,7 @@ from .sediment_thickness import (
     _resolve_age_grid_filenames_and_times,
     _resolve_distance_grid_kwargs,
     _resolve_rotation_topology_proximity_files,
+    _step_2_contouring_kwargs,
 )
 
 _logger = logging.getLogger("gplately")
@@ -58,15 +53,7 @@ def _run_paleobathymetry(args):
 
 def _run_paleobathymetry_in(args, scratch_dir):
     # The contouring options checked before anything is fetched.
-    contouring_options = _contouring_options_given(args, "--contour-point-spacing")
-    if args.continent_filenames:
-        contouring_options.insert(0, "--continents")
-    if contouring_options and not args.contour_continents:
-        raise Exception(
-            f"{', '.join(contouring_options)} {'needs' if len(contouring_options) == 1 else 'need'} "
-            "--contour-continents."
-        )
-    contouring_kwargs = _contouring_kwargs(args) if args.contour_continents else None
+    contouring_kwargs = _step_2_contouring_kwargs(args)
 
     age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
         args
@@ -84,6 +71,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
                 ("--route-around-continents", args.route_around_continents),
                 ("--max-reconstruction-time", args.max_reconstruction_time),
                 ("--contour-continents", args.contour_continents or None),
+                ("--continents-to-contour", args.continent_filenames),
             )
             if value is not None and value != []
         ]
@@ -106,39 +94,13 @@ def _run_paleobathymetry_in(args, scratch_dir):
                 args, age_grid_filenames_and_times, warn_of_missing=False
             )
         )
-    elif args.contour_continents:
-        # The contoured passive margins and continents are Step 2's proximity features and
-        # obstacles.
-        replaced = [
-            flag
-            for flag, value in (
-                ("--proximity-features", args.proximity_filenames),
-                ("--proximity-feature-types", args.proximity_feature_types),
-                ("--continent-obstacles", args.continent_obstacle_filenames),
-            )
-            if value
-        ]
-        if replaced:
-            raise Exception(
-                f"{', '.join(replaced)} cannot be given with --contour-continents: the "
-                "contoured passive margins and continents take their place."
-            )
-        rotation_files, topology_files, _ = _resolve_rotation_topology_proximity_files(
-            args, plate_model, contouring=True
-        )
-        kwargs = dict(
-            topological_features=topology_files,
-            continent_features=_resolve_continent_files(args, plate_model),
-            contouring_kwargs=contouring_kwargs,
-            contours_as_obstacles=args.route_around_continents is not False,
-            shortest_path_grid_subdivision_depth=args.shortest_path_grid_depth,
-            max_reconstruction_time=_max_reconstruction_time(args, plate_model),
-        )
     else:
         rotation_files, topology_files, proximity_files = (
-            _resolve_rotation_topology_proximity_files(args, plate_model)
+            _resolve_rotation_topology_proximity_files(
+                args, plate_model, contouring=contouring_kwargs is not None
+            )
         )
-        kwargs = _resolve_distance_grid_kwargs(args, plate_model)
+        kwargs = _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs)
         kwargs.update(
             proximity_features=proximity_files,
             topological_features=topology_files,
@@ -225,7 +187,8 @@ def add_parser(parser):
             "workflow; see gplately.simple_paleobathymetry() for the Python API. Step 2 "
             "routes distances around continents by default, as the original workflow "
             "does; pass --no-route-around-continents for straight-line great-circle "
-            "distances.\n\n"
+            "distances. For deep time, --contour-continents measures to the passive margins "
+            "of continents contoured through time (see 'continent contouring' below).\n\n"
             "Example usage:\n"
             "    gplately pb output_dir -m muller2025 -e 0 -s 10\n"
         ),
@@ -233,31 +196,6 @@ def add_parser(parser):
     )
     _add_common_arguments(cmd)
     _add_distance_arguments(cmd)
-    cmd.add_argument(
-        "--contour-continents",
-        action="store_true",
-        dest="contour_continents",
-        help="contour continental polygons through time, as 'generate-passive-margins' "
-        "does, and measure Step 2's distances to the passive margins found (routing around "
-        "the contoured continents, unless --no-route-around-continents): needed for deep "
-        "time, beyond about 250 Ma. The polygons are -m/--model's continental polygons (and "
-        "cratons), or --continents. Contoured at every --time-increment, back as far as "
-        "Step 2 reconstructs, and written to output_dir/ContinentContours",
-    )
-    cmd.add_argument(
-        "--continents",
-        metavar="continent_filenames",
-        nargs="+",
-        dest="continent_filenames",
-        default=[],
-        help="with --contour-continents, continental polygon (or craton) file(s) to "
-        "contour; alternative to -m/--model",
-    )
-    _add_contouring_arguments(
-        cmd,
-        point_spacing_flags=("--contour-point-spacing",),
-        condition="--contour-continents",
-    )
     cmd.add_argument(
         "--distance-grids-dir",
         metavar="distance_grids_dir",
