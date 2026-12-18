@@ -59,14 +59,12 @@ import pygplates
 
 from ._grids import read_netcdf_grid, sample_grid, write_netcdf_grid
 from ._utils import (
-    DEFAULT_DECIMAL_PLACES_IN_TIME,
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
     check_times_are_distinct_in_filenames,
     time_index_at_or_after,
     distance_grid_filename,
     format_spacing_in_filename,
-    format_time_in_filename,
     resolve_decimal_places_in_time,
 )
 from ..lib import shortest_path
@@ -424,22 +422,6 @@ def _contour_times(extent, time_increment):
     return [float(index * time_increment) for index in range(first, last + 1)]
 
 
-def _decimal_places_to_tell_apart(times, requested_decimal_places_in_time):
-    """At least the decimal places requested (or the default), and enough to tell `times`
-    apart in filenames."""
-    decimal_places = resolve_decimal_places_in_time(
-        requested_decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
-    )
-    distinct_times = set(times)
-    while (
-        len({format_time_in_filename(time, decimal_places) for time in distinct_times})
-        < len(distinct_times)
-        and decimal_places < 10
-    ):
-        decimal_places += 1
-    return decimal_places
-
-
 def _contour_for_step_2(
     setup,
     extent,
@@ -449,18 +431,19 @@ def _contour_for_step_2(
     contours_as_obstacles,
     anchor_plate_id,
     output_directory,
-    decimal_places_in_time,
     nprocs,
     max_memory_usage_in_gb,
 ):
     """Contour the continents at Step 2's time steps, and put the passive margins found (and
-    the contours, as obstacles) in its `setup`.
+    the contours, as obstacles) in its `setup`. Given `output_directory`, the contours, passive
+    margins and subduction zones are written to it, but not the continent masks, which Step 2
+    has no use for.
 
     Contoured at Step 2's own time increment, each contour valid for its time step, so every
     step measures to the margins at its own time. (The original contours only the output
     times, so past the oldest of them it measures to no margins at all.)
     """
-    from .passive_margins import generate_passive_margins
+    from .passive_margins import _generate_passive_margins
 
     times = _contour_times(extent, setup["time_increment"])
     logger.info(
@@ -469,21 +452,21 @@ def _contour_for_step_2(
         times[0],
         times[-1],
     )
-    contoured = generate_passive_margins(
+    contoured = _generate_passive_margins(
         setup["rotation_model"],
         continent_polygon_features=continent_polygon_feature_list,
         topological_features=setup["topological_features"],
         times=times,
+        contouring_options=contouring_kwargs,
         time_step=setup["time_increment"],
         anchor_plate_id=anchor_plate_id,
         output_directory=output_directory,
-        # Enough for the contours' times (in their own folder, so no other names change).
-        decimal_places_in_time=_decimal_places_to_tell_apart(
-            times, decimal_places_in_time
-        ),
+        # (Only the continent masks' filenames have times in them.)
+        decimal_places_in_time=None,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
-        **contouring_kwargs,
+        # Neither kept (a megabyte or more each, at hundreds of time steps) nor written.
+        continent_masks=False,
     )
     time_increment = setup["time_increment"]
     # Each time step's own, so that each step reconstructs only those (rather than every
@@ -1433,9 +1416,10 @@ def generate_distance_grids(
         time. (The original contours only the age grids' times, so past the oldest of them it
         measures to no margins at all: every such step adds the greatest distance to a
         point's mean.) This happens when the first grid is computed, after the arguments are
-        checked and the age grids read. Given an `output_directory`, the contours are written
-        to its ``ContinentContours`` folder (see :func:`gplately.generate_passive_margins`); a
-        later run can reuse them by giving them as `proximity_features` and
+        checked and the age grids read. Given an `output_directory`, the contours, passive
+        margins and subduction zones are written to its ``ContinentContours`` folder (see
+        :func:`gplately.generate_passive_margins`; but not the continent masks); a later run
+        can reuse them by giving them as `proximity_features` and
         `continent_obstacle_features`.
     contouring_kwargs : dict, optional
         Contouring options for :func:`gplately.generate_passive_margins`, with
@@ -1626,7 +1610,6 @@ def _distance_grids(
         raise ValueError(
             "contouring_kwargs needs continent_polygon_features (to contour)."
         )
-    requested_decimal_places_in_time = decimal_places_in_time
     (
         age_grid_filenames_and_times,
         upscale,
@@ -1840,7 +1823,6 @@ def _distance_grids(
                 contours_as_obstacles=contours_as_obstacles,
                 anchor_plate_id=anchor_plate_id,
                 output_directory=contour_output_directory,
-                decimal_places_in_time=requested_decimal_places_in_time,
                 nprocs=nprocs,
                 max_memory_usage_in_gb=max_memory_usage_in_gb,
             )

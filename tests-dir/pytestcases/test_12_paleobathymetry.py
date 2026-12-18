@@ -1,5 +1,4 @@
 import argparse
-import functools
 import inspect
 import logging
 import math
@@ -5760,11 +5759,8 @@ def fake_step_2_contouring(monkeypatch):
     fake = argparse.Namespace(contoured={}, setups=[], oldest=23.0, margin_times=None)
 
     def patch_contouring(function):
-        # With the real one's signature, which the contouring options are checked against.
         monkeypatch.setattr(
-            passive_margins_module,
-            "generate_passive_margins",
-            functools.wraps(passive_margins_module.generate_passive_margins)(function),
+            passive_margins_module, "_generate_passive_margins", function
         )
 
     fake.patch_contouring = patch_contouring
@@ -5843,13 +5839,13 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     # each contour standing for its own time step.
     assert fake.contoured["times"] == [float(time) for time in range(24)]
     assert fake.contoured["time_step"] == 1
-    assert fake.contoured["point_spacing_degrees"] == 1.0
+    assert fake.contoured["contouring_options"] == {"point_spacing_degrees": 1.0}
     assert fake.contoured["anchor_plate_id"] == 701
     assert fake.contoured["output_directory"] == os.path.join(
         str(tmp_path), "ContinentContours"
     )
-    # Whole Ma, as GPlately's other outputs' names have them by default.
-    assert fake.contoured["decimal_places_in_time"] == 0
+    # Step 2 has no use for the continent masks, at hundreds of time steps in deep time.
+    assert fake.contoured["continent_masks"] is False
     # Step 2 measures to the contoured passive margins, around the contoured continents
     # and the plate boundaries: each time step to its own.
     [setup] = fake.setups
@@ -5879,8 +5875,7 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
     assert list(distance_grids) == []
     assert fake.contoured
 
-    # Contour times finer than whole Ma get the decimal places to tell their files apart,
-    # rather than clashing.
+    # At a fractional increment, its multiples.
     fake.oldest = 2.0
     generate_distance_grids(
         rotation_model,
@@ -5893,7 +5888,6 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
         time_increment=0.5,
     )
     assert fake.contoured["times"] == [0.0, 0.5, 1.0, 1.5, 2.0]
-    assert fake.contoured["decimal_places_in_time"] == 1
 
     # Time steps with no passive margins are warned of, and summarised when many.
     fake.oldest = 23.0
@@ -6149,10 +6143,15 @@ def test_simple_paleobathymetry_contours_continents_end_to_end(
         "subduction_zone_features.gpmlz",
     ):
         assert (contours / name).is_file()
+    # Not the continent masks, which Step 2 has no use for.
+    assert not list(contours.glob("continent_mask_*.nc"))
     # Back to the oldest point's formation (45 Ma), at Step 2's increment.
-    assert sorted(path.name for path in contours.glob("continent_mask_*.nc")) == sorted(
-        f"continent_mask_{time}.nc" for time in range(0, 50, 5)
-    )
+    assert {
+        round(0.5 * sum(feature.get_valid_time()))
+        for feature in pygplates.FeatureCollection(
+            str(contours / "continent_contour_features.gpmlz")
+        )
+    } == set(range(0, 50, 5))
 
 
 def test_contoured_features_reconstruct_in_place_with_any_anchor_plate(

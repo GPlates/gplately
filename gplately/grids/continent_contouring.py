@@ -520,6 +520,7 @@ def _contour_through_time(
     max_memory_usage_in_gb,
     use=None,
     use_setup=None,
+    continent_masks=True,
 ):
     """Contour `continent_feature_list` at each of `times`, on processes within the memory
     limit.
@@ -527,14 +528,17 @@ def _contour_through_time(
     The work of the public functions whose parameters these are, with `rotation_model` a
     :class:`pygplates.RotationModel` in the anchor plate's frame, and `contourer_kwargs` from
     `_contourer_kwargs`. Given `output_directory`, writes each time's continent mask, and
-    ``continent_contour_features.gpmlz``.
+    ``continent_contour_features.gpmlz``. Without `continent_masks`, the masks are neither
+    kept (nor counted against the memory limit) nor written, for a caller with no use for
+    them.
 
     `use(use_setup, time, contours)`, if given, is called on each time's contours where they
     are contoured (perhaps in another process, so it is a module-level function, and
     `use_setup` must pickle): to find the passive margins in them, say.
 
     Returns ``(contour_features, continent_masks, used)``: a pygplates.FeatureCollection of
-    the contours, each valid for its own time step; each time's continental-crust mask; and
+    the contours, each valid for its own time step; each time's continental-crust mask (none
+    without `continent_masks`); and
     ``[(time, what use returned), ...]``, in order of time (empty without `use`).
     """
     from ..utils.compute_resources import (
@@ -552,9 +556,10 @@ def _contour_through_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
     )
     if output_directory:
-        check_times_are_distinct_in_filenames(
-            times, decimal_places_in_time, "continent_mask_{}.nc"
-        )
+        if continent_masks:
+            check_times_are_distinct_in_filenames(
+                times, decimal_places_in_time, "continent_mask_{}.nc"
+            )
         os.makedirs(output_directory, exist_ok=True)
 
     # Everything a worker needs, in a form that pickles.
@@ -571,7 +576,8 @@ def _contour_through_time(
     )
     # Less the continent masks this process keeps, to return: one byte per point per time.
     limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
-        max_memory_usage_in_gb, reserve_bytes=grid_points * len(times)
+        max_memory_usage_in_gb,
+        reserve_bytes=grid_points * len(times) if continent_masks else 0,
     )
     process_bytes = _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
     processes_that_fit = int(budget_bytes // process_bytes)
@@ -595,18 +601,20 @@ def _contour_through_time(
     # Features are built here, in order of time, so the output is the same however many
     # processes contoured it.
     contour_features = []
-    continent_masks = {}
+    masks = {}
     used = []
 
     def add(chunk_result):
         for time, continent_mask, contours, use_result in chunk_result:
-            continent_masks[time] = continent_mask
             contour_features.extend(
                 _snapshot(contour, time, time_step, anchor_plate_id)
                 for contour in contours
             )
             if use is not None:
                 used.append((time, use_result))
+            if not continent_masks:
+                continue
+            masks[time] = continent_mask
             if output_directory:
                 mask_path = os.path.join(
                     output_directory,
@@ -632,7 +640,7 @@ def _contour_through_time(
         contour_feature_collection.write(
             os.path.join(output_directory, "continent_contour_features.gpmlz")
         )
-    return contour_feature_collection, continent_masks, used
+    return contour_feature_collection, masks, used
 
 
 def _contour_chunk(setup, times):

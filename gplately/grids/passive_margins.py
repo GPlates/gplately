@@ -346,16 +346,54 @@ def generate_passive_margins(
             polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_kms,
         )
     """
-    # Checked (and converted for the engine) before anything is loaded.
-    contourer_kwargs = _contourer_kwargs(
-        point_spacing_degrees=point_spacing_degrees,
-        area_threshold_square_kms=area_threshold_square_kms,
-        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
-        polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_distance_kms,
-        exclusion_area_threshold_square_kms=exclusion_area_threshold_square_kms,
-        separation_distance_threshold_radians=separation_distance_threshold_radians,
+    return _generate_passive_margins(
+        rotation_model,
+        continent_polygon_features=continent_polygon_features,
+        topological_features=topological_features,
+        times=times,
+        contouring_options={
+            "point_spacing_degrees": point_spacing_degrees,
+            "area_threshold_square_kms": area_threshold_square_kms,
+            "buffer_and_gap_distance_kms": buffer_and_gap_distance_kms,
+            "polygon_buffer_and_gap_distance_kms": polygon_buffer_and_gap_distance_kms,
+            "exclusion_area_threshold_square_kms": exclusion_area_threshold_square_kms,
+            "separation_distance_threshold_radians": separation_distance_threshold_radians,
+            "max_distance_of_subduction_from_active_margin_kms": (
+                max_distance_of_subduction_from_active_margin_kms
+            ),
+        },
+        anchor_plate_id=anchor_plate_id,
+        time_step=time_step,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
     )
-    _check_max_distance_of_subduction(max_distance_of_subduction_from_active_margin_kms)
+
+
+def _generate_passive_margins(
+    rotation_model,
+    *,
+    continent_polygon_features,
+    topological_features,
+    times,
+    contouring_options,
+    anchor_plate_id,
+    time_step,
+    output_directory,
+    decimal_places_in_time,
+    nprocs,
+    max_memory_usage_in_gb,
+    continent_masks=True,
+):
+    """generate_passive_margins(), with its contouring options as a dict
+    (``_CONTOURING_OPTIONS``, any not given their defaults: Step 2's `contouring_kwargs`), and
+    without the continent masks for a caller with no use for them (``continent_masks=False``:
+    then neither kept, returned nor written)."""
+    # Checked (and converted for the engine) before anything is loaded.
+    contourer_kwargs, max_distance_of_subduction_from_active_margin_kms = (
+        _checked_contouring_options(contouring_options)
+    )
 
     rotation_model = pygplates.RotationModel(
         rotation_model, default_anchor_plate_id=anchor_plate_id
@@ -372,13 +410,16 @@ def generate_passive_margins(
         continent_feature_list,
         times,
         contourer_kwargs=contourer_kwargs,
-        point_spacing_degrees=point_spacing_degrees,
+        point_spacing_degrees=contourer_kwargs[
+            "continent_contouring_point_spacing_degrees"
+        ],
         anchor_plate_id=anchor_plate_id,
         time_step=time_step,
         output_directory=output_directory,
         decimal_places_in_time=decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        continent_masks=continent_masks,
         use=_passive_margins_at,
         use_setup={
             "rotation_model": rotation_model,
@@ -443,7 +484,11 @@ def _check_max_distance_of_subduction(
 
 def _checked_contouring_options(options):
     """Check `options` for generate_passive_margins() before any work: contouring options
-    (``_CONTOURING_OPTIONS``), and valid."""
+    (``_CONTOURING_OPTIONS``), and valid.
+
+    Returns ContinentContouring's arguments for them (any not given, their defaults), and the
+    distance from a subduction zone within which a margin is active (km).
+    """
     unknown = sorted(set(options) - set(_CONTOURING_OPTIONS))
     if unknown:
         raise TypeError(
@@ -460,10 +505,12 @@ def _checked_contouring_options(options):
         name: options.get(name, parameters[name].default)
         for name in _CONTOURING_OPTIONS
     }
-    _contourer_kwargs(**{name: values[name] for name in _CONTOUR_OPTIONS})
-    _check_max_distance_of_subduction(
-        values["max_distance_of_subduction_from_active_margin_kms"]
+    contourer_kwargs = _contourer_kwargs(
+        **{name: values[name] for name in _CONTOUR_OPTIONS}
     )
+    max_distance_kms = values["max_distance_of_subduction_from_active_margin_kms"]
+    _check_max_distance_of_subduction(max_distance_kms)
+    return contourer_kwargs, max_distance_kms
 
 
 def _passive_margins_at(use_setup, time, contours):

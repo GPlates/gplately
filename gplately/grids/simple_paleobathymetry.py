@@ -234,9 +234,10 @@ def simple_paleobathymetry(
         :func:`gplately.generate_passive_margins` (its thresholds, say). The continents are
         contoured at every `time_increment`, back as far as Step 2 reconstructs, once the
         checks that could stop the run (Step 5's among them) have passed. Given an
-        `output_directory`, the contours are written to its ``ContinentContours`` folder (see
-        :func:`gplately.generate_passive_margins`); a later run can reuse them by giving them
-        as `proximity_features` and `continent_obstacle_features`.
+        `output_directory`, the contours, passive margins and subduction zones are written to
+        its ``ContinentContours`` folder (see :func:`gplately.generate_passive_margins`; but
+        not the continent masks); a later run can reuse them by giving them as
+        `proximity_features` and `continent_obstacle_features`.
     distance_grids : dict, optional
         Step 2's grids from an earlier run, to use instead of computing them again (Step 2
         is by far the slowest step, except Step 5): what
