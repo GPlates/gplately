@@ -5832,7 +5832,8 @@ def test_contoured_passive_margins_and_continents_feed_step_2(
         age_grid_filenames_and_times=[
             (synthetic_age_grid_filename, time) for time in (0.0, 10.0)
         ],
-        continent_polygon_features="continents.gpml",
+        # (Loaded by Step 2, then contoured by the fake.)
+        continent_polygon_features=[pygplates.Feature()],
         contouring_kwargs={"point_spacing_degrees": 1.0},
         output_directory=str(tmp_path),
         anchor_plate_id=701,
@@ -5956,6 +5957,31 @@ def test_each_time_step_reconstructs_only_its_own_contoured_features():
     # None at a time step with none; and features not by time step are all of them.
     assert _features_at(by_time_index, 1.0, 0.5) == []
     assert _features_at(features, 1.0, 0.5) is features
+
+
+def test_a_missing_continents_file_is_reported_before_the_age_grids_are_read(
+    monkeypatch,
+    tmp_path,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+):
+    """As a missing proximity-features file is, and before any output folder is made."""
+    from gplately.grids import distance_grids as distance_grids_module
+
+    def fail(*args, **kwargs):
+        raise AssertionError("the age grids were read")
+
+    monkeypatch.setattr(distance_grids_module, "_step_2_extent_of", fail)
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    with pytest.raises(pygplates.OpenFileForReadingError):
+        simple_paleobathymetry(
+            rotation_model,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            continent_polygon_features=str(tmp_path / "no-such-continents.gpml"),
+            output_directory=str(tmp_path / "out"),
+        )
+    assert not (tmp_path / "out").exists()
 
 
 def test_simple_paleobathymetry_passes_contouring_to_step_2(

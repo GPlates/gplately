@@ -444,7 +444,7 @@ def _contour_for_step_2(
     setup,
     extent,
     *,
-    continent_polygon_features,
+    continent_polygon_feature_list,
     contouring_kwargs,
     contours_as_obstacles,
     anchor_plate_id,
@@ -471,7 +471,7 @@ def _contour_for_step_2(
     )
     contoured = generate_passive_margins(
         setup["rotation_model"],
-        continent_polygon_features=continent_polygon_features,
+        continent_polygon_features=continent_polygon_feature_list,
         topological_features=setup["topological_features"],
         times=times,
         time_step=setup["time_increment"],
@@ -1647,10 +1647,17 @@ def _distance_grids(
         rotation_model, default_anchor_plate_id=anchor_plate_id
     )
 
-    # (With contouring, the proximity features are the passive margins it finds, later.)
+    # (With contouring, the proximity features are the passive margins it finds, later. The
+    # continents it contours are loaded now, as the proximity features are otherwise, so
+    # that a missing file is reported before the age grids are read.)
     using_default_proximity_features = False
     proximity_feature_list = None
-    if not contouring:
+    continent_polygon_feature_list = None
+    if contouring:
+        continent_polygon_feature_list = pygplates.FeaturesFunctionArgument(
+            continent_polygon_features
+        ).get_features()
+    else:
         # Checked before anything is reconstructed, but necessarily after the features are
         # loaded, since it is their geometry type that matters.
         using_default_proximity_features = proximity_features is None
@@ -1828,7 +1835,7 @@ def _distance_grids(
             _contour_for_step_2(
                 setup,
                 extent,
-                continent_polygon_features=continent_polygon_features,
+                continent_polygon_feature_list=continent_polygon_feature_list,
                 contouring_kwargs=contouring_kwargs or {},
                 contours_as_obstacles=contours_as_obstacles,
                 anchor_plate_id=anchor_plate_id,
