@@ -1911,7 +1911,7 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
 
 def test_a_deeper_routing_grid_is_counted_in_the_estimate(monkeypatch):
     """Each extra depth takes four times the memory, which a fixed estimate would miss: at
-    depth 9 about 6 GB, more than the whole of the generous estimate for depth 6."""
+    depth 9 about 3 GB, more than the whole of the generous estimate for depth 6."""
     from gplately.grids import distance_grids as distance_grids_module
     from gplately.utils import compute_resources
 
@@ -1927,7 +1927,7 @@ def test_a_deeper_routing_grid_is_counted_in_the_estimate(monkeypatch):
     # Not routing, the depth is not used.
     assert generous({"shortest_path_grid_subdivision_depth": 9}) == default
     assert generous(routing(7)) > default
-    assert generous(routing(9)) - default > 6e9
+    assert generous(routing(9)) - default > 3e9
 
     measured = []
 
@@ -4974,6 +4974,702 @@ def test_the_coarsest_routing_grids_still_route(subdivision_depth):
     routed_distance = distance_grid.shortest_distance(target)
     assert routed_distance is not None
     assert routed_distance > pygplates.GeometryOnSphere.distance(source, target)
+
+
+def test_routed_distances_around_a_wall_are_the_known_ones():
+    """A wall (a line up a meridian) between a source and a target on the equator: the
+    shortest way around it passes the wall's northern end, the nearer one. The route along
+    the grid's edges is a little longer than that."""
+    wall = pygplates.PolylineOnSphere([(-40, 0), (25, 0)])
+    island = pygplates.PolygonOnSphere([(10, 30), (10, 50), (-10, 50), (-10, 30)])
+    source = pygplates.PointOnSphere(0, -20)
+    grid = shortest_path.Grid(subdivision_depth=5)
+    distance_grid = grid.create_obstacle_grid([wall, island]).create_distance_grid(
+        [source]
+    )
+
+    target = pygplates.PointOnSphere(0, 20)
+    northern_end = pygplates.PointOnSphere(25, 0)
+    around_the_wall = pygplates.GeometryOnSphere.distance(
+        source, northern_end
+    ) + pygplates.GeometryOnSphere.distance(northern_end, target)
+    routed_distance = distance_grid.shortest_distance(target)
+    assert around_the_wall < routed_distance < 1.06 * around_the_wall
+
+    # The distances this grid gave before its obstacle tests, its Dijkstra's algorithm and
+    # its interpolation were rewritten to work on arrays: none of that may change a result.
+    # (The targets are beyond the wall, beyond the island, beside the wall's ends, inside the
+    # island, next to the source, and near each pole.)
+    targets_and_distances = [
+        ((0, 20), 1.1588172161514836),
+        ((0, 60), 1.7057450001816672),
+        ((30, 10), 0.7504660657299501),
+        ((-50, 5), 0.9665538821343006),
+        ((0, 40), 1.4067489904608796),
+        ((5, -25), 0.13159396111262678),
+        ((80, 100), 1.7035430034467753),
+        ((-89.9, 0), 1.5566987480671253),
+    ]
+    targets = [pygplates.PointOnSphere(*target) for target, _ in targets_and_distances]
+    expected = [distance for _, distance in targets_and_distances]
+    assert [distance_grid.shortest_distance(target) for target in targets] == (
+        pytest.approx(expected, rel=1e-9)
+    )
+    np.testing.assert_allclose(
+        distance_grid.shortest_distances(targets), expected, rtol=1e-9
+    )
+
+    # With a distance threshold of 70 degrees (1.22 radians), the same distances where they
+    # are within it. And for the target inside the island, which is given the distance of a
+    # node outside the island (within the threshold) plus its own distance from that node.
+    distance_grid = grid.create_obstacle_grid([wall, island]).create_distance_grid(
+        [source], distance_threshold_radians=math.radians(70)
+    )
+    expected = [
+        distance if distance < math.radians(70) or target == (0, 40) else None
+        for target, distance in targets_and_distances
+    ]
+    assert expected.count(None) == 3
+    assert [distance_grid.shortest_distance(target) for target in targets] == [
+        distance if distance is None else pytest.approx(distance, rel=1e-9)
+        for distance in expected
+    ]
+    np.testing.assert_allclose(
+        distance_grid.shortest_distances(targets),
+        [np.nan if distance is None else distance for distance in expected],
+        rtol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("subdivision_depth", [1, 2, 4])
+def test_routing_grid_neighbours_are_a_5x5_pattern_without_its_corners(
+    subdivision_depth,
+):
+    """A node's neighbours are the nodes one or two rows and columns away, apart from the
+    four corners of that 5x5 square and the four in line with the node two away: 16 of them,
+    or fewer beside the bottom and top rows. Columns wrap around the dateline."""
+    grid = shortest_path.Grid(subdivision_depth=subdivision_depth)
+    num_latitudes, num_longitudes = grid.num_latitudes, grid.num_longitudes
+    assert len(grid.node_points) == num_latitudes * num_longitudes
+
+    offsets = [
+        (lat_offset, lon_offset)
+        for lat_offset in range(-2, 3)
+        for lon_offset in range(-2, 3)
+        if sorted((abs(lat_offset), abs(lon_offset))) in ([0, 1], [1, 1], [1, 2])
+    ]
+    assert len(offsets) == 16
+    all_neighbours = []
+    for node_index, node_point in enumerate(grid.node_points):
+        lat_index, lon_index = divmod(node_index, num_longitudes)
+        assert node_point.to_lat_lon() == pytest.approx(
+            (
+                -90 + (lat_index + 0.5) * grid.grid_spacing_degrees,
+                -180 + (lon_index + 0.5) * grid.grid_spacing_degrees,
+            )
+        )
+        expected = {
+            (lat_index + lat_offset) * num_longitudes
+            + (lon_index + lon_offset) % num_longitudes
+            for lat_offset, lon_offset in offsets
+            if 0 <= lat_index + lat_offset < num_latitudes
+        }
+        neighbours = grid.get_neighbour_grid_nodes(node_index)
+        all_neighbours.append(neighbours)
+        assert len(neighbours) == len(expected)
+        assert {neighbour for _, neighbour in neighbours} == expected
+        # The length of the edge to each is the distance pyGPlates measures.
+        assert neighbours == [
+            (
+                pygplates.GeometryOnSphere.distance(
+                    node_point, grid.node_points[neighbour]
+                ),
+                neighbour,
+            )
+            for _, neighbour in neighbours
+        ]
+    # Each is its neighbours' neighbour, the same distance away.
+    for node_index, neighbours in enumerate(all_neighbours):
+        for length, neighbour in neighbours:
+            assert (length, node_index) in all_neighbours[neighbour]
+
+
+def _unit_vectors(rng, count):
+    vectors = rng.normal(size=(count, 3))
+    return vectors / np.linalg.norm(vectors, axis=1)[:, np.newaxis]
+
+
+def _points_along(start, direction, distance):
+    """The points `distance` (radians) from each `start`, towards each `direction`: unit
+    vectors, with every direction at right angles to its start."""
+    distance = np.broadcast_to(distance, start.shape[:1])[:, np.newaxis]
+    points = np.cos(distance) * start + np.sin(distance) * direction
+    return points / np.linalg.norm(points, axis=1)[:, np.newaxis]
+
+
+def _right_angle_directions(rng, start):
+    directions = np.cross(start, _unit_vectors(rng, start.shape[0]))
+    return directions / np.linalg.norm(directions, axis=1)[:, np.newaxis]
+
+
+def test_arcs_are_classified_as_crossing_or_apart_only_when_pygplates_agrees():
+    """Whether an edge of the routing grid is blocked is decided by arithmetic on arrays
+    wherever that is safe, and by pyGPlates otherwise. What is safe: arcs called crossing
+    must be a distance of zero apart to pyGPlates, arcs called apart must not be, and the
+    arcs left for pyGPlates must be few."""
+    rng = np.random.default_rng(12)
+
+    # Arcs 'a' like a grid's edges (up to about 100 degrees long), and arcs 'b' like the
+    # segments of obstacles (any length, including none), near enough to often cross.
+    count = 6000
+    a_start = _unit_vectors(rng, count)
+    a_direction = _right_angle_directions(rng, a_start)
+    a_length = rng.uniform(0.01, 1.7, count)
+    a_end = _points_along(a_start, a_direction, a_length)
+    a_middle = _points_along(a_start, a_direction, rng.uniform(0, 1, count) * a_length)
+    b_start = _points_along(
+        a_middle, _right_angle_directions(rng, a_middle), rng.uniform(0, 0.5, count)
+    )
+    b_end = _points_along(
+        b_start,
+        _right_angle_directions(rng, b_start),
+        rng.choice([0.0, 1e-9, 1e-4, 0.01, 0.3, 1.0, 2.9], count)
+        * rng.uniform(0.5, 1, count),
+    )
+    num_random = count
+
+    # And arcs 'b' that only just reach 'a', or only just do not: starting from a little to
+    # one side of a position along 'a' (or beyond its ends, or exactly on it) and heading
+    # away. pyGPlates calls anything within 1.4e-6 radians touching.
+    count = 4000
+    along = rng.choice([-1e-3, -1e-6, 0.0, 1e-7, 0.3, 0.5, 1.0, 1.0 + 1e-6], count)
+    a_start_2 = _unit_vectors(rng, count)
+    a_direction_2 = _right_angle_directions(rng, a_start_2)
+    a_length_2 = rng.uniform(0.01, 1.7, count)
+    a_end_2 = _points_along(a_start_2, a_direction_2, a_length_2)
+    on_a = _points_along(a_start_2, a_direction_2, along * a_length_2)
+    sideways = np.cross(a_start_2, a_end_2)
+    sideways /= np.linalg.norm(sideways, axis=1)[:, np.newaxis]
+    offset = rng.choice([0.0, 1e-12, 1e-8, 1e-6, 2e-6, 9e-6, 2e-5, 1e-3], count)
+    b_start_2 = _points_along(on_a, sideways, offset)
+    b_direction_2 = sideways + rng.choice([0.0, 0.3, 30.0], count)[
+        :, np.newaxis
+    ] * _unit_vectors(rng, count)
+    b_direction_2 = np.cross(np.cross(b_start_2, b_direction_2), b_start_2)
+    b_direction_2 /= np.linalg.norm(b_direction_2, axis=1)[:, np.newaxis]
+    b_end_2 = _points_along(
+        b_start_2, b_direction_2, rng.choice([0.0, 1e-5, 0.02, 1.5, 3.0], count)
+    )
+
+    def as_points(xyz):
+        return [pygplates.PointOnSphere(*vector) for vector in xyz.tolist()]
+
+    a_start_points = as_points(np.concatenate((a_start, a_start_2)))
+    a_end_points = as_points(np.concatenate((a_end, a_end_2)))
+    b_start_points = as_points(np.concatenate((b_start, b_start_2)))
+    b_end_points = as_points(np.concatenate((b_end, b_end_2)))
+    # The coordinates pyGPlates holds, which are what a grid and its obstacles are tested on.
+    a_start, a_end, b_start, b_end = (
+        np.array([point.to_xyz() for point in points])
+        for points in (a_start_points, a_end_points, b_start_points, b_end_points)
+    )
+    a_normal = np.cross(a_start, a_end)
+    a_normal /= np.linalg.norm(a_normal, axis=1)[:, np.newaxis]
+
+    crosses, uncertain = shortest_path._classify_crossings(
+        a_start, a_end, a_normal, b_start, b_end
+    )
+    touches = np.array(
+        [
+            pygplates.GeometryOnSphere.distance(
+                pygplates.PolylineOnSphere((a_start_point, a_end_point)),
+                pygplates.PolylineOnSphere((b_start_point, b_end_point)),
+                1e-4,
+            )
+            == 0
+            for a_start_point, a_end_point, b_start_point, b_end_point in zip(
+                a_start_points, a_end_points, b_start_points, b_end_points
+            )
+        ]
+    )
+    assert not (crosses & uncertain).any()
+    assert touches[crosses].all()
+    assert not touches[~crosses & ~uncertain].any()
+    # Both answers occur in each set of arcs, and both ways among those left to pyGPlates.
+    for arcs, at_least in ((slice(0, num_random), 300), (slice(num_random, None), 30)):
+        assert crosses[arcs].sum() > at_least
+        assert (~crosses & ~uncertain)[arcs].sum() > at_least
+    assert touches[uncertain].sum() > 300
+    assert (~touches[uncertain]).sum() > 100
+    # Arcs that are not contrived to nearly touch are hardly ever left to pyGPlates.
+    assert uncertain[:num_random].mean() < 0.01
+
+
+def _awkward_obstacles(rng, grid):
+    """Obstacles of every kind `ObstacleGrid` accepts, placed at random, and others placed
+    where they are hardest to get right: on, along and only just short of a grid's edges.
+    """
+    node_points = grid.node_points
+    num_nodes = len(node_points)
+
+    def random_point():
+        return pygplates.PointOnSphere(*_unit_vectors(rng, 1)[0].tolist())
+
+    def around(centre, radius, count, least=0.6):
+        """Points in a ring around the point `centre`, in order: each between `least` times
+        `radius` (radians) and `radius` from it."""
+        centre_xyz = np.array([centre.to_xyz()])
+        east = _right_angle_directions(rng, centre_xyz)
+        north = np.cross(centre_xyz, east)
+        return [
+            pygplates.PointOnSphere(
+                *_points_along(
+                    centre_xyz,
+                    math.cos(angle) * east + math.sin(angle) * north,
+                    radius * rng.uniform(least, 1.0),
+                )[0].tolist()
+            )
+            for angle in np.sort(rng.uniform(0, 2 * math.pi, count))
+        ]
+
+    def towards(point1, point2, distance):
+        """The point this `distance` (radians) from one point, towards the other."""
+        start = np.array([point1.to_xyz()])
+        direction = np.cross(np.cross(start, [point2.to_xyz()]), start)
+        direction /= np.linalg.norm(direction)
+        return pygplates.PointOnSphere(
+            *_points_along(start, direction, distance)[0].tolist()
+        )
+
+    def between(point1, point2, fraction):
+        """The point this `fraction` of the way along the arc from one point to the other."""
+        return towards(
+            point1,
+            point2,
+            fraction * pygplates.GeometryOnSphere.distance(point1, point2),
+        )
+
+    def random_edge():
+        node_index = int(rng.integers(num_nodes))
+        neighbours = grid.get_neighbour_grid_nodes(node_index)
+        _, neighbour = neighbours[int(rng.integers(len(neighbours)))]
+        return node_points[node_index], node_points[neighbour]
+
+    obstacles = []
+    # Polygons, from continents down to islands smaller than the grid's cells: some
+    # clockwise and some not, and one with a hole in it.
+    for radius in (0.6, 0.4, 0.3, 0.2, 0.2, 0.1, 0.05, 0.01, 0.01, 1e-3):
+        ring = around(random_point(), radius, int(rng.integers(3, 12)))
+        obstacles.append(pygplates.PolygonOnSphere(ring[:: rng.choice([1, -1])]))
+    centre = random_point()
+    obstacles.append(
+        pygplates.PolygonOnSphere(around(centre, 0.5, 9), [around(centre, 0.2, 5)])
+    )
+    # A polygon around most of a hemisphere: too wide for its inside to be assumed.
+    obstacles.append(
+        pygplates.PolygonOnSphere(
+            around(pygplates.PointOnSphere(80, 30), 1.45, 14, least=1.0)
+        )
+    )
+    # Lines, short and long (one with an arc of nearly 150 degrees), and one that repeats a
+    # point (an arc of no length).
+    for _ in range(8):
+        ring = around(random_point(), rng.choice([0.05, 0.3, 0.8]), 6)
+        obstacles.append(pygplates.PolylineOnSphere(ring[: int(rng.integers(2, 6))]))
+    start = random_point()
+    obstacles.append(
+        pygplates.PolylineOnSphere([start, towards(start, random_point(), 2.6)])
+    )
+    ring = around(random_point(), 0.2, 3)
+    obstacles.append(pygplates.PolylineOnSphere([ring[0], ring[1], ring[1], ring[2]]))
+    # Points: at random, on a node, and on an edge (which blocks the edge).
+    obstacles.append(random_point())
+    obstacles.append(node_points[int(rng.integers(num_nodes))])
+    obstacles.append(
+        pygplates.MultiPointOnSphere(
+            [random_point(), between(*random_edge(), 0.3), random_point()]
+        )
+    )
+    # Lines that end on an edge, at a node, and a little short of an edge: pyGPlates calls
+    # anything within 1.4e-6 radians touching.
+    for fraction in (0.0, 0.5, 1.0):
+        obstacles.append(
+            pygplates.PolylineOnSphere(
+                [between(*random_edge(), fraction), random_point()]
+            )
+        )
+    for gap in (1e-9, 1e-7, 1e-6, 2e-6, 5e-6, 2e-5):
+        node_point, neighbour_point = random_edge()
+        on_edge = between(node_point, neighbour_point, 0.4)
+        far = around(on_edge, 0.3, 1)[0]
+        obstacles.append(pygplates.PolylineOnSphere([towards(on_edge, far, gap), far]))
+
+    # Lines from node to node: along a row, up a column (which lies along the edges of that
+    # column), and along part of a diagonal edge.
+    def node(row, column):
+        return node_points[
+            (grid.num_latitudes // 2 - 1 + row) * grid.num_longitudes
+            + column % grid.num_longitudes
+        ]
+
+    obstacles.append(pygplates.PolylineOnSphere([node(0, 2), node(0, 5)]))
+    obstacles.append(pygplates.PolylineOnSphere([node(0, 9), node(2, 9)]))
+    diagonal = node(0, 12), node(1, 13)
+    obstacles.append(
+        pygplates.PolylineOnSphere([between(*diagonal, 0.2), between(*diagonal, 0.7)])
+    )
+    return obstacles
+
+
+def _obstacle_grid_node_by_node(grid, obstacle_geometries):
+    """What an `ObstacleGrid` works out, the slow and obvious way: which nodes are outside
+    every obstacle polygon, and for each of those, the neighbours (also outside) that
+    pyGPlates finds it can reach along an edge that touches no obstacle."""
+    node_points = grid.node_points
+    polygons = [
+        geometry
+        for geometry in obstacle_geometries
+        if isinstance(geometry, pygplates.PolygonOnSphere)
+    ]
+    node_is_outside = [
+        not any(polygon.is_point_in_polygon(node_point) for polygon in polygons)
+        for node_point in node_points
+    ]
+    neighbours = []
+    for node_index, node_point in enumerate(node_points):
+        neighbours.append([])
+        if not node_is_outside[node_index]:
+            continue
+        for length, neighbour in grid.get_neighbour_grid_nodes(node_index):
+            if not node_is_outside[neighbour]:
+                continue
+            edge = pygplates.PolylineOnSphere((node_point, node_points[neighbour]))
+            if not any(
+                pygplates.GeometryOnSphere.distance(edge, geometry, 1e-4) == 0
+                for geometry in obstacle_geometries
+            ):
+                neighbours[-1].append((length, neighbour))
+    return node_is_outside, neighbours
+
+
+@pytest.mark.parametrize("subdivision_depth, seed", [(2, 1), (3, 2), (3, 3), (4, 4)])
+def test_obstacle_grid_is_what_pygplates_finds_node_by_node(
+    subdivision_depth, seed, monkeypatch
+):
+    """The nodes inside obstacle polygons, and the edges that obstacles block, are found
+    for all nodes and edges at once: they must be the ones pyGPlates finds when asked about
+    each node and each edge. That includes the edges left to pyGPlates because an obstacle
+    all but touches them, which the obstacles here are placed to make plenty of."""
+    left_to_pygplates = []
+    classify_crossings = shortest_path._classify_crossings
+
+    def count(*args):
+        crosses, uncertain = classify_crossings(*args)
+        left_to_pygplates.append(int(uncertain.sum()))
+        return crosses, uncertain
+
+    monkeypatch.setattr(shortest_path, "_classify_crossings", count)
+
+    grid = shortest_path.Grid(subdivision_depth=subdivision_depth)
+    obstacles = _awkward_obstacles(np.random.default_rng(seed), grid)
+    obstacle_grid = grid.create_obstacle_grid(obstacles)
+    node_is_outside, neighbours = _obstacle_grid_node_by_node(grid, obstacles)
+
+    assert obstacle_grid.node_is_outside_obstacle_polygons == node_is_outside
+    assert 0.2 < np.mean(node_is_outside) < 0.9
+    assert [
+        obstacle_grid.get_neighbour_grid_nodes(node_index)
+        for node_index in range(len(grid.node_points))
+    ] == neighbours
+    # Some edges are blocked, and some had to be left to pyGPlates.
+    num_open = sum(map(len, neighbours))
+    num_between_nodes_outside = sum(
+        node_is_outside[neighbour]
+        for node_index in range(len(grid.node_points))
+        if node_is_outside[node_index]
+        for _, neighbour in grid.get_neighbour_grid_nodes(node_index)
+    )
+    assert 0 < num_open < num_between_nodes_outside
+    assert sum(left_to_pygplates) > 10
+
+
+def test_obstacle_grid_without_obstacles_blocks_nothing():
+    grid = shortest_path.Grid(subdivision_depth=2)
+    obstacle_grid = grid.create_obstacle_grid([])
+    assert all(obstacle_grid.node_is_outside_obstacle_polygons)
+    for node_index in range(len(grid.node_points)):
+        assert obstacle_grid.get_neighbour_grid_nodes(
+            node_index
+        ) == grid.get_neighbour_grid_nodes(node_index)
+
+    # With nothing in the way, a route is nearly a great circle.
+    source = pygplates.PointOnSphere(10, 20)
+    target = pygplates.PointOnSphere(-30, 100)
+    grid = shortest_path.Grid(subdivision_depth=5)
+    distance_grid = grid.create_obstacle_grid([]).create_distance_grid([source])
+    assert distance_grid.shortest_distance(target) == pytest.approx(
+        pygplates.GeometryOnSphere.distance(source, target), rel=0.03
+    )
+    # And with no sources there are no distances.
+    distance_grid = grid.create_obstacle_grid([]).create_distance_grid([])
+    assert distance_grid.shortest_distance(target) is None
+    assert np.isnan(distance_grid.shortest_distances([source, target])).all()
+    assert distance_grid.shortest_distances([]).shape == (0,)
+
+
+def _node_distances_by_dijkstra(obstacle_grid, source_geometries, threshold):
+    """The distance of each node from the nearest source, the slow and obvious way.
+
+    Each source starts paths at the nodes (outside obstacle polygons) no further from it
+    than the nearest of them is plus 0.7 grid spacings, at their distances from it. Dijkstra's
+    algorithm, with a heap, then spreads those along the edges the obstacles leave open,
+    no further than the threshold.
+    """
+    import heapq
+
+    grid = obstacle_grid.grid
+    node_is_outside = obstacle_grid.node_is_outside_obstacle_polygons
+    distances = {}
+    heap = []
+    for source in source_geometries:
+        node_to_source = sorted(
+            (distance, node_index)
+            for node_index, node_point in enumerate(grid.node_points)
+            if node_is_outside[node_index]
+            for distance in [
+                pygplates.GeometryOnSphere.distance(
+                    node_point, source, math.pi if threshold is None else threshold
+                )
+            ]
+            if distance is not None
+        )
+        for distance, node_index in node_to_source:
+            if distance > min(
+                node_to_source[0][0] + 0.7 * grid.spacing_radians, math.pi
+            ):
+                break
+            if distance < distances.get(node_index, math.inf):
+                distances[node_index] = distance
+                heapq.heappush(heap, (distance, node_index))
+
+    visited = set()
+    while heap:
+        _, node_index = heapq.heappop(heap)
+        if node_index in visited:
+            continue
+        visited.add(node_index)
+        for length, neighbour in obstacle_grid.get_neighbour_grid_nodes(node_index):
+            distance = distances[node_index] + length
+            if (
+                neighbour not in visited
+                and (threshold is None or distance <= threshold)
+                and distance < distances.get(neighbour, math.inf)
+            ):
+                distances[neighbour] = distance
+                heapq.heappush(heap, (distance, neighbour))
+
+    node_distances = np.full(len(grid.node_points), np.inf)
+    node_distances[list(distances)] = list(distances.values())
+    return node_distances
+
+
+@pytest.mark.parametrize("threshold", [None, 0.6])
+@pytest.mark.parametrize("subdivision_depth, seed", [(3, 5), (4, 6)])
+def test_distance_grid_is_dijkstra_from_the_nodes_next_to_each_source(
+    subdivision_depth, seed, threshold
+):
+    """The nodes that paths start from are found for all the sources at once, and the
+    shortest paths by SciPy rather than node by node: the distances must be the same, to the
+    last bit, as starting from each source's nodes and running Dijkstra's algorithm."""
+    rng = np.random.default_rng(seed)
+    grid = shortest_path.Grid(subdivision_depth=subdivision_depth)
+    obstacles = _awkward_obstacles(rng, grid)
+    obstacle_grid = grid.create_obstacle_grid(obstacles)
+
+    def random_points(count):
+        return [
+            pygplates.PointOnSphere(*vector)
+            for vector in _unit_vectors(rng, count).tolist()
+        ]
+
+    # Sources of every kind: points (one on a node, and probably some inside obstacle
+    # polygons, which start from the nearest nodes outside), lines, a polygon and a
+    # multipoint.
+    sources = random_points(6)
+    sources.append(grid.node_points[int(rng.integers(len(grid.node_points)))])
+    sources.extend(
+        pygplates.PolylineOnSphere(random_points(int(rng.integers(2, 5))))
+        for _ in range(4)
+    )
+    sources.append(pygplates.PolygonOnSphere(random_points(3)))
+    sources.append(pygplates.MultiPointOnSphere(random_points(3)))
+
+    distance_grid = obstacle_grid.create_distance_grid(sources, threshold)
+    expected = _node_distances_by_dijkstra(obstacle_grid, sources, threshold)
+    np.testing.assert_array_equal(distance_grid._node_distances, expected)
+    # Some nodes are reached and some are not (they are inside polygons, if nothing else).
+    assert 0.1 < np.isfinite(expected).mean() < 0.95
+    if threshold is not None:
+        assert expected[np.isfinite(expected)].max() <= threshold
+        assert (
+            np.isfinite(expected).sum()
+            < np.isfinite(
+                obstacle_grid.create_distance_grid(sources)._node_distances
+            ).sum()
+        )
+
+
+def test_distance_threshold_keeps_every_node_within_it_and_no_other():
+    """A node whose distance is exactly the threshold is within it."""
+    rng = np.random.default_rng(10)
+    grid = shortest_path.Grid(subdivision_depth=4)
+    obstacle_grid = grid.create_obstacle_grid(_awkward_obstacles(rng, grid))
+    sources = [
+        pygplates.PointOnSphere(*vector) for vector in _unit_vectors(rng, 4).tolist()
+    ]
+    node_distances = obstacle_grid.create_distance_grid(sources)._node_distances
+    reached = np.sort(node_distances[np.isfinite(node_distances)])
+    assert reached.size > 1000
+
+    for threshold in reached[[reached.size // 4, reached.size // 2]].tolist():
+        np.testing.assert_array_equal(
+            obstacle_grid.create_distance_grid(sources, threshold)._node_distances,
+            np.where(node_distances <= threshold, node_distances, np.inf),
+        )
+
+
+def _routing_target_points(rng, grid, count):
+    """Target points at random, and where they are hardest to get right: on and beside the
+    poles and the dateline, on nodes, and in line with rows and columns of nodes."""
+    points = [
+        pygplates.PointOnSphere(*vector)
+        for vector in _unit_vectors(rng, count).tolist()
+    ]
+    points.extend(
+        pygplates.PointOnSphere(lat, lon)
+        for lat in (-90, -89.999, 89.9, 90)
+        for lon in (-180, -179.99, 0, 77, 180)
+    )
+    spacing = grid.grid_spacing_degrees
+    for node_index in rng.integers(len(grid.node_points), size=40).tolist():
+        node_point = grid.node_points[node_index]
+        lat, lon = node_point.to_lat_lon()
+        points.append(node_point)
+        points.append(pygplates.PointOnSphere(lat, lon + 0.3 * spacing))
+        points.append(pygplates.PointOnSphere(lat + 0.3 * spacing, lon))
+        points.append(pygplates.PointOnSphere(lat + 1e-11, lon - 1e-11))
+    return points
+
+
+def test_nearest_grid_nodes_of_many_points_are_those_of_each_point():
+    rng = np.random.default_rng(7)
+    grid = shortest_path.Grid(subdivision_depth=3)
+    points = _routing_target_points(rng, grid, 2000)
+    node_indices, distances, exists, is_unsure = grid._nearest_grid_nodes_of_points(
+        np.array([point.to_xyz() for point in points])
+    )
+
+    # The points on and beside nodes, in line with them, and at the poles are left to
+    # pyGPlates (which gives a point on a node a distance of exactly zero from it); hardly
+    # any others are.
+    assert is_unsure[2000:].sum() >= 10 + 40 * 4
+    assert is_unsure[:2000].sum() < 5
+    for point, point_node_indices, point_distances, point_exists in zip(
+        np.array(points, dtype=object)[~is_unsure],
+        node_indices[~is_unsure],
+        distances[~is_unsure],
+        exists[~is_unsure],
+    ):
+        nearest = grid.get_nearest_grid_nodes(point)
+        assert len(nearest) == point_exists.sum() and len(nearest) in (2, 4)
+        assert point_exists[: len(nearest)].all()
+        assert point_node_indices[: len(nearest)].tolist() == [
+            node_index for _, node_index in nearest
+        ]
+        assert point_distances[: len(nearest)].tolist() == pytest.approx(
+            [distance for distance, _ in nearest], rel=1e-9
+        )
+    # Both kinds of point are there: with four nearest nodes, and (beside a pole) with two.
+    assert 0 < (~exists[~is_unsure].all(axis=1)).sum() < (~is_unsure).sum()
+
+
+@pytest.mark.parametrize("threshold", [None, 0.6])
+def test_shortest_distances_of_many_points_are_those_of_each_point(threshold):
+    """`shortest_distances` works on arrays what `shortest_distance` works out for one
+    point with pyGPlates. It must come to the same, for every kind of point: between
+    reachable nodes, on a node, beside nodes that cannot be reached, deep inside an
+    obstacle polygon (where the nearest nodes outside it are searched for), and
+    unreachable."""
+    rng = np.random.default_rng(8)
+    grid = shortest_path.Grid(subdivision_depth=4)
+    obstacles = _awkward_obstacles(rng, grid)
+    obstacle_grid = grid.create_obstacle_grid(obstacles)
+    sources = [
+        pygplates.PointOnSphere(*vector) for vector in _unit_vectors(rng, 5).tolist()
+    ]
+    distance_grid = obstacle_grid.create_distance_grid(sources, threshold)
+
+    points = _routing_target_points(rng, grid, 3000)
+    one_by_one = [distance_grid.shortest_distance(point) for point in points]
+    together = distance_grid.shortest_distances(points)
+
+    assert together.shape == (len(points),)
+    assert np.isnan(together).tolist() == [distance is None for distance in one_by_one]
+    has_distance = ~np.isnan(together)
+    # Not compared to the last bit: these are the same on a computer whose NumPy rounds an
+    # inverse cosine as its C library does, and can differ in the last bit on one where it
+    # does not.
+    np.testing.assert_allclose(
+        together[has_distance],
+        [distance for distance in one_by_one if distance is not None],
+        rtol=1e-9,
+    )
+    # Every kind of point is there.
+    nearest = [grid.get_nearest_grid_nodes(point) for point in points]
+    node_is_outside = obstacle_grid.node_is_outside_obstacle_polygons
+    is_inside_obstacles = np.array(
+        [not any(node_is_outside[node] for _, node in nodes) for nodes in nearest]
+    )
+    assert is_inside_obstacles.sum() > 100
+    assert has_distance[is_inside_obstacles].sum() > 50
+    assert has_distance[~is_inside_obstacles].sum() > 200
+    if threshold is not None:
+        assert (~has_distance[~is_inside_obstacles]).sum() > 50
+        assert (~has_distance[is_inside_obstacles]).sum() > 20
+
+
+def test_routing_grids_pickle():
+    """Routing runs in worker processes, where a grid and what is made from it might be
+    sent: they pickle, and give the same distances afterwards."""
+    import pickle
+
+    rng = np.random.default_rng(9)
+    grid = shortest_path.Grid(subdivision_depth=3)
+    obstacles = _awkward_obstacles(rng, grid)
+    sources = [pygplates.PointOnSphere(0, 0), pygplates.PointOnSphere(40, 170)]
+    targets = _routing_target_points(rng, grid, 200)
+    line = pygplates.PolylineOnSphere([(10, 10), (20, 30)])
+
+    distance_grid = grid.create_obstacle_grid(obstacles).create_distance_grid(sources)
+    expected = distance_grid.shortest_distances(targets)
+    assert np.isfinite(expected).sum() > 100
+
+    pickled_grid = pickle.loads(pickle.dumps(grid))
+    np.testing.assert_array_equal(
+        pickled_grid.create_obstacle_grid(obstacles)
+        .create_distance_grid(sources)
+        .shortest_distances(targets),
+        expected,
+    )
+    # A distance grid too: before and after it has built what it builds only when needed.
+    for _ in range(2):
+        pickled_distance_grid = pickle.loads(pickle.dumps(distance_grid))
+        np.testing.assert_array_equal(
+            pickled_distance_grid.shortest_distances(targets), expected
+        )
+        assert pickled_distance_grid.shortest_distance(
+            line
+        ) == distance_grid.shortest_distance(line)
 
 
 @pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True])

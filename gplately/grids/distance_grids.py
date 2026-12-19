@@ -239,11 +239,13 @@ _GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
 _GENEROUS_HELD_BYTES_PER_POINT = 200
 _GENEROUS_STEP_BYTES_PER_POINT = 1000
 
-# A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the
-# default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes
-# four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB
-# at 8.
-_ROUTING_GRID_BYTES_AT_DEPTH_6 = int(1e8)
+# What a task's routing grid (shortest_path.Grid, with its obstacle and distance grids) takes
+# beyond the default subdivision depth of 6 is estimated from this: each extra depth takes
+# four times as much of it. Measured with pyGPlates 1.1, routing around Müller et al. (2019)'s
+# coastlines took a task about 90 MB at depth 6 (which the fixed cost above covers), 210 MB
+# at 7, 780 MB at 8 and 3 GB at 9: about two thirds of it the grids themselves, and the rest
+# what building them at each time step needs for a while.
+_ROUTING_GRID_BYTES_AT_DEPTH_6 = int(5e7)
 
 # Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier
 # and the measured increase comes out near zero.
@@ -1480,8 +1482,10 @@ def generate_distance_grids(
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
         ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
-        At least 1. Higher values are more accurate, but each extra depth takes about four
-        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.
+        At least 1. Higher values are more accurate, but take more memory and time: routing
+        around Müller et al. (2019)'s coastlines, about 90 MB per process and 0.3 seconds per
+        time step at 6, 780 MB and 1.7 seconds at 8, and about four times as much for each
+        depth after that.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/mean_distance_<grid_spacing>d_<time>.nc``.
