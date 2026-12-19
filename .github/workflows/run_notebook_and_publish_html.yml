@@ -1,5 +1,5 @@
 # This workflow runs selected Jupyter notebooks (the numbered tutorial
-# notebooks, e.g. 01-GettingStarted..15-ConvertGridReferenceFrame), converts
+# notebooks, e.g. 01-GettingStarted..16-Paleobathymetry), converts
 # them to HTML, and publishes the HTML files to the gh-pages branch.
 #
 # The Examples/* notebooks have their own, near-identical workflow:
@@ -89,6 +89,10 @@ on:
         description: "15-ConvertGridReferenceFrame"
         type: boolean
         default: false
+      notebook_16_paleobathymetry:
+        description: "16-Paleobathymetry"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -126,6 +130,7 @@ jobs:
             [notebook_13_reconstructing_zircon_data]="13-ReconstructingZirconData"
             [notebook_14_rule_based_gpml_processing_pipeline]="14-RuleBasedGPMLProcessingPipeline"
             [notebook_15_convert_grid_reference_frame]="15-ConvertGridReferenceFrame"
+            [notebook_16_paleobathymetry]="16-Paleobathymetry"
             [notebook_examples_01_hello_world]="Examples/01-HelloWorld"
             [notebook_examples_02_plate_model_manager]="Examples/02-PlateModelManager"
             [notebook_examples_03_plot_with_cartopy]="Examples/03-PlotWithCartopy"
@@ -156,6 +161,7 @@ jobs:
             notebook_13_reconstructing_zircon_data
             notebook_14_rule_based_gpml_processing_pipeline
             notebook_15_convert_grid_reference_frame
+            notebook_16_paleobathymetry
           )
 
           all_selected=$(echo "$INPUTS_JSON" | jq -r '.notebook_all')

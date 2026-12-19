@@ -332,6 +332,7 @@ dependencies:
   - ptyprocess=0.7.0=pyhd8ed1ab_1
   - pugixml=1.15=hd3d436d_0
   - pure_eval=0.2.4=pyhd8ed1ab_0
+  - pybacktrack=1.5.0=pyhd8ed1ab_0
   - pycparser=3.12=pyh5ded981_1
   - pygments=2.21.0=pyhcf101f3_0
   - pygmt=0.19.0=pyhc364b38_0

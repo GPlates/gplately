@@ -81,3 +81,4 @@ notebooks listed below.
 - [**13 - Reconstructing Zircon Data**](13-ReconstructingZirconData.ipynb): Demonstrates how to reconstruct and plot zircon data on a global map through geological time.
 - [**14 - Rule Based GPML Processing Pipeline**](14-RuleBasedGPMLProcessingPipeline.ipynb): Demonstrates how to use the rule-based GPML processing pipeline to filter and transform geological data.
 - [**15 - Convert Grid Reference Frame**](15-ConvertGridReferenceFrame.ipynb): Demonstrates how to convert the reference frame of grids.
+- [**16 - Paleobathymetry**](16-Paleobathymetry.ipynb): Reconstructs paleobathymetry from seafloor-age grids, one step at a time and then with `simple_paleobathymetry`: basement depth, distance to passive margins (in a straight line, and routed around continents), sediment thickness, and the optional merge with pyBacktrack.

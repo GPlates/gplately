@@ -90,6 +90,10 @@ Workflows
    Demonstrates how to use the rule-based GPML processing pipeline to filter and transform geological data.
 - `15 - Convert Grid Reference Frame`_
    Demonstrates how to convert the reference frame of grids.
+- `16 - Paleobathymetry`_
+   Reconstructs paleobathymetry from seafloor-age grids, one step at a time and then with
+   :py:func:`gplately.simple_paleobathymetry`: basement depth, distance to passive margins (in a straight line,
+   and routed around continents), sediment thickness, and the optional merge with pyBacktrack.
 
 .. _`01 - Getting Started`: ../../notebook-html/01-GettingStarted.html
 .. _`02 - Plate Reconstructions`: ../../notebook-html/02-PlateReconstructions.html
@@ -106,6 +110,7 @@ Workflows
 .. _`13 - Reconstructing Zircon Data`: ../../notebook-html/13-ReconstructingZirconData.html
 .. _`14 - Rule Based GPML Processing Pipeline`: ../../notebook-html/14-RuleBasedGPMLProcessingPipeline.html
 .. _`15 - Convert Grid Reference Frame`: ../../notebook-html/15-ConvertGridReferenceFrame.html
+.. _`16 - Paleobathymetry`: ../../notebook-html/16-Paleobathymetry.html
 .. _`GPlates 2.3's sample data sets`: https://www.earthbyte.org/gplates-2-3-software-and-data-sets/
 
 .. note::
