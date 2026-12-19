@@ -144,11 +144,17 @@ _SHORT_ARC = 1e-7
 # never called apart on the distances of its ends alone: see '_classify_crossings()'.
 _LONG_ARC_COSINE = 0.5
 
-# Obstacle arcs are looked up in the spatial index of a grid's edges in pieces no longer than
-# this many grid spacings, so that one search radius suits them all, and this many pieces at a
-# time, which bounds the memory used while testing them against the edges.
-_MAX_PIECE_GRID_SPACINGS = 0.25
-_PIECES_PER_BATCH = 1 << 14
+# For testing against a grid's edges, obstacle arcs are gathered into groups no longer than
+# about this many grid spacings (and longer arcs divided into pieces no longer than it), this
+# many groups at a time, which bounds the memory used while testing them.
+_GROUP_GRID_SPACINGS = 0.5
+_GROUPS_PER_BATCH = 1 << 15
+
+# The edges near an obstacle are looked up in trees, each with one search radius. An edge can
+# be anything up to sqrt(5) grid spacings long (and much shorter near the poles), so there is
+# a tree for the edges in each of these ranges of length, as fractions of the longest edge: the
+# search for short edges is then not as wide as the longest edge needs.
+_EDGE_LENGTH_CLASSES = (0.23, 0.46, 0.65, 0.84, 1.0)
 
 # pyGPlates treats numbers within 1e-12 of each other as equal, in a few places that matter
 # here: two points whose dot product is within that of one are no distance apart, and a point
@@ -582,8 +588,13 @@ class Grid(object):
         edge_normals /= np.linalg.norm(edge_normals, axis=1)[:, np.newaxis]
         self._edge_normals = edge_normals
         self._edge_radii = 0.5 * np.linalg.norm(edge_end_xyz - edge_start_xyz, axis=1)
-        self._max_edge_radius = float(self._edge_radii.max())
-        self._edge_tree = cKDTree(0.5 * (edge_start_xyz + edge_end_xyz))
+        # For finding the edges near an obstacle with a tree: the middle of each edge's chord,
+        # and which range of lengths the edge is in (see '_EDGE_LENGTH_CLASSES').
+        self._edge_midpoints = 0.5 * (edge_start_xyz + edge_end_xyz)
+        self._edge_length_classes = np.searchsorted(
+            float(self._edge_radii.max()) * np.array(_EDGE_LENGTH_CLASSES),
+            self._edge_radii,
+        ).astype(np.int8)
 
     def _init_quad_tree(self):
 
@@ -759,12 +770,17 @@ class _ObstacleArcs(object):
 
     Attributes
     ----------
-    xyz : (V, 3) array
+    points : list of pygplates.PointOnSphere
         Every vertex, geometry by geometry in the order of the geometries.
+    xyz : (V, 3) array
+        The unit vectors of `points`.
     geometry_starts : (G,) array
         The index in `xyz` of the first vertex of each geometry.
     start, end : (A,) arrays
         The indices in `xyz` of the two ends of each arc.
+    ring : (A,) array
+        Which ring each arc belongs to: a number for each ring of each polygon, each polyline
+        and each multipoint or point. Arcs are in the order of the vertices they start at.
     geometry : (A,) array
         The index of the geometry each arc belongs to.
     """
@@ -808,6 +824,7 @@ class _ObstacleArcs(object):
                 ring_is_joined.append(is_joined)
                 ring_geometries.append(geometry_index)
 
+        self.points = points
         self.xyz = _points_to_xyz(points)
         self.geometry_starts = np.array(geometry_starts, dtype=np.intp)
 
@@ -827,7 +844,8 @@ class _ObstacleArcs(object):
         starts_arc = ~(is_last & is_joined & ~ring_is_closed[ring])
         self.start = vertex[starts_arc]
         self.end = next_vertex[starts_arc]
-        self.geometry = np.array(ring_geometries, dtype=np.intp)[ring[starts_arc]]
+        self.ring = ring[starts_arc]
+        self.geometry = np.array(ring_geometries, dtype=np.intp)[self.ring]
 
 
 class ObstacleGrid(object):
@@ -949,63 +967,117 @@ class ObstacleGrid(object):
         edge_normals = grid._edge_normals
         edge_radii = grid._edge_radii
 
-        # Only an edge between two nodes outside the obstacle polygons can be followed.
-        edge_is_wanted = (
-            node_is_outside[edge_start_nodes] & node_is_outside[edge_end_nodes]
-        )
         # Edges that certainly touch an obstacle and, for the edges too close to an obstacle
-        # to be sure, which obstacle geometries.
+        # arc to be sure, which arcs.
         edge_is_blocked = np.zeros(edge_start_nodes.size, dtype=bool)
         uncertain_edges = []
-        uncertain_geometries = []
+        uncertain_arcs = []
 
         arc_start_xyz = obstacle_arcs.xyz[obstacle_arcs.start]
         arc_end_xyz = obstacle_arcs.xyz[obstacle_arcs.end]
 
-        # Find the edges near each obstacle arc with the tree of edges, which wants a single
-        # search radius, so divide long arcs into pieces: an arc (or a piece of one) and an
-        # edge can only be near each other if the spheres containing them are.
-        piece_arcs, piece_centres, piece_radii = self._arc_pieces(
-            arc_start_xyz, arc_end_xyz
-        )
-        search_radius = (
-            grid._max_edge_radius
-            + (float(piece_radii.max()) if piece_radii.size else 0.0)
-            + _CLEAR_DISTANCE
-        )
-        for batch_start in range(0, piece_arcs.size, _PIECES_PER_BATCH):
-            batch = slice(batch_start, batch_start + _PIECES_PER_BATCH)
-            near = grid._edge_tree.sparse_distance_matrix(
-                cKDTree(piece_centres[batch]), search_radius, output_type="ndarray"
-            )
-            edge = near["i"]
-            piece = near["j"] + batch_start
-            is_near = edge_is_wanted[edge] & (
-                near["v"] <= edge_radii[edge] + piece_radii[piece] + _CLEAR_DISTANCE
-            )
-            edge = edge[is_near]
-            arc = piece_arcs[piece[is_near]]
+        # Testing every edge against every obstacle arc would take far too long, and nearly
+        # all of them are nowhere near each other. So the arcs are gathered into small groups
+        # of neighbouring arcs, each group within a circle, and two things are asked of an
+        # edge and a group before any arc is looked at. Are the spheres containing the edge
+        # and the group near each other? (That is asked of all the edges at once, with trees
+        # of the edges.) And does the group's circle reach the great circle of the edge? If it
+        # does not, each of the group's arcs is clear of that great circle on one side, which
+        # is the first thing '_classify_crossings()' would find of it.
+        (
+            piece_arcs,
+            group_first_pieces,
+            group_centres,
+            group_radii,
+        ) = self._group_arcs(obstacle_arcs.ring, arc_start_xyz, arc_end_xyz)
+        num_groups = group_radii.size
+        group_num_pieces = np.diff(np.append(group_first_pieces, piece_arcs.size))
+        # A circle (on the globe) of this radius is within a sphere of this radius.
+        group_sphere_radii = 2.0 * np.sin(0.5 * group_radii)
+        group_sin_radii = np.sin(group_radii)
+        max_group_sphere_radius = float(group_sphere_radii.max()) if num_groups else 0.0
 
-            # Most of the arcs near an edge are clearly on one side of its great circle. (This
-            # is the first thing '_classify_crossings()' would find, done here before
-            # gathering everything else that it needs.)
-            is_candidate = ~_same_side(
-                _dot(arc_start_xyz[arc], edge_normals[edge]),
-                _dot(arc_end_xyz[arc], edge_normals[edge]),
+        # Only an edge between two nodes outside the obstacle polygons can be followed, so
+        # only those are tested: a tree of them for each range of edge lengths. (Trees are
+        # built the quick way: they are used once.)
+        edge_trees = []
+        if num_groups:
+            wanted_edges = np.flatnonzero(
+                node_is_outside[edge_start_nodes] & node_is_outside[edge_end_nodes]
             )
-            edge = edge[is_candidate]
-            arc = arc[is_candidate]
+            class_of_wanted_edge = grid._edge_length_classes[wanted_edges]
+            for edge_class in range(len(_EDGE_LENGTH_CLASSES)):
+                class_edges = wanted_edges[class_of_wanted_edge == edge_class]
+                if class_edges.size:
+                    edge_trees.append(
+                        (
+                            class_edges,
+                            cKDTree(
+                                grid._edge_midpoints[class_edges],
+                                balanced_tree=False,
+                                compact_nodes=False,
+                            ),
+                            float(edge_radii[class_edges].max()),
+                        )
+                    )
 
-            crosses, uncertain = _classify_crossings(
-                node_xyz[edge_start_nodes[edge]],
-                node_xyz[edge_end_nodes[edge]],
-                edge_normals[edge],
-                arc_start_xyz[arc],
-                arc_end_xyz[arc],
+        for batch_start in range(0, num_groups, _GROUPS_PER_BATCH):
+            group_tree = cKDTree(
+                group_centres[batch_start : batch_start + _GROUPS_PER_BATCH],
+                balanced_tree=False,
+                compact_nodes=False,
             )
-            edge_is_blocked[edge[crosses]] = True
-            uncertain_edges.append(edge[uncertain])
-            uncertain_geometries.append(obstacle_arcs.geometry[arc[uncertain]])
+            for class_edges, class_edge_tree, class_max_edge_radius in edge_trees:
+                near = class_edge_tree.sparse_distance_matrix(
+                    group_tree,
+                    class_max_edge_radius + max_group_sphere_radius + _CLEAR_DISTANCE,
+                    output_type="ndarray",
+                )
+                edge = class_edges[near["i"]]
+                group = near["j"] + batch_start
+                is_near = (
+                    near["v"]
+                    <= edge_radii[edge] + group_sphere_radii[group] + _CLEAR_DISTANCE
+                )
+                edge = edge[is_near]
+                group = group[is_near]
+                reaches_great_circle = (
+                    np.abs(_dot(group_centres[group], edge_normals[edge]))
+                    <= group_sin_radii[group] + _CROSSING_MARGIN
+                )
+                edge = edge[reaches_great_circle]
+                group = group[reaches_great_circle]
+
+                # Each arc of each group that is left, with the group's edge. (An arc in
+                # several pieces is there once for each piece in the group, which changes
+                # nothing.)
+                num_pieces = group_num_pieces[group]
+                first_of_group = np.cumsum(num_pieces) - num_pieces
+                arc = piece_arcs[
+                    np.repeat(group_first_pieces[group] - first_of_group, num_pieces)
+                    + np.arange(num_pieces.sum())
+                ]
+                edge = np.repeat(edge, num_pieces)
+
+                # Most of the arcs are still clearly on one side of the edge's great circle.
+                # (Done here before gathering everything else '_classify_crossings()' needs.)
+                is_candidate = ~_same_side(
+                    _dot(arc_start_xyz[arc], edge_normals[edge]),
+                    _dot(arc_end_xyz[arc], edge_normals[edge]),
+                )
+                edge = edge[is_candidate]
+                arc = arc[is_candidate]
+
+                crosses, uncertain = _classify_crossings(
+                    node_xyz[edge_start_nodes[edge]],
+                    node_xyz[edge_end_nodes[edge]],
+                    edge_normals[edge],
+                    arc_start_xyz[arc],
+                    arc_end_xyz[arc],
+                )
+                edge_is_blocked[edge[crosses]] = True
+                uncertain_edges.append(edge[uncertain])
+                uncertain_arcs.append(arc[uncertain])
 
         neighbours = grid._neighbours
         neighbour_is_open = (
@@ -1016,20 +1088,35 @@ class ObstacleGrid(object):
         )
 
         # Ask pyGPlates about the edges that could not be decided above, each way.
+        #
+        # An edge touches an obstacle geometry if it touches one of the geometry's arcs, and
+        # every other arc of the geometry is already known to be clear of the edge (or the
+        # edge would be blocked, and is not asked about). So pyGPlates is given the arc rather
+        # than the whole geometry, which for a long coastline it would first have to index.
         if uncertain_edges:
             uncertain_edges = np.concatenate(uncertain_edges)
-            uncertain_geometries = np.concatenate(uncertain_geometries)
+            uncertain_arcs = np.concatenate(uncertain_arcs)
             is_undecided = ~edge_is_blocked[uncertain_edges]
             node_points = grid.node_points
-            obstacle_geometries = self.obstacle_geometries
-            for edge_index, geometry_index in sorted(
+            obstacle_points = obstacle_arcs.points
+            arc_starts = obstacle_arcs.start
+            arc_ends = obstacle_arcs.end
+            for edge_index, arc_index in sorted(
                 set(
                     zip(
                         uncertain_edges[is_undecided].tolist(),
-                        uncertain_geometries[is_undecided].tolist(),
+                        uncertain_arcs[is_undecided].tolist(),
                     )
                 )
             ):
+                arc_start = int(arc_starts[arc_index])
+                arc_end = int(arc_ends[arc_index])
+                if arc_start == arc_end:
+                    obstacle = obstacle_points[arc_start]
+                else:
+                    obstacle = pygplates.PolylineOnSphere(
+                        (obstacle_points[arc_start], obstacle_points[arc_end])
+                    )
                 start_node = int(edge_start_nodes[edge_index])
                 end_node = int(edge_end_nodes[edge_index])
                 for node_index, neighbour_node_index in (
@@ -1052,7 +1139,7 @@ class ObstacleGrid(object):
                     if (
                         pygplates.GeometryOnSphere.distance(
                             node_to_neighbour_line,
-                            obstacle_geometries[geometry_index],
+                            obstacle,
                             _INTERSECTION_DISTANCE_THRESHOLD,
                         )
                         == 0
@@ -1061,19 +1148,23 @@ class ObstacleGrid(object):
 
         self._neighbour_is_open = neighbour_is_open
 
-    def _arc_pieces(self, arc_start_xyz, arc_end_xyz):
-        """Divide the obstacle arcs longer than `_MAX_PIECE_GRID_SPACINGS` grid spacings into
-        pieces no longer than that.
+    def _group_arcs(self, arc_rings, arc_start_xyz, arc_end_xyz):
+        """Gather the obstacle arcs into small groups of neighbouring arcs, each in a circle.
 
-        Returns ``(piece_arcs, piece_centres, piece_radii)``: for each piece, the index of the
-        arc it is part of (most arcs are one piece) and the centre (an (N, 3) array) and radius
-        of a sphere that contains it.
+        An arc longer than `_GROUP_GRID_SPACINGS` grid spacings is first divided into pieces
+        no longer than that. A group is then consecutive pieces of one ring (of a polygon, or
+        a polyline, or the points of a multipoint) that start within that distance of each
+        other along the ring, so that its circle is small next to the grid's edges.
+
+        Returns ``(piece_arcs, group_first_pieces, group_centres, group_radii)``: the index
+        of the arc each piece is part of (most arcs are one piece); the index of the first
+        piece of each group (a group's pieces are consecutive); and the centre (unit vectors,
+        an (N, 3) array) and radius (radians) of a circle on the globe that contains each
+        group's pieces.
         """
-        max_piece_length = _MAX_PIECE_GRID_SPACINGS * self.grid.spacing_radians
+        max_length = _GROUP_GRID_SPACINGS * self.grid.spacing_radians
         arc_lengths = np.arccos(np.clip(_dot(arc_start_xyz, arc_end_xyz), -1.0, 1.0))
-        num_pieces = np.maximum(
-            np.ceil(arc_lengths / max_piece_length).astype(np.intp), 1
-        )
+        num_pieces = np.maximum(np.ceil(arc_lengths / max_length).astype(np.intp), 1)
 
         piece_arcs = np.repeat(np.arange(num_pieces.size), num_pieces)
         piece_start_xyz = arc_start_xyz[piece_arcs]
@@ -1094,13 +1185,58 @@ class ObstacleGrid(object):
                     + np.sin(fraction * arc_length)[:, np.newaxis] * arc_end_xyz[arc]
                 ) / np.sin(arc_length)[:, np.newaxis]
 
-        # A piece is within half the length of its chord of the middle of its chord. (The
-        # little added is for the rounding of the interpolation above.)
-        piece_centres = 0.5 * (piece_start_xyz + piece_end_xyz)
-        piece_radii = (
-            0.5 * np.linalg.norm(piece_end_xyz - piece_start_xyz, axis=1) + 1e-9
+        if piece_arcs.size == 0:
+            return piece_arcs, piece_arcs, piece_start_xyz, arc_lengths
+
+        # How far along the sequence of pieces each piece starts: a new group starts where
+        # that passes a multiple of the maximum length, and where a new ring starts. (From one
+        # piece to the next of a ring is the length of the piece, or for the separate points
+        # of a multipoint, how far apart they are.)
+        steps = np.linalg.norm(piece_start_xyz[1:] - piece_start_xyz[:-1], axis=1)
+        length_bins = np.floor(
+            np.concatenate(([0.0], np.cumsum(steps))) / max_length
+        ).astype(np.int64)
+        piece_rings = arc_rings[piece_arcs]
+        group_first_pieces = np.flatnonzero(
+            np.concatenate(
+                (
+                    [True],
+                    (length_bins[1:] != length_bins[:-1])
+                    | (piece_rings[1:] != piece_rings[:-1]),
+                )
+            )
         )
-        return piece_arcs, piece_centres, piece_radii
+
+        # A circle around each group: centred on the mean of the ends of its pieces, and
+        # reaching the end furthest from that. These circles are much smaller than a
+        # hemisphere, so a circle contains the arcs between the ends in it. (The little added
+        # to the radius is for the rounding of an inverse cosine near one.)
+        group_centres = np.add.reduceat(
+            piece_start_xyz + piece_end_xyz, group_first_pieces, axis=0
+        )
+        group_centres /= np.linalg.norm(group_centres, axis=1)[:, np.newaxis]
+        piece_groups = np.repeat(
+            np.arange(group_first_pieces.size),
+            np.diff(np.append(group_first_pieces, piece_arcs.size)),
+        )
+        piece_centres = group_centres[piece_groups]
+        group_radii = (
+            np.arccos(
+                np.clip(
+                    np.minimum.reduceat(
+                        np.minimum(
+                            _dot(piece_start_xyz, piece_centres),
+                            _dot(piece_end_xyz, piece_centres),
+                        ),
+                        group_first_pieces,
+                    ),
+                    -1.0,
+                    1.0,
+                )
+            )
+            + 1e-7
+        )
+        return piece_arcs, group_first_pieces, group_centres, group_radii
 
     def _open_edges(self):
         """The graph that paths can follow, in compressed sparse row form.
