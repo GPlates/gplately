@@ -121,16 +121,19 @@
 <dd><p>Generate a global, gridline-registered lon/lat point grid at the given spacing.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Spacing between points, in degrees. Must be positive.</p>
+<dd class="field-odd"><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Spacing between points, in degrees. Must be positive, and divide 180 degrees into a
+whole number of intervals.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p><ul class="simple">
-<li><p><strong>lon_1d, lat_1d</strong> (<em>numpy.ndarray</em>) – 1-D coordinate arrays, from -180 to 180 (inclusive of both endpoints when they are an
-integer multiple of the spacing away from the start) and -90 to 90 respectively.</p></li>
+<li><p><strong>lon_1d, lat_1d</strong> (<em>numpy.ndarray</em>) – 1-D coordinate arrays, from -180 to 180 and from -90 to 90, both endpoints included.</p></li>
 <li><p><strong>lon_flat, lat_flat</strong> (<em>numpy.ndarray</em>) – The corresponding flattened (lon, lat) coordinates of every point in the grid, in
 row-major (lat-major) order matching a <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code>-shaped 2-D grid.</p></li>
 </ul>
 </p>
+</dd>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <cite>grid_spacing_degrees</cite> is not positive, or does not divide 180 degrees.</p>
 </dd>
 </dl>
 </dd></dl>

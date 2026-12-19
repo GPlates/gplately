@@ -180,7 +180,8 @@ and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.1</em>) – Spacing (degrees) of every grid this produces: Steps 1-4’s, and Step 5’s. The
 default matches the original workflow’s output spacing, and the age grids that
-GPlately generates and that its plate models provide.</p></li>
+GPlately generates and that its plate models provide. It must divide 180 degrees
+into a whole number of intervals, as must <cite>internal_grid_spacing</cite>.</p></li>
 <li><p><strong>internal_grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>default: 0.5</em>) – Spacing (degrees) that Step 2 computes distances at, before filtering them up to
 <cite>grid_spacing</cite>, as the original workflow does; <code class="docutils literal notranslate"><span class="pre">None</span></code> computes them directly at
 <cite>grid_spacing</cite>. See <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>.</p></li>

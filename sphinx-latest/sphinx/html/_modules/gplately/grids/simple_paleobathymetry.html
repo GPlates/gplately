@@ -137,6 +137,7 @@
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
     <span class="n">format_time_in_filename</span><span class="p">,</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
     <span class="n">uniform_time_step</span><span class="p">,</span>
 <span class="p">)</span>
@@ -169,6 +170,8 @@
 
 <span class="sd">    Each grid is read (if a filename) only when its time comes, so only one is held.</span>
 <span class="sd">    """</span>
+    <span class="c1"># As Step 2 checks it when it runs.</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing"</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">)</span>
     <span class="n">skipped</span> <span class="o">=</span> <span class="p">[</span>
         <span class="n">filename</span>
         <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span>
@@ -270,7 +273,8 @@
 <span class="sd">    grid_spacing : float, default: 0.1</span>
 <span class="sd">        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The</span>
 <span class="sd">        default matches the original workflow's output spacing, and the age grids that</span>
-<span class="sd">        GPlately generates and that its plate models provide.</span>
+<span class="sd">        GPlately generates and that its plate models provide. It must divide 180 degrees</span>
+<span class="sd">        into a whole number of intervals, as must `internal_grid_spacing`.</span>
 <span class="sd">    internal_grid_spacing : float or None, default: 0.5</span>
 <span class="sd">        Spacing (degrees) that Step 2 computes distances at, before filtering them up to</span>
 <span class="sd">        `grid_spacing`, as the original workflow does; ``None`` computes them directly at</span>

@@ -138,6 +138,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
@@ -470,7 +471,8 @@
 <span class="sd">        The seafloor-age grid at 0 Ma (regardless of the time range being computed -- pyBacktrack</span>
 <span class="sd">        backtracks from the present day).</span>
 <span class="sd">    grid_spacing_degrees : float</span>
-<span class="sd">        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up.</span>
+<span class="sd">        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must</span>
+<span class="sd">        divide 180 degrees into a whole number of intervals.</span>
 <span class="sd">    oldest_time, youngest_time : float</span>
 <span class="sd">        Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no</span>
 <span class="sd">        default: the times have to be known to split them between calls.)</span>
@@ -530,8 +532,9 @@
 <span class="sd">        If `pybacktrack_kwargs` gives an argument this sets itself, or `use_all_cpus` is not a</span>
 <span class="sd">        bool or an integer.</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` or</span>
-<span class="sd">        `time_increment` is not positive; a time is negative, or `oldest_time` is younger than</span>
+<span class="sd">        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not</span>
+<span class="sd">        positive or does not divide 180 degrees; `time_increment` is not positive; a time is</span>
+<span class="sd">        negative, or `oldest_time` is younger than</span>
 <span class="sd">        `youngest_time`; two of the times would have the same filename at</span>
 <span class="sd">        `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.</span>
 
@@ -563,8 +566,9 @@
     <span class="n">limit_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">memory_limit_and_budget_bytes</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
 
     <span class="c1"># pyBacktrack's own checks, made before working out its times from them.</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">grid_spacing_degrees</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"grid_spacing_degrees should be positive"</span><span class="p">)</span>
+    <span class="c1"># Not pyBacktrack's own check: it would stretch a spacing that does not divide 180</span>
+    <span class="c1"># degrees, as Steps 1-4 refuse to.</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing_degrees"</span><span class="p">,</span> <span class="n">grid_spacing_degrees</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">oldest_time</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="s2">"oldest_time is required: the times have to be known to split them between "</span>

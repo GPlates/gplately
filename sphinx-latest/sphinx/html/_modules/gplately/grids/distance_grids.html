@@ -136,6 +136,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib.resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">files</span>
 
@@ -150,6 +151,7 @@
     <span class="n">time_index_at_or_after</span><span class="p">,</span>
     <span class="n">distance_grid_filename</span><span class="p">,</span>
     <span class="n">format_spacing_in_filename</span><span class="p">,</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib</span><span class="w"> </span><span class="kn">import</span> <span class="n">shortest_path</span>
@@ -184,22 +186,26 @@
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    grid_spacing_degrees : float</span>
-<span class="sd">        Spacing between points, in degrees. Must be positive.</span>
+<span class="sd">        Spacing between points, in degrees. Must be positive, and divide 180 degrees into a</span>
+<span class="sd">        whole number of intervals.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    lon_1d, lat_1d : numpy.ndarray</span>
-<span class="sd">        1-D coordinate arrays, from -180 to 180 (inclusive of both endpoints when they are an</span>
-<span class="sd">        integer multiple of the spacing away from the start) and -90 to 90 respectively.</span>
+<span class="sd">        1-D coordinate arrays, from -180 to 180 and from -90 to 90, both endpoints included.</span>
 <span class="sd">    lon_flat, lat_flat : numpy.ndarray</span>
 <span class="sd">        The corresponding flattened (lon, lat) coordinates of every point in the grid, in</span>
 <span class="sd">        row-major (lat-major) order matching a ``(lat, lon)``-shaped 2-D grid.</span>
-<span class="sd">    """</span>
-    <span class="k">if</span> <span class="n">grid_spacing_degrees</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"grid_spacing_degrees must be positive."</span><span class="p">)</span>
 
-    <span class="n">num_lon</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">grid_spacing_degrees</span><span class="p">))</span> <span class="o">+</span> <span class="mi">1</span>
-    <span class="n">num_lat</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">grid_spacing_degrees</span><span class="p">))</span> <span class="o">+</span> <span class="mi">1</span>
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If `grid_spacing_degrees` is not positive, or does not divide 180 degrees.</span>
+<span class="sd">    """</span>
+    <span class="n">intervals</span> <span class="o">=</span> <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing_degrees"</span><span class="p">,</span> <span class="n">grid_spacing_degrees</span><span class="p">)</span>
+
+    <span class="n">num_lon</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">intervals</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">num_lat</span> <span class="o">=</span> <span class="n">intervals</span> <span class="o">+</span> <span class="mi">1</span>
     <span class="n">lon_1d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="o">-</span><span class="mf">180.0</span><span class="p">,</span> <span class="mf">180.0</span><span class="p">,</span> <span class="n">num_lon</span><span class="p">)</span>
     <span class="n">lat_1d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="o">-</span><span class="mf">90.0</span><span class="p">,</span> <span class="mf">90.0</span><span class="p">,</span> <span class="n">num_lat</span><span class="p">)</span>
 
@@ -320,6 +326,12 @@
 <span class="n">_GENEROUS_TASK_FIXED_BYTES</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">2.5e9</span><span class="p">)</span>
 <span class="n">_GENEROUS_HELD_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">200</span>
 <span class="n">_GENEROUS_STEP_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">1000</span>
+
+<span class="c1"># A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the</span>
+<span class="c1"># default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes</span>
+<span class="c1"># four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB</span>
+<span class="c1"># at 8.</span>
+<span class="n">_ROUTING_GRID_BYTES_AT_DEPTH_6</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">1e8</span><span class="p">)</span>
 
 <span class="c1"># Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier</span>
 <span class="c1"># and the measured increase comes out near zero.</span>
@@ -643,6 +655,7 @@
     <span class="n">decimal_places_in_time</span><span class="p">,</span>
     <span class="n">nprocs</span><span class="p">,</span>
     <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+    <span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Step 2's cheap checks, for `_distance_grids` and for a caller with work to do first.</span>
 
@@ -656,15 +669,20 @@
         <span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">fspath</span><span class="p">(</span><span class="n">filename</span><span class="p">)),</span> <span class="n">time</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span>
     <span class="p">]</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">grid_spacing</span><span class="p">)</span> <span class="ow">and</span> <span class="n">grid_spacing</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"grid_spacing must be positive, not </span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="ow">not</span> <span class="p">(</span>
-        <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">internal_grid_spacing</span><span class="p">)</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="mi">0</span>
+    <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing"</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"internal_grid_spacing"</span><span class="p">,</span> <span class="n">internal_grid_spacing</span><span class="p">)</span>
+    <span class="n">upscale</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="n">grid_spacing</span>
+    <span class="c1"># Depth 0 fails only once a worker builds its grid, after everything has been loaded.</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
+        <span class="nb">isinstance</span><span class="p">(</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Integral</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="n">shortest_path_grid_subdivision_depth</span> <span class="o">&gt;=</span> <span class="mi">1</span>
     <span class="p">):</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"internal_grid_spacing must be positive or None, not </span><span class="si">{</span><span class="n">internal_grid_spacing</span><span class="si">!r}</span><span class="s2">."</span>
+            <span class="s2">"shortest_path_grid_subdivision_depth must be a whole number, at least 1, not "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="si">!r}</span><span class="s2">."</span>
         <span class="p">)</span>
-    <span class="n">upscale</span> <span class="o">=</span> <span class="n">internal_grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">internal_grid_spacing</span> <span class="o">&gt;</span> <span class="n">grid_spacing</span>
     <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">resolve_nprocs</span>
 
     <span class="n">max_workers</span> <span class="o">=</span> <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
@@ -1215,6 +1233,17 @@
         <span class="k">return</span> <span class="n">_DistanceTaskPlan</span><span class="p">(</span><span class="n">batch_size</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="n">process_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_generous_task_fixed_bytes</span><span class="p">(</span><span class="n">setup</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The generous estimate of a task's fixed cost: _GENEROUS_TASK_FIXED_BYTES, and when it</span>
+<span class="sd">    routes around obstacles on a grid deeper than the default, that grid's extra too."""</span>
+    <span class="n">depth</span> <span class="o">=</span> <span class="n">setup</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">,</span> <span class="mi">6</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">setup</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"continent_obstacle_features"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">depth</span> <span class="o">&lt;=</span> <span class="mi">6</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">_GENEROUS_TASK_FIXED_BYTES</span>
+    <span class="k">return</span> <span class="n">_GENEROUS_TASK_FIXED_BYTES</span> <span class="o">+</span> <span class="nb">int</span><span class="p">(</span>
+        <span class="mf">1.5</span> <span class="o">*</span> <span class="n">_ROUTING_GRID_BYTES_AT_DEPTH_6</span> <span class="o">*</span> <span class="p">(</span><span class="mi">4</span> <span class="o">**</span> <span class="p">(</span><span class="n">depth</span> <span class="o">-</span> <span class="mi">6</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_choose_distance_tasks</span><span class="p">(</span>
     <span class="n">setup</span><span class="p">,</span>
     <span class="n">age_grid_point_counts</span><span class="p">,</span>
@@ -1252,7 +1281,7 @@
         <span class="n">point_counts</span><span class="p">,</span>
         <span class="n">max_workers</span><span class="p">,</span>
         <span class="n">budget_bytes</span><span class="p">,</span>
-        <span class="n">_GENEROUS_TASK_FIXED_BYTES</span><span class="p">,</span>
+        <span class="n">_generous_task_fixed_bytes</span><span class="p">(</span><span class="n">setup</span><span class="p">),</span>
         <span class="n">_GENEROUS_HELD_BYTES_PER_POINT</span><span class="p">,</span>
         <span class="n">_GENEROUS_STEP_BYTES_PER_POINT</span><span class="p">,</span>
         <span class="n">result_bytes_per_age_grid</span><span class="p">,</span>
@@ -1429,7 +1458,9 @@
 <span class="sd">        the ocean crust at its reconstruction time; NaN (or masked) cells are treated as</span>
 <span class="sd">        non-ocean and excluded.</span>
 <span class="sd">    grid_spacing : float, default: 0.1</span>
-<span class="sd">        Spacing (degrees) of the returned (and written) mean-distance grids.</span>
+<span class="sd">        Spacing (degrees) of the returned (and written) mean-distance grids. It must</span>
+<span class="sd">        divide 180 degrees into a whole number of intervals, as must</span>
+<span class="sd">        `internal_grid_spacing`.</span>
 <span class="sd">    internal_grid_spacing : float or None, default: 0.5</span>
 <span class="sd">        Spacing (degrees) that distances are computed at, when it is coarser than</span>
 <span class="sd">        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the</span>
@@ -1540,7 +1571,8 @@
 <span class="sd">        Only used when routing around obstacles: subdivision depth of the</span>
 <span class="sd">        :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is</span>
 <span class="sd">        ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).</span>
-<span class="sd">        Higher values are more accurate but slower.</span>
+<span class="sd">        At least 1. Higher values are more accurate, but each extra depth takes about four</span>
+<span class="sd">        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, write each time's grid to</span>
 <span class="sd">        ``&lt;output_directory&gt;/mean_distance_&lt;grid_spacing&gt;d_&lt;time&gt;.nc``.</span>
@@ -1589,8 +1621,10 @@
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
 <span class="sd">    ValueError</span>
-<span class="sd">        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``</span>
-<span class="sd">        nor positive, if `return_grids` is false without `output_directory`, if</span>
+<span class="sd">        If `grid_spacing`, or `internal_grid_spacing` (unless ``None``), is not positive or</span>
+<span class="sd">        does not divide 180 degrees into a whole number of intervals, if</span>
+<span class="sd">        `shortest_path_grid_subdivision_depth` is not a whole number of at least 1, if</span>
+<span class="sd">        `return_grids` is false without `output_directory`, if</span>
 <span class="sd">        `time_increment` is not positive, if some time in</span>
 <span class="sd">        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would</span>
 <span class="sd">        be written to the same file, if `proximity_features` is empty or contains</span>
@@ -1722,6 +1756,7 @@
         <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
         <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
         <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+        <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
     <span class="p">)</span>
 
     <span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>

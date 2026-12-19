@@ -144,7 +144,8 @@ constructed <code class="xref py py-class docutils literal notranslate"><span cl
 <li><p><strong>static_polygon_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.</p></li>
 <li><p><strong>present_day_age_grid_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – The seafloor-age grid at 0 Ma (regardless of the time range being computed – pyBacktrack
 backtracks from the present day).</p></li>
-<li><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Should match the <cite>grid_spacing</cite> used for Steps 1-4, so the merge lines up.</p></li>
+<li><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Should match the <cite>grid_spacing</cite> used for Steps 1-4, so the merge lines up. It must
+divide 180 degrees into a whole number of intervals.</p></li>
 <li><p><strong>oldest_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Time range (Ma) to compute, inclusive. (Unlike pyBacktrack’s, <cite>oldest_time</cite> has no
 default: the times have to be known to split them between calls.)</p></li>
 <li><p><strong>youngest_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Time range (Ma) to compute, inclusive. (Unlike pyBacktrack’s, <cite>oldest_time</cite> has no
@@ -195,8 +196,9 @@ first call only.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ImportError" title="(in Python v3.15)"><strong>ImportError</strong></a> – If the optional <cite>pybacktrack</cite> package is not installed, or is older than 1.5.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – If <cite>pybacktrack_kwargs</cite> gives an argument this sets itself, or <cite>use_all_cpus</cite> is not a
     bool or an integer.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <cite>age_depth_model</cite> is not a model gplately knows; <cite>grid_spacing_degrees</cite> or
-    <cite>time_increment</cite> is not positive; a time is negative, or <cite>oldest_time</cite> is younger than
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <cite>age_depth_model</cite> is not a model gplately knows; <cite>grid_spacing_degrees</cite> is not
+    positive or does not divide 180 degrees; <cite>time_increment</cite> is not positive; a time is
+    negative, or <cite>oldest_time</cite> is younger than
     <cite>youngest_time</cite>; two of the times would have the same filename at
     <cite>decimal_places_in_time</cite>; or <cite>max_memory_usage_in_gb</cite> is not a positive number.</p></li>
 </ul>
