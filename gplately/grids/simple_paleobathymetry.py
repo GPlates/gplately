@@ -52,6 +52,7 @@ from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
     format_time_in_filename,
+    intervals_in_180_degrees,
     resolve_decimal_places_in_time,
     uniform_time_step,
 )
@@ -61,7 +62,7 @@ from .pybacktrack_paleobathymetry import (
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
-from .distance_grids import _distance_grids, _intervals_in_180_degrees
+from .distance_grids import _distance_grids
 from .sediment_thickness import _sample_ages_on_grid, _sediment_thickness_filename
 
 logger = logging.getLogger("gplately")
@@ -85,7 +86,7 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
     Each grid is read (if a filename) only when its time comes, so only one is held.
     """
     # As Step 2 checks it when it runs.
-    _intervals_in_180_degrees("grid_spacing", grid_spacing)
+    intervals_in_180_degrees("grid_spacing", grid_spacing)
     skipped = [
         filename
         for filename, time in age_grid_filenames_and_times

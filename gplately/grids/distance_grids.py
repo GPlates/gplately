@@ -66,6 +66,7 @@ from ._utils import (
     time_index_at_or_after,
     distance_grid_filename,
     format_spacing_in_filename,
+    intervals_in_180_degrees,
     resolve_decimal_places_in_time,
 )
 from ..lib import shortest_path
@@ -92,30 +93,6 @@ __all__ = [
 ]
 
 
-def _intervals_in_180_degrees(name, spacing):
-    """The number of `spacing` intervals in 180 degrees, refusing a spacing that is not
-    positive or does not divide 180 degrees.
-
-    The original workflow took ``floor(180 / spacing)`` intervals, which stretches a spacing
-    that does not divide 180 degrees: 0.7 became 0.700389 degrees, in grids whose filenames
-    still said 0.7.
-    """
-    if not (
-        isinstance(spacing, numbers.Real)
-        and not isinstance(spacing, bool)
-        and math.isfinite(spacing)
-        and spacing > 0
-    ):
-        raise ValueError(f"{name} must be positive, not {spacing!r}.")
-    intervals = round(180.0 / spacing)
-    if intervals < 1 or not math.isclose(intervals * spacing, 180.0, rel_tol=1e-9):
-        raise ValueError(
-            f"{name} must divide 180 degrees into a whole number of intervals (as 0.1, "
-            f"0.25 and 0.5 do), not {spacing!r}."
-        )
-    return intervals
-
-
 def generate_input_points_grid(grid_spacing_degrees):
     """Generate a global, gridline-registered lon/lat point grid at the given spacing.
 
@@ -138,7 +115,7 @@ def generate_input_points_grid(grid_spacing_degrees):
     ValueError
         If `grid_spacing_degrees` is not positive, or does not divide 180 degrees.
     """
-    intervals = _intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
+    intervals = intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
 
     num_lon = 2 * intervals + 1
     num_lat = intervals + 1
@@ -261,6 +238,12 @@ _MIN_AGE_GRIDS_PER_TASK = 10
 _GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
 _GENEROUS_HELD_BYTES_PER_POINT = 200
 _GENEROUS_STEP_BYTES_PER_POINT = 1000
+
+# A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the
+# default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes
+# four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB
+# at 8.
+_ROUTING_GRID_BYTES_AT_DEPTH_6 = int(1e8)
 
 # Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier
 # and the measured increase comes out near zero.
@@ -598,9 +581,9 @@ def _checked_step_2_arguments(
         (os.path.abspath(os.fspath(filename)), time)
         for filename, time in age_grid_filenames_and_times
     ]
-    _intervals_in_180_degrees("grid_spacing", grid_spacing)
+    intervals_in_180_degrees("grid_spacing", grid_spacing)
     if internal_grid_spacing is not None:
-        _intervals_in_180_degrees("internal_grid_spacing", internal_grid_spacing)
+        intervals_in_180_degrees("internal_grid_spacing", internal_grid_spacing)
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
     # Depth 0 fails only once a worker builds its grid, after everything has been loaded.
     if not (
@@ -1162,6 +1145,17 @@ def _plan_distance_tasks(
         return _DistanceTaskPlan(batch_size, 1, process_bytes, budget_bytes)
 
 
+def _generous_task_fixed_bytes(setup):
+    """The generous estimate of a task's fixed cost: _GENEROUS_TASK_FIXED_BYTES, and when it
+    routes around obstacles on a grid deeper than the default, that grid's extra too."""
+    depth = setup.get("shortest_path_grid_subdivision_depth", 6)
+    if setup.get("continent_obstacle_features") is None or depth <= 6:
+        return _GENEROUS_TASK_FIXED_BYTES
+    return _GENEROUS_TASK_FIXED_BYTES + int(
+        1.5 * _ROUTING_GRID_BYTES_AT_DEPTH_6 * (4 ** (depth - 6) - 1)
+    )
+
+
 def _choose_distance_tasks(
     setup,
     age_grid_point_counts,
@@ -1199,7 +1193,7 @@ def _choose_distance_tasks(
         point_counts,
         max_workers,
         budget_bytes,
-        _GENEROUS_TASK_FIXED_BYTES,
+        _generous_task_fixed_bytes(setup),
         _GENEROUS_HELD_BYTES_PER_POINT,
         _GENEROUS_STEP_BYTES_PER_POINT,
         result_bytes_per_age_grid,
@@ -1487,7 +1481,8 @@ def generate_distance_grids(
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
         ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
-        Higher values are more accurate but slower. At least 1.
+        At least 1. Higher values are more accurate, but each extra depth takes about four
+        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/mean_distance_<grid_spacing>d_<time>.nc``.
@@ -1536,8 +1531,10 @@ def generate_distance_grids(
     Raises
     ------
     ValueError
-        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``
-        nor positive, if `return_grids` is false without `output_directory`, if
+        If `grid_spacing`, or `internal_grid_spacing` (unless ``None``), is not positive or
+        does not divide 180 degrees into a whole number of intervals, if
+        `shortest_path_grid_subdivision_depth` is not a whole number of at least 1, if
+        `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
         be written to the same file, if `proximity_features` is empty or contains

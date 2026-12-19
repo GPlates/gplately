@@ -64,6 +64,7 @@ grid.
 
 import heapq
 import math
+import numbers
 
 import pygplates
 
@@ -79,8 +80,15 @@ class Grid(object):
     def __init__(self, subdivision_depth):
         # Depth 0 is a 90 degree grid, too coarse to route on: neighbouring nodes can be
         # antipodal, which pyGPlates cannot join with a great circle arc.
-        if subdivision_depth < 1:
-            raise ValueError("Subdivision depth must be at least 1.")
+        if not (
+            isinstance(subdivision_depth, numbers.Integral)
+            and not isinstance(subdivision_depth, bool)
+            and subdivision_depth >= 1
+        ):
+            raise ValueError(
+                f"Subdivision depth must be a whole number, at least 1, not "
+                f"{subdivision_depth!r}."
+            )
 
         self.num_latitudes = 2 * (1 << subdivision_depth)
         self.num_longitudes = 2 * self.num_latitudes

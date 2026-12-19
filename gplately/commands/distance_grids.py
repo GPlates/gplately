@@ -254,7 +254,8 @@ def _add_distance_arguments(cmd):
         default=0.5,
         dest="internal_grid_spacing",
         help="spacing (degrees) that distances are computed at, before being filtered up to "
-        "--grid-spacing, as the original workflow does; default: 0.5. A spacing no coarser "
+        "--grid-spacing, as the original workflow does; it must divide 180 degrees into a "
+        "whole number of intervals; default: 0.5. A spacing no coarser "
         "than --grid-spacing computes distances directly at --grid-spacing, without the "
         "filter, which is much slower at fine spacings",
     )
@@ -356,7 +357,8 @@ def _add_distance_arguments(cmd):
         default=6,
         dest="shortest_path_grid_depth",
         help="subdivision depth of the grid used for continent-obstacle routing "
-        "(spacing = 90/2^depth degrees), at least 1; default: 6",
+        "(spacing = 90/2^depth degrees), at least 1; default: 6. Each extra depth takes "
+        "about four times the memory and time: about 100 MB per process at 6, 1.6 GB at 8",
     )
 
     contouring = cmd.add_argument_group(

@@ -18,8 +18,9 @@
 """Arguments and helpers shared by the paleobathymetry workflow's commands.
 
 'paleobathymetry', 'generate-distance-grids', 'generate-sediment-grids',
-'generate-passive-margins' and 'generate-continent-contours'. Nothing here imports from the
-library (gplately.grids), so every command module can import it.
+'generate-passive-margins' and 'generate-continent-contours'. Of the library, it imports only
+gplately.grids._utils, the checks the workflow's modules share, so every command module can
+import it.
 """
 
 import argparse
@@ -27,7 +28,7 @@ import math
 
 from plate_model_manager import PlateModelManager
 
-from ..grids.distance_grids import _intervals_in_180_degrees
+from ..grids._utils import intervals_in_180_degrees
 from ._plate_model_args import DEFAULT_MODEL_REPO
 
 
@@ -39,11 +40,19 @@ def _positive_float(value):
     return number
 
 
+def _finite_float(value):
+    """argparse type for a time: any number but infinity or NaN."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise argparse.ArgumentTypeError(f"must be a finite number, not {value!r}")
+    return number
+
+
 def _grid_spacing(value):
     """argparse type for a grid spacing: positive, and dividing 180 degrees."""
     number = _positive_float(value)
     try:
-        _intervals_in_180_degrees("the spacing", number)
+        intervals_in_180_degrees("the spacing", number)
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error))
     return number
@@ -107,13 +116,19 @@ def _time_range(min_time, max_time, time_step):
     a step of 0) a valid request like ``--time-step 0.5``. As with ``range()``, no time is
     past max_time, which is included when it falls on a step. Each time is rounded, so that
     it is 0.3 and not 0.30000000000000004, which an age-grid template's ``{time}`` would
-    print as it is.
+    print as it is. Unlike ``range()``, a range with no times is refused.
     """
     if time_step <= 0:
         raise ValueError("time_step must be positive.")
     # (The tolerance keeps a max_time that falls on a step, when floating-point error puts it
     # just short: 0.3 / 0.1 is 2.9999999999999996.)
     num_steps = math.floor((max_time - min_time) / time_step + 1e-9) + 1
+    # Rather than run, do nothing and say it is done.
+    if num_steps < 1:
+        raise ValueError(
+            f"There are no times from --min-time {min_time:g} to --max-time {max_time:g}: "
+            "--min-time is the youngest."
+        )
     return [round(min_time + i * time_step, 9) for i in range(num_steps)]
 
 
@@ -181,7 +196,7 @@ def _add_time_arguments(cmd, *, time_step_help, decimal_places_help):
         "-e",
         "--min-time",
         metavar="min_time",
-        type=float,
+        type=_finite_float,
         default=0,
         dest="min_time",
         help="minimum time (Ma); default: 0",
@@ -190,7 +205,7 @@ def _add_time_arguments(cmd, *, time_step_help, decimal_places_help):
         "-s",
         "--max-time",
         metavar="max_time",
-        type=float,
+        type=_finite_float,
         default=100,
         dest="max_time",
         help="maximum time (Ma); default: 100",
@@ -198,7 +213,7 @@ def _add_time_arguments(cmd, *, time_step_help, decimal_places_help):
     cmd.add_argument(
         "--time-step",
         metavar="time_step",
-        type=float,
+        type=_positive_float,
         default=1,
         dest="time_step",
         help=time_step_help,
@@ -257,7 +272,7 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         default=0.1,
         dest="grid_spacing",
         help=grid_spacing_help
-        or "spacing (degrees) of the output grids; default: 0.1, the original workflow's "
-        "output spacing",
+        or "spacing (degrees) of the output grids, which must divide 180 degrees into a "
+        "whole number of intervals; default: 0.1, the original workflow's output spacing",
     )
     _add_anchor_plate_argument(cmd)

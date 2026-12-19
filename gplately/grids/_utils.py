@@ -143,6 +143,32 @@ def uniform_time_step(times, default=1.0):
     return steps[0]
 
 
+def intervals_in_180_degrees(name, spacing):
+    """The number of `spacing` intervals in 180 degrees, refusing a spacing that is not
+    positive or does not divide 180 degrees.
+
+    The original workflow took ``floor(180 / spacing)`` intervals, which stretches a spacing
+    that does not divide 180 degrees: 0.7 became 0.700389 degrees, in grids whose filenames
+    still said 0.7. A spacing within a millionth of dividing it is taken to (so 0.0833333
+    is 5 arc-minutes): the grid is built from the whole number of intervals.
+    """
+    if not (
+        isinstance(spacing, numbers.Real)
+        and not isinstance(spacing, bool)
+        and math.isfinite(spacing)
+        and spacing > 0
+    ):
+        raise ValueError(f"{name} must be positive, not {spacing!r}.")
+    intervals = round(180.0 / spacing)
+    if intervals < 1 or not math.isclose(intervals * spacing, 180.0, rel_tol=1e-6):
+        raise ValueError(
+            f"{name} must divide 180 degrees into a whole number of intervals (as 0.1, "
+            f"0.25 and 0.5 do), not {spacing!r}. Give a fraction such as an arc-minute to "
+            "7 significant figures (0.01666667)."
+        )
+    return intervals
+
+
 def format_spacing_in_filename(grid_spacing):
     """The grid spacing as it appears in a mean-distance grid's filename.
 

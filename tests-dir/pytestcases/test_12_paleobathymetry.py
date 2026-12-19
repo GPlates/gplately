@@ -162,11 +162,24 @@ def test_every_data_file_is_packaged():
 
     with open(repository / "pyproject.toml", "rb") as pyproject:
         package_data = tomllib.load(pyproject)["tool"]["setuptools"]["package-data"]
-    manifest_patterns = [
-        line.split()[1]
-        for line in (repository / "MANIFEST.in").read_text().splitlines()
-        if line.startswith("include ")
+    manifest_lines = [
+        line.split() for line in (repository / "MANIFEST.in").read_text().splitlines()
     ]
+    manifest_patterns = [
+        pattern
+        for words in manifest_lines
+        if words and words[0] == "include"
+        for pattern in words[1:]
+    ]
+    # Other commands (recursive-include, graft, exclude, ...) are not read here, so this
+    # would not see what they do to the data files.
+    assert not [
+        words
+        for words in manifest_lines
+        if words
+        and words[0] != "include"
+        and any("gplately/data" in word for word in words[1:])
+    ], "update this test for how MANIFEST.in now selects the data files"
 
     data_files = sorted(
         path.relative_to(package_directory).as_posix()
@@ -700,13 +713,24 @@ def test_generate_input_points_grid_spacing_is_exact(spacing):
         # The original workflow stretched these: 0.7 to 0.700389 degrees, in grids whose
         # filenames still said 0.7.
         (0.7, "must divide 180 degrees"),
-        (0.15000001, "must divide 180 degrees"),
+        (0.1501, "must divide 180 degrees"),
         (200.0, "must divide 180 degrees"),
     ],
 )
 def test_generate_input_points_grid_invalid_spacing(spacing, message):
     with pytest.raises(ValueError, match=f"grid_spacing_degrees {message}"):
         generate_input_points_grid(spacing)
+
+
+def test_arc_minute_spacings_are_taken_at_seven_significant_figures():
+    """A spacing within a millionth of dividing 180 degrees is taken to, as its whole
+    number of intervals. (The grids themselves would be too big for a test.)"""
+    from gplately.grids._utils import intervals_in_180_degrees
+
+    assert intervals_in_180_degrees("spacing", 0.0833333) == 180 * 12  # 5 arc-minutes
+    assert intervals_in_180_degrees("spacing", 0.01666667) == 180 * 60  # 1 arc-minute
+    with pytest.raises(ValueError, match="7 significant figures"):
+        intervals_in_180_degrees("spacing", 0.0166667)
 
 
 def test_generate_distance_grids(
@@ -993,6 +1017,19 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
             ["generate-distance-grids", "out", "--internal-grid-spacing", "0.7"],
         ),
         (paleobathymetry_cmd.add_parser, ["paleobathymetry", "out", "-r", "0.7"]),
+        # Which would write sediment thickness grids at the stretched spacing of distance
+        # grids named 0.7d.
+        (
+            sediment_grids_cmd.add_parser,
+            [
+                "generate-sediment-grids",
+                "out",
+                "--distance-grids-dir",
+                "d",
+                "-r",
+                "0.7",
+            ],
+        ),
         (
             sediment_grids_cmd.add_parser,
             [
@@ -1525,7 +1562,8 @@ def test_the_oldest_time_reconstructed_is_max_reconstruction_time_itself(
     generate_distance_grids(
         age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)], **kwargs
     )
-    assert times_measured == times
+    # (Distinct, since measuring a task's memory, if the plan needs it, resolves the first.)
+    assert sorted(set(times_measured)) == times
 
 
 def test_distances_computed_in_worker_processes_equal_those_computed_here(
@@ -1869,6 +1907,44 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
     assert [entry for task in tasks for entry in task] == [
         (filename, time) for filename, time, _ in counts
     ]
+
+
+def test_a_deeper_routing_grid_is_counted_in_the_estimate(monkeypatch):
+    """Each extra depth takes four times the memory, which a fixed estimate would miss: at
+    depth 9 about 6 GB, more than the whole of the generous estimate for depth 6."""
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.utils import compute_resources
+
+    def routing(depth):
+        return {
+            "continent_obstacle_features": [],
+            "shortest_path_grid_subdivision_depth": depth,
+        }
+
+    generous = distance_grids_module._generous_task_fixed_bytes
+    default = distance_grids_module._GENEROUS_TASK_FIXED_BYTES
+    assert generous({}) == generous(routing(6)) == generous(routing(2)) == default
+    # Not routing, the depth is not used.
+    assert generous({"shortest_path_grid_subdivision_depth": 9}) == default
+    assert generous(routing(7)) > default
+    assert generous(routing(9)) - default > 6e9
+
+    measured = []
+
+    def fake_measure(setup, filename, time):
+        measured.append(setup["shortest_path_grid_subdivision_depth"])
+        return (1e9, 1.4e9, 120.0, 650.0)
+
+    monkeypatch.setattr(distance_grids_module, "_measure_task_memory", fake_measure)
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
+    # In 8 GB, the generous estimate fits at depth 6, so nothing is measured; at depth 9 it
+    # does not, so a task is measured.
+    for depth in (6, 9):
+        distance_grids_module._choose_distance_tasks(
+            routing(depth), counts, 1, 8.0, num_points=260_000, num_output_points=0
+        )
+    assert measured == [9]
 
 
 def test_step_2_warns_when_even_one_age_grid_on_one_process_may_not_fit(
@@ -2920,6 +2996,13 @@ def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
     ):
         with pytest.raises(ValueError):
             _merge_with_fake_pybacktrack(**{"grid_spacing_degrees": 0.5, **bad})
+    # pyBacktrack would stretch it, as Steps 1-4 refuse to.
+    with pytest.raises(
+        ValueError, match="grid_spacing_degrees must divide 180 degrees"
+    ):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=0.7, youngest_time=0.0, oldest_time=10.0
+        )
     # 0.5 and 1 Ma would both be written to paleobathymetry_1Ma.nc (whole Ma, by default).
     with pytest.raises(ValueError, match="paleobathymetry_"):
         _merge_with_fake_pybacktrack(
@@ -4893,11 +4976,13 @@ def test_the_coarsest_routing_grids_still_route(subdivision_depth):
     assert routed_distance > pygplates.GeometryOnSphere.distance(source, target)
 
 
-def test_a_routing_grid_of_depth_0_is_refused():
+@pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True])
+def test_a_routing_grid_of_depth_0_is_refused(subdivision_depth):
     """A 90 degree grid, whose neighbouring nodes can be antipodal: it used to fail only when
-    pyGPlates was asked for an arc between two of them."""
-    with pytest.raises(ValueError, match="at least 1"):
-        shortest_path.Grid(subdivision_depth=0)
+    pyGPlates was asked for an arc between two of them. And only whole numbers: 6.0 failed in
+    a bit shift, and True made a grid of depth 1."""
+    with pytest.raises(ValueError, match="whole number, at least 1"):
+        shortest_path.Grid(subdivision_depth=subdivision_depth)
 
 
 @pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True, "6"])
@@ -4985,7 +5070,7 @@ def test_gplately_command_registers_the_subcommand(
         # As the original workflows' range(min_time, max_time + 1, time_step).
         (0.0, 100.0, 1.0, [float(time) for time in range(0, 101, 1)]),
         (0.0, 10.0, 3.0, [0.0, 3.0, 6.0, 9.0]),
-        (5.0, 4.0, 1.0, []),
+        (4.0, 4.0, 1.0, [4.0]),
         # Never past max_time, where a step does not divide the range.
         (0.0, 1.0, 0.6, [0.0, 0.6]),
         # max_time kept, though 0.3 / 0.1 is 2.9999999999999996.
@@ -5005,6 +5090,38 @@ def test_cli_times_are_those_range_gives(min_time, max_time, time_step, times):
 def test_cli_time_step_must_be_positive():
     with pytest.raises(ValueError, match="time_step must be positive"):
         common_args_cmd._time_range(0.0, 1.0, 0.0)
+
+
+def test_cli_refuses_a_range_with_no_times():
+    """-e is the youngest time and -s the oldest, so they are easily swapped: that used to
+    write nothing and say the grids were written."""
+    with pytest.raises(
+        ValueError, match="no times from --min-time 100 to --max-time 0"
+    ):
+        common_args_cmd._time_range(100.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "add_parser, name",
+    [
+        (paleobathymetry_cmd.add_parser, "paleobathymetry"),
+        (passive_margins_cmd.add_parser, "generate-passive-margins"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--time-step", "0"],
+        ["--time-step", "-1"],
+        ["--time-step", "nan"],
+        ["--max-time", "inf"],
+        ["--min-time", "nan"],
+    ],
+)
+def test_cli_rejects_bad_times_as_it_parses(add_parser, name, flags):
+    parser = _build_subparser(add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args([name, "out", *flags])
 
 
 def test_paleobathymetry_parser_defaults():

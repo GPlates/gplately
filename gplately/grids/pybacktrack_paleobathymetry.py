@@ -53,6 +53,7 @@ from packaging.version import Version
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
+    intervals_in_180_degrees,
     resolve_decimal_places_in_time,
 )
 from ..lib.paleobathymetry import age_to_basement_depth
@@ -383,7 +384,8 @@ def merge_pybacktrack_paleobathymetry(
         The seafloor-age grid at 0 Ma (regardless of the time range being computed -- pyBacktrack
         backtracks from the present day).
     grid_spacing_degrees : float
-        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up.
+        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must
+        divide 180 degrees into a whole number of intervals.
     oldest_time, youngest_time : float
         Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no
         default: the times have to be known to split them between calls.)
@@ -443,8 +445,9 @@ def merge_pybacktrack_paleobathymetry(
         If `pybacktrack_kwargs` gives an argument this sets itself, or `use_all_cpus` is not a
         bool or an integer.
     ValueError
-        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` or
-        `time_increment` is not positive; a time is negative, or `oldest_time` is younger than
+        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not
+        positive or does not divide 180 degrees; `time_increment` is not positive; a time is
+        negative, or `oldest_time` is younger than
         `youngest_time`; two of the times would have the same filename at
         `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.
 
@@ -476,8 +479,9 @@ def merge_pybacktrack_paleobathymetry(
     limit_bytes, budget_bytes = memory_limit_and_budget_bytes(max_memory_usage_in_gb)
 
     # pyBacktrack's own checks, made before working out its times from them.
-    if not grid_spacing_degrees > 0:
-        raise ValueError("grid_spacing_degrees should be positive")
+    # Not pyBacktrack's own check: it would stretch a spacing that does not divide 180
+    # degrees, as Steps 1-4 refuse to.
+    intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
     if oldest_time is None:
         raise ValueError(
             "oldest_time is required: the times have to be known to split them between "
