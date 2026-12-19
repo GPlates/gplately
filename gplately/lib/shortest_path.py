@@ -77,7 +77,7 @@ everything that is close:
   edges near all the obstacles' line segments together (``_classify_crossings()``). Two arcs
   that clearly cross, or are clearly apart, need no more than the signs of a few dot products.
   The few that come within ``_CROSSING_MARGIN`` of touching are too close to call that way,
-  and those are put to pyGPlates, an edge and an obstacle segment at a time -- so an edge is
+  and those are put to pyGPlates, an edge and an obstacle geometry at a time -- so an edge is
   blocked precisely when pyGPlates says it touches an obstacle.
 - *Which nodes are next to each source* (where paths start) are found for all the sources
   together, and pyGPlates measures the distance of each from its source.
@@ -846,10 +846,8 @@ class _GeometryArcs(object):
 
     Attributes
     ----------
-    points : list of pygplates.PointOnSphere
-        Every vertex, geometry by geometry in the order of the geometries.
     xyz : (V, 3) array
-        The unit vectors of `points`.
+        Every vertex (a unit vector), geometry by geometry in the order of the geometries.
     geometry_starts : (G,) array
         The index in `xyz` of the first vertex of each geometry.
     start, end : (A,) arrays
@@ -900,7 +898,6 @@ class _GeometryArcs(object):
                 ring_is_joined.append(is_joined)
                 ring_geometries.append(geometry_index)
 
-        self.points = points
         self.xyz = _points_to_xyz(points)
         self.geometry_starts = np.array(geometry_starts, dtype=np.intp)
 
@@ -1042,10 +1039,10 @@ class ObstacleGrid(object):
         edge_radii = grid._edge_radii
 
         # Edges that certainly touch an obstacle and, for the edges too close to an obstacle
-        # arc to be sure, which arcs.
+        # to be sure, which obstacle geometries.
         edge_is_blocked = np.zeros(edge_start_nodes.size, dtype=bool)
         uncertain_edges = []
-        uncertain_arcs = []
+        uncertain_geometries = []
 
         arc_start_xyz = obstacle_arcs.xyz[obstacle_arcs.start]
         arc_end_xyz = obstacle_arcs.xyz[obstacle_arcs.end]
@@ -1150,7 +1147,7 @@ class ObstacleGrid(object):
                 )
                 edge_is_blocked[edge[crosses]] = True
                 uncertain_edges.append(edge[uncertain])
-                uncertain_arcs.append(arc[uncertain])
+                uncertain_geometries.append(obstacle_arcs.geometry[arc[uncertain]])
 
         neighbours = grid._neighbours
         neighbour_is_open = (
@@ -1160,36 +1157,22 @@ class ObstacleGrid(object):
             & ~edge_is_blocked[grid._neighbour_edges]
         )
 
-        # Ask pyGPlates about the edges that could not be decided above, each way.
-        #
-        # An edge touches an obstacle geometry if it touches one of the geometry's arcs, and
-        # every other arc of the geometry is already known to be clear of the edge (or the
-        # edge would be blocked, and is not asked about). So pyGPlates is given the arc rather
-        # than the whole geometry, which for a long coastline it would first have to index.
+        # Ask pyGPlates about the edges that could not be decided above, each way: whether the
+        # edge touches the obstacle geometry it came too close to.
         if uncertain_edges:
             uncertain_edges = np.concatenate(uncertain_edges)
-            uncertain_arcs = np.concatenate(uncertain_arcs)
+            uncertain_geometries = np.concatenate(uncertain_geometries)
             is_undecided = ~edge_is_blocked[uncertain_edges]
             node_points = grid.node_points
-            obstacle_points = obstacle_arcs.points
-            arc_starts = obstacle_arcs.start
-            arc_ends = obstacle_arcs.end
-            for edge_index, arc_index in sorted(
+            obstacle_geometries = self.obstacle_geometries
+            for edge_index, geometry_index in sorted(
                 set(
                     zip(
                         uncertain_edges[is_undecided].tolist(),
-                        uncertain_arcs[is_undecided].tolist(),
+                        uncertain_geometries[is_undecided].tolist(),
                     )
                 )
             ):
-                arc_start = int(arc_starts[arc_index])
-                arc_end = int(arc_ends[arc_index])
-                if arc_start == arc_end:
-                    obstacle = obstacle_points[arc_start]
-                else:
-                    obstacle = pygplates.PolylineOnSphere(
-                        (obstacle_points[arc_start], obstacle_points[arc_end])
-                    )
                 start_node = int(edge_start_nodes[edge_index])
                 end_node = int(edge_end_nodes[edge_index])
                 for node_index, neighbour_node_index in (
@@ -1212,7 +1195,7 @@ class ObstacleGrid(object):
                     if (
                         pygplates.GeometryOnSphere.distance(
                             node_to_neighbour_line,
-                            obstacle,
+                            obstacle_geometries[geometry_index],
                             _INTERSECTION_DISTANCE_THRESHOLD,
                         )
                         == 0
