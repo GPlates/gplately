@@ -1071,37 +1071,36 @@ class ObstacleGrid(object):
         group_sin_radii = np.sin(group_radii)
         max_group_sphere_radius = float(group_sphere_radii.max()) if num_groups else 0.0
 
-        # Only an edge between two nodes outside the obstacle polygons can be followed, so
-        # only those are tested: a tree of them for each range of edge lengths. (Trees are
-        # built the quick way: they are used once.)
-        edge_trees = []
-        if num_groups:
-            wanted_edges = np.flatnonzero(
-                node_is_outside[edge_start_nodes] & node_is_outside[edge_end_nodes]
+        # The groups in trees, a batch of them in each.
+        group_trees = [
+            (
+                batch_start,
+                cKDTree(
+                    group_centres[batch_start : batch_start + _GROUPS_PER_BATCH],
+                    balanced_tree=False,
+                    compact_nodes=False,
+                ),
             )
-            class_of_wanted_edge = grid._edge_length_classes[wanted_edges]
-            for edge_class in range(len(_EDGE_LENGTH_CLASSES)):
-                class_edges = wanted_edges[class_of_wanted_edge == edge_class]
-                if class_edges.size:
-                    edge_trees.append(
-                        (
-                            class_edges,
-                            cKDTree(
-                                grid._edge_midpoints[class_edges],
-                                balanced_tree=False,
-                                compact_nodes=False,
-                            ),
-                            float(edge_radii[class_edges].max()),
-                        )
-                    )
-
-        for batch_start in range(0, num_groups, _GROUPS_PER_BATCH):
-            group_tree = cKDTree(
-                group_centres[batch_start : batch_start + _GROUPS_PER_BATCH],
+            for batch_start in range(0, num_groups, _GROUPS_PER_BATCH)
+        ]
+        # Only an edge between two nodes outside the obstacle polygons can be followed, so
+        # only those are tested: a tree of them for each range of edge lengths, one tree at a
+        # time. (Trees are built the quick way: they are used once.)
+        wanted_edges = np.flatnonzero(
+            node_is_outside[edge_start_nodes] & node_is_outside[edge_end_nodes]
+        )
+        class_of_wanted_edge = grid._edge_length_classes[wanted_edges]
+        for edge_class in range(len(_EDGE_LENGTH_CLASSES) if num_groups else 0):
+            class_edges = wanted_edges[class_of_wanted_edge == edge_class]
+            if class_edges.size == 0:
+                continue
+            class_edge_tree = cKDTree(
+                grid._edge_midpoints[class_edges],
                 balanced_tree=False,
                 compact_nodes=False,
             )
-            for class_edges, class_edge_tree, class_max_edge_radius in edge_trees:
+            class_max_edge_radius = float(edge_radii[class_edges].max())
+            for batch_start, group_tree in group_trees:
                 near = class_edge_tree.sparse_distance_matrix(
                     group_tree,
                     class_max_edge_radius + max_group_sphere_radius + _CLEAR_DISTANCE,
@@ -1294,21 +1293,35 @@ class ObstacleGrid(object):
         )
         return piece_arcs, group_first_pieces, group_centres, group_radii
 
-    def _open_edges(self):
-        """The graph that paths can follow, in compressed sparse row form.
+    def _path_graph(self, start_nodes, start_distances):
+        """The graph that paths can follow, as a sparse matrix for SciPy's shortest paths.
 
-        Returns ``(lengths, neighbour_node_indices, row_starts)``: the neighbours of node ``i``
-        that are open to it, and the lengths of the edges to them, are entries
-        ``row_starts[i]`` to ``row_starts[i + 1]`` of the other two arrays.
+        Its nodes are the grid nodes, with an edge from each to every neighbour that is open
+        to it (as long as the edge between them), and one more node after them: a start, with
+        an edge to each of the grid nodes `start_nodes` as long as its `start_distances`.
         """
         grid = self.grid
         neighbour_is_open = self._neighbour_is_open
-        row_starts = np.zeros(neighbour_is_open.shape[0] + 1, dtype=np.int64)
-        np.cumsum(neighbour_is_open.sum(axis=1), out=row_starts[1:])
-        return (
-            grid._edge_lengths[grid._neighbour_edges[neighbour_is_open]],
-            grid._neighbours[neighbour_is_open],
-            row_starts,
+        num_nodes = neighbour_is_open.shape[0]
+        # In compressed sparse row form: the edges of row ``i`` are entries ``row_starts[i]``
+        # to ``row_starts[i + 1]`` of the lengths and of the nodes they lead to.
+        row_starts = np.empty(num_nodes + 2, dtype=np.int64)
+        row_starts[0] = 0
+        np.cumsum(neighbour_is_open.sum(axis=1), out=row_starts[1 : num_nodes + 1])
+        num_open = int(row_starts[num_nodes])
+        row_starts[num_nodes + 1] = num_open + start_nodes.size
+        lengths = np.empty(num_open + start_nodes.size)
+        np.take(
+            grid._edge_lengths,
+            grid._neighbour_edges[neighbour_is_open],
+            out=lengths[:num_open],
+        )
+        lengths[num_open:] = start_distances
+        nodes = np.empty(lengths.size, dtype=np.int32)
+        nodes[:num_open] = grid._neighbours[neighbour_is_open]
+        nodes[num_open:] = start_nodes
+        return csr_matrix(
+            (lengths, nodes, row_starts), shape=(num_nodes + 1, num_nodes + 1)
         )
 
     def _outside_node_tree(self):
@@ -1722,19 +1735,11 @@ class DistanceGrid(object):
         # The graph is the edges that are open, plus one more node: a start, with an edge to
         # each source grid node as long as that node's distance from its source. Then the
         # distances of the grid nodes from the start are their distances from the sources.
-        # Dijkstra's algorithm gives each node the least, over the neighbours it is open to, of
-        # the neighbour's distance plus the length of the edge (leaving out any sum that
+        # Dijkstra's algorithm gives each node the least, over the nodes with an open edge to
+        # it, of that node's distance plus the length of the edge (leaving out any sum that
         # exceeds the threshold). Those sums are the same in whatever order nodes are visited,
         # so the distances do not depend on how the algorithm is implemented.
-        edge_lengths, edge_neighbours, row_starts = obstacle_grid._open_edges()
-        graph = csr_matrix(
-            (
-                np.concatenate((edge_lengths, source_distances)),
-                np.concatenate((edge_neighbours, source_nodes)),
-                np.append(row_starts, row_starts[-1] + source_nodes.size),
-            ),
-            shape=(num_nodes + 1, num_nodes + 1),
-        )
+        graph = obstacle_grid._path_graph(source_nodes, source_distances)
         node_distances = dijkstra(
             graph,
             directed=True,
