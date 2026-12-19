@@ -358,7 +358,7 @@ def _add_distance_arguments(cmd):
         dest="shortest_path_grid_depth",
         help="subdivision depth of the grid used for continent-obstacle routing "
         "(spacing = 90/2^depth degrees), at least 1; default: 6. Deeper grids take more "
-        "memory and time: about 90 MB per process at 6, 780 MB at 8 and 3 GB at 9",
+        "memory and time: about 90 MB per process at 6, 730 MB at 8 and 2.9 GB at 9",
     )
 
     contouring = cmd.add_argument_group(
