@@ -610,9 +610,34 @@ def test_generate_input_points_grid():
     assert lon_flat.size == lat_flat.size == lon_1d.size * lat_1d.size
 
 
-def test_generate_input_points_grid_invalid_spacing():
-    with pytest.raises(ValueError):
-        generate_input_points_grid(0.0)
+@pytest.mark.parametrize("spacing", [0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 1.5, 10.0, 180.0])
+def test_generate_input_points_grid_spacing_is_exact(spacing):
+    """The points are the spacing asked for apart, from edge to edge of the globe."""
+    lon_1d, lat_1d, _, _ = generate_input_points_grid(spacing)
+    for coordinates, extent in ((lon_1d, 360.0), (lat_1d, 180.0)):
+        assert coordinates[0] == -extent / 2 and coordinates[-1] == extent / 2
+        assert coordinates.size == round(extent / spacing) + 1
+        np.testing.assert_allclose(np.diff(coordinates), spacing, rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "spacing, message",
+    [
+        (0.0, "must be positive"),
+        (-1.0, "must be positive"),
+        (float("nan"), "must be positive"),
+        (float("inf"), "must be positive"),
+        (True, "must be positive"),
+        # The original workflow stretched these: 0.7 to 0.700389 degrees, in grids whose
+        # filenames still said 0.7.
+        (0.7, "must divide 180 degrees"),
+        (0.15000001, "must divide 180 degrees"),
+        (200.0, "must divide 180 degrees"),
+    ],
+)
+def test_generate_input_points_grid_invalid_spacing(spacing, message):
+    with pytest.raises(ValueError, match=f"grid_spacing_degrees {message}"):
+        generate_input_points_grid(spacing)
 
 
 def test_generate_distance_grids(
@@ -864,8 +889,10 @@ def test_an_internal_spacing_no_coarser_than_the_output_computes_directly(
         ({"internal_grid_spacing": 0.0}, "internal_grid_spacing"),
         ({"internal_grid_spacing": -0.5}, "internal_grid_spacing"),
         ({"internal_grid_spacing": float("nan")}, "internal_grid_spacing"),
+        ({"internal_grid_spacing": 0.7}, "internal_grid_spacing must divide 180"),
         ({"grid_spacing": 0.0}, "grid_spacing must be positive"),
         ({"grid_spacing": float("nan")}, "grid_spacing must be positive"),
+        ({"grid_spacing": 0.7}, "^grid_spacing must divide 180"),
     ],
 )
 def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message):
@@ -889,6 +916,15 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
         ),
         (distance_grids_cmd.add_parser, ["generate-distance-grids", "out", "-r", "-1"]),
         (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "-r", "0.7"],
+        ),
+        (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "--internal-grid-spacing", "0.7"],
+        ),
+        (paleobathymetry_cmd.add_parser, ["paleobathymetry", "out", "-r", "0.7"]),
+        (
             sediment_grids_cmd.add_parser,
             [
                 "generate-sediment-grids",
@@ -901,11 +937,14 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
         ),
     ],
 )
-def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(add_parser, argv):
-    """Before the plate model and its age grids are downloaded, not after."""
+def test_cli_rejects_a_bad_spacing_as_it_parses(add_parser, argv, capsys):
+    """Not positive, or not dividing 180 degrees: refused before the plate model and its age
+    grids are downloaded, not after."""
     parser = _build_subparser(add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(argv)
+    if argv[-1] == "0.7":
+        assert "the spacing must divide 180 degrees" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -5594,6 +5633,14 @@ def test_step_2_arguments_go_with_computing_step_2(synthetic_age_grid_filename):
     with pytest.raises(TypeError, match="topological_features is needed"):
         simple_paleobathymetry(
             rotation_model="rotations.rot", age_grid_filenames_and_times=pairs
+        )
+    # A spacing Step 2 would refuse, refused before the grids are read.
+    with pytest.raises(ValueError, match="grid_spacing must divide 180 degrees"):
+        simple_paleobathymetry(
+            rotation_model=None,
+            age_grid_filenames_and_times=pairs,
+            grid_spacing=0.7,
+            distance_grids={0.0: "does-not-exist.nc"},
         )
     # None of the age grids' times: an error, not a run that does nothing.
     with pytest.raises(ValueError, match="distance_grids has none of the age grids"):

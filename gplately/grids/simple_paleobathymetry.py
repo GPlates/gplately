@@ -61,7 +61,7 @@ from .pybacktrack_paleobathymetry import (
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
-from .distance_grids import _distance_grids
+from .distance_grids import _distance_grids, _intervals_in_180_degrees
 from .sediment_thickness import _sample_ages_on_grid, _sediment_thickness_filename
 
 logger = logging.getLogger("gplately")
@@ -84,6 +84,8 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
 
     Each grid is read (if a filename) only when its time comes, so only one is held.
     """
+    # As Step 2 checks it when it runs.
+    _intervals_in_180_degrees("grid_spacing", grid_spacing)
     skipped = [
         filename
         for filename, time in age_grid_filenames_and_times
@@ -183,7 +185,8 @@ def simple_paleobathymetry(
     grid_spacing : float, default: 0.1
         Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The
         default matches the original workflow's output spacing, and the age grids that
-        GPlately generates and that its plate models provide.
+        GPlately generates and that its plate models provide. It must divide 180 degrees
+        into a whole number of intervals, as must `internal_grid_spacing`.
     internal_grid_spacing : float or None, default: 0.5
         Spacing (degrees) that Step 2 computes distances at, before filtering them up to
         `grid_spacing`, as the original workflow does; ``None`` computes them directly at

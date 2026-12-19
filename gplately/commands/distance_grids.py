@@ -29,7 +29,7 @@ from ._contouring_args import (
 from ._common_args import (
     _add_age_grid_arguments,
     _add_parallel_arguments,
-    _positive_float,
+    _grid_spacing,
     _resolve_age_grid_filenames_and_times,
 )
 
@@ -249,7 +249,7 @@ def _add_distance_arguments(cmd):
     cmd.add_argument(
         "--internal-grid-spacing",
         metavar="internal_grid_spacing",
-        type=_positive_float,
+        type=_grid_spacing,
         default=0.5,
         dest="internal_grid_spacing",
         help="spacing (degrees) that distances are computed at, before being filtered up to "

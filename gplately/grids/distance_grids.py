@@ -51,6 +51,7 @@ segments, or the ``passive_margin_features`` from
 import contextlib
 import logging
 import math
+import numbers
 import os
 from importlib.resources import files
 
@@ -91,28 +92,56 @@ __all__ = [
 ]
 
 
+def _intervals_in_180_degrees(name, spacing):
+    """The number of `spacing` intervals in 180 degrees, refusing a spacing that is not
+    positive or does not divide 180 degrees.
+
+    The original workflow took ``floor(180 / spacing)`` intervals, which stretches a spacing
+    that does not divide 180 degrees: 0.7 became 0.700389 degrees, in grids whose filenames
+    still said 0.7.
+    """
+    if not (
+        isinstance(spacing, numbers.Real)
+        and not isinstance(spacing, bool)
+        and math.isfinite(spacing)
+        and spacing > 0
+    ):
+        raise ValueError(f"{name} must be positive, not {spacing!r}.")
+    intervals = round(180.0 / spacing)
+    if intervals < 1 or not math.isclose(intervals * spacing, 180.0, rel_tol=1e-9):
+        raise ValueError(
+            f"{name} must divide 180 degrees into a whole number of intervals (as 0.1, "
+            f"0.25 and 0.5 do), not {spacing!r}."
+        )
+    return intervals
+
+
 def generate_input_points_grid(grid_spacing_degrees):
     """Generate a global, gridline-registered lon/lat point grid at the given spacing.
 
     Parameters
     ----------
     grid_spacing_degrees : float
-        Spacing between points, in degrees. Must be positive.
+        Spacing between points, in degrees. Must be positive, and divide 180 degrees into a
+        whole number of intervals.
 
     Returns
     -------
     lon_1d, lat_1d : numpy.ndarray
-        1-D coordinate arrays, from -180 to 180 (inclusive of both endpoints when they are an
-        integer multiple of the spacing away from the start) and -90 to 90 respectively.
+        1-D coordinate arrays, from -180 to 180 and from -90 to 90, both endpoints included.
     lon_flat, lat_flat : numpy.ndarray
         The corresponding flattened (lon, lat) coordinates of every point in the grid, in
         row-major (lat-major) order matching a ``(lat, lon)``-shaped 2-D grid.
-    """
-    if grid_spacing_degrees <= 0:
-        raise ValueError("grid_spacing_degrees must be positive.")
 
-    num_lon = int(math.floor(360.0 / grid_spacing_degrees)) + 1
-    num_lat = int(math.floor(180.0 / grid_spacing_degrees)) + 1
+    Raises
+    ------
+    ValueError
+        If `grid_spacing_degrees` is not positive, or does not divide 180 degrees.
+    """
+    intervals = _intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
+
+    num_lon = 2 * intervals + 1
+    num_lat = intervals + 1
     lon_1d = np.linspace(-180.0, 180.0, num_lon)
     lat_1d = np.linspace(-90.0, 90.0, num_lat)
 
@@ -568,14 +597,9 @@ def _checked_step_2_arguments(
         (os.path.abspath(os.fspath(filename)), time)
         for filename, time in age_grid_filenames_and_times
     ]
-    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
-        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
-    if internal_grid_spacing is not None and not (
-        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
-    ):
-        raise ValueError(
-            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
-        )
+    _intervals_in_180_degrees("grid_spacing", grid_spacing)
+    if internal_grid_spacing is not None:
+        _intervals_in_180_degrees("internal_grid_spacing", internal_grid_spacing)
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
     from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 
@@ -1339,7 +1363,9 @@ def generate_distance_grids(
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
         non-ocean and excluded.
     grid_spacing : float, default: 0.1
-        Spacing (degrees) of the returned (and written) mean-distance grids.
+        Spacing (degrees) of the returned (and written) mean-distance grids. It must
+        divide 180 degrees into a whole number of intervals, as must
+        `internal_grid_spacing`.
     internal_grid_spacing : float or None, default: 0.5
         Spacing (degrees) that distances are computed at, when it is coarser than
         `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the

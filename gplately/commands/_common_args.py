@@ -27,6 +27,7 @@ import math
 
 from plate_model_manager import PlateModelManager
 
+from ..grids.distance_grids import _intervals_in_180_degrees
 from ._plate_model_args import DEFAULT_MODEL_REPO
 
 
@@ -35,6 +36,16 @@ def _positive_float(value):
     number = float(value)
     if not (math.isfinite(number) and number > 0):
         raise argparse.ArgumentTypeError(f"must be a positive number, not {value!r}")
+    return number
+
+
+def _grid_spacing(value):
+    """argparse type for a grid spacing: positive, and dividing 180 degrees."""
+    number = _positive_float(value)
+    try:
+        _intervals_in_180_degrees("the spacing", number)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error))
     return number
 
 
@@ -227,7 +238,7 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         "-r",
         "--grid-spacing",
         metavar="grid_spacing",
-        type=_positive_float,
+        type=_grid_spacing,
         default=0.1,
         dest="grid_spacing",
         help=grid_spacing_help
