@@ -4342,6 +4342,63 @@ def test_target_unreachable_when_completely_enclosed():
     assert routed_distance is None
 
 
+@pytest.mark.parametrize("subdivision_depth", [1, 2])
+def test_the_coarsest_routing_grids_still_route(subdivision_depth):
+    """Depth was hardwired at 6 in the original. Now that it is a parameter, the coarsest
+    grids must still route around an obstacle, if roughly."""
+    grid = shortest_path.Grid(subdivision_depth=subdivision_depth)
+    obstacle = pygplates.PolygonOnSphere([(20, -10), (20, 10), (-20, 10), (-20, -10)])
+    source = pygplates.PointOnSphere(0.0, -30.0)
+    distance_grid = grid.create_obstacle_grid([obstacle]).create_distance_grid([source])
+
+    target = pygplates.PointOnSphere(0.0, 30.0)
+    routed_distance = distance_grid.shortest_distance(target)
+    assert routed_distance is not None
+    assert routed_distance > pygplates.GeometryOnSphere.distance(source, target)
+
+
+def test_a_routing_grid_of_depth_0_is_refused():
+    """A 90 degree grid, whose neighbouring nodes can be antipodal: it used to fail only when
+    pyGPlates was asked for an arc between two of them."""
+    with pytest.raises(ValueError, match="at least 1"):
+        shortest_path.Grid(subdivision_depth=0)
+
+
+@pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True, "6"])
+def test_routing_grid_depth_is_checked_before_anything_is_loaded(subdivision_depth):
+    # The filenames do not exist, so loading anything would fail differently.
+    with pytest.raises(
+        ValueError,
+        match="shortest_path_grid_subdivision_depth must be a whole number, at least 1",
+    ):
+        generate_distance_grids(
+            rotation_model="unused.rot",
+            proximity_features="unused.gpml",
+            topological_features="unused.gpml",
+            age_grid_filenames_and_times=[("unused.nc", 0.0)],
+            shortest_path_grid_subdivision_depth=subdivision_depth,
+        )
+
+
+@pytest.mark.parametrize(
+    "add_parser, argv",
+    [
+        (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "--shortest-path-grid-depth", "0"],
+        ),
+        (
+            paleobathymetry_cmd.add_parser,
+            ["paleobathymetry", "out", "--shortest-path-grid-depth", "1.5"],
+        ),
+    ],
+)
+def test_cli_rejects_a_bad_routing_grid_depth_as_it_parses(add_parser, argv):
+    parser = _build_subparser(add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(argv)
+
+
 # =============================================================================
 # gplately.commands.{paleobathymetry,distance_grids,sediment_grids,passive_margins} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',

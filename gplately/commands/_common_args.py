@@ -49,6 +49,17 @@ def _grid_spacing(value):
     return number
 
 
+def _positive_int(value):
+    """argparse type for a whole number of at least 1."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"must be a whole number, not {value!r}")
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value!r}")
+    return number
+
+
 def _nonzero_int(value):
     """argparse type for a number of processes: positive, or negative counting back from all."""
     try:

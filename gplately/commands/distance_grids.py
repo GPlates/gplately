@@ -30,6 +30,7 @@ from ._common_args import (
     _add_age_grid_arguments,
     _add_parallel_arguments,
     _grid_spacing,
+    _positive_int,
     _resolve_age_grid_filenames_and_times,
 )
 
@@ -351,11 +352,11 @@ def _add_distance_arguments(cmd):
     cmd.add_argument(
         "--shortest-path-grid-depth",
         metavar="shortest_path_grid_subdivision_depth",
-        type=int,
+        type=_positive_int,
         default=6,
         dest="shortest_path_grid_depth",
         help="subdivision depth of the grid used for continent-obstacle routing "
-        "(spacing = 90/2^depth degrees); default: 6",
+        "(spacing = 90/2^depth degrees), at least 1; default: 6",
     )
 
     contouring = cmd.add_argument_group(

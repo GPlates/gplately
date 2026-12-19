@@ -584,6 +584,7 @@ def _checked_step_2_arguments(
     decimal_places_in_time,
     nprocs,
     max_memory_usage_in_gb,
+    shortest_path_grid_subdivision_depth,
 ):
     """Step 2's cheap checks, for `_distance_grids` and for a caller with work to do first.
 
@@ -601,6 +602,16 @@ def _checked_step_2_arguments(
     if internal_grid_spacing is not None:
         _intervals_in_180_degrees("internal_grid_spacing", internal_grid_spacing)
     upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+    # Depth 0 fails only once a worker builds its grid, after everything has been loaded.
+    if not (
+        isinstance(shortest_path_grid_subdivision_depth, numbers.Integral)
+        and not isinstance(shortest_path_grid_subdivision_depth, bool)
+        and shortest_path_grid_subdivision_depth >= 1
+    ):
+        raise ValueError(
+            "shortest_path_grid_subdivision_depth must be a whole number, at least 1, not "
+            f"{shortest_path_grid_subdivision_depth!r}."
+        )
     from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 
     max_workers = resolve_nprocs(nprocs)
@@ -1476,7 +1487,7 @@ def generate_distance_grids(
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
         ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
-        Higher values are more accurate but slower.
+        Higher values are more accurate but slower. At least 1.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/mean_distance_<grid_spacing>d_<time>.nc``.
@@ -1657,6 +1668,7 @@ def _distance_grids(
         decimal_places_in_time=decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
     )
 
     rotation_model = pygplates.RotationModel(

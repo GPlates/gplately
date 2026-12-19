@@ -77,8 +77,10 @@ class Grid(object):
     GRID_NODE_DEPTH_PER_QUAD_TREE_NODE = 2  # 16 grid points
 
     def __init__(self, subdivision_depth):
-        if subdivision_depth < 0:
-            raise ValueError("Subdivision depth must be a non-negative value.")
+        # Depth 0 is a 90 degree grid, too coarse to route on: neighbouring nodes can be
+        # antipodal, which pyGPlates cannot join with a great circle arc.
+        if subdivision_depth < 1:
+            raise ValueError("Subdivision depth must be at least 1.")
 
         self.num_latitudes = 2 * (1 << subdivision_depth)
         self.num_longitudes = 2 * self.num_latitudes
