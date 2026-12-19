@@ -1,0 +1,6 @@
+﻿gplately.DUTKIEWICZ\_2017\_SEDIMENT\_THICKNESS\_CONSTANTS
+=========================================================
+
+.. currentmodule:: gplately
+
+.. autodata:: DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS

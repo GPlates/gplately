@@ -1,0 +1,6 @@
+﻿gplately.generate\_continent\_contours
+======================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: generate_continent_contours

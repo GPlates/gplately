@@ -205,9 +205,22 @@ great-circle distances, which are much faster but are not what the workflow comp
    up to 2022, but not those whose continent-ocean boundaries differ substantially (the
    Clennett and Alfonso families), and they do not capture passive margins from before
    Pangea's breakup (beyond about 250 Ma). For those, give COB line segments that match the
-   plate model with ``--proximity-features``, or dynamically-contoured passive margins from
-   ``gplately generate-passive-margins``. The plate model's own COBs layer is not used: it
-   traces the whole continent-ocean boundary, active margins included.
+   plate model with ``--proximity-features``, or contour the continents with
+   ``--contour-continents`` (below). The plate model's own COBs layer is not used: it traces
+   the whole continent-ocean boundary, active margins included.
+
+``--contour-continents`` contours the plate model's continental polygons (and cratons) through
+time, as ``gplately generate-passive-margins`` does, and measures Step 2's distances to the
+passive margins found, routing around the contoured continents; ``--continents-to-contour``
+contours files of your own instead. They are contoured at every ``--time-increment``, back as
+far as Step 2 reconstructs, and written to the ``ContinentContours`` folder.
+``generate-passive-margins``'s contouring options apply, with either flag.
+
+👉 deep-time paleobathymetry, contouring the continents with the deep-time buffer/gap ramp
+
+.. code:: console
+
+   $ gplately pb output -m muller2022 -e 300 -s 400 --time-step 10 --contour-continents --buffer-and-gap-ramp
 
 Step 2 (and Step 5) run on several processes, all CPUs but one by default (``-j/--n-jobs``),
 and need no ``if __name__ == "__main__":`` guard in a calling script. They stay within a memory
@@ -254,6 +267,13 @@ passive margins of your own
 
    $ gplately gdg output -m muller2025 -e 0 -s 10 --no-route-around-continents --proximity-features cobs.gpml
 
+👉 deep-time distances, to the passive margins of continents contoured through time (written to
+``output/ContinentContours``)
+
+.. code:: console
+
+   $ gplately gdg output -m muller2022 -e 300 -s 400 --time-step 10 --contour-continents --buffer-and-gap-ramp
+
 generate-sediment-grids (gsg)
 ------------------------------
 
@@ -272,7 +292,9 @@ generate-passive-margins (gpm)
 
 Dynamically contour continents through time and split each contour into passive-margin segments,
 as an alternative to a static continent-ocean-boundary (COB) line-segment file for
-``gplately generate-distance-grids``/``gplately paleobathymetry``. It writes the passive
+``gplately generate-distance-grids``/``gplately paleobathymetry`` (which can also contour
+as they go, with ``--contour-continents``). It contours ``-m/--model``'s continental polygons
+(and cratons), or ``--continents-to-contour``'s. It writes the passive
 margins, the continent contours, the subduction zones that made the rest of each contour an
 active margin, and a continent mask for each time. Contouring runs on several processes within
 a memory limit, as ``gplately paleobathymetry`` does.
@@ -292,6 +314,21 @@ ramps down through Pangea's assembly (the original workflow's opt-in ramp: 2.5 d
 .. code:: console
 
    $ gplately gpm output -m merdith2021 -e 0 -s 400 --time-step 10 --buffer-and-gap-ramp
+
+generate-continent-contours (gcont)
+-------------------------------------
+
+Dynamically contour continents through time, as ``gplately generate-passive-margins`` does, but
+write only the contours (the continent-ocean boundaries, passive and active margins alike) and a
+continent mask for each time, without splitting the contours into passive margins. It needs no
+topologies. Its options are ``generate-passive-margins``'s, less ``--topologies`` and
+``--max-distance-active-margin-km``.
+
+👉 contour continents back to 400 Ma with the deep-time buffer/gap ramp
+
+.. code:: console
+
+   $ gplately gcont output -m merdith2021 -e 0 -s 400 --time-step 10 --buffer-and-gap-ramp
 
 fix-crossovers (fc)
 ---------------------

@@ -114,9 +114,9 @@
 <span class="sd">contour by walking ``get_points()`` where ``create_passive_margins.py`` walks</span>
 <span class="sd">``get_segments()``, and it inherits bug fixes the other had not had applied. Some behaviour</span>
 <span class="sd">*is* taken from ``create_passive_margins.py``, which the ancestor lacks: the valid-time</span>
-<span class="sd">epsilon below, the ``subduction_zone_features`` output, thresholds that can be functions of</span>
+<span class="sd">epsilon (in ``continent_contouring.py``), the ``subduction_zone_features`` output, thresholds that can be functions of</span>
 <span class="sd">time (and the buffer/gap of continent or polygon), and a buffer/gap per continental polygon.</span>
-<span class="sd">The ancestor's own opt-in buffer/gap ramp is :func:`buffer_and_gap_ramp`. The</span>
+<span class="sd">The ancestor's own opt-in buffer/gap ramp is :func:`gplately.buffer_and_gap_ramp`. The</span>
 <span class="sd">parameter defaults here likewise follow the `paleobathymetry-workflow</span>
 <span class="sd">&lt;https://github.com/EarthByte/paleobathymetry-workflow&gt;`__ set that</span>
 <span class="sd">*simple_paleobathymetry* adopted (0.25 degree spacing, no area threshold, an</span>
@@ -137,51 +137,38 @@
 <span class="sd">* :func:`passive_margin_polylines` -- split one continent-contour polyline into its</span>
 <span class="sd">  passive-margin segments (the core "use case" logic).</span>
 <span class="sd">* :func:`generate_passive_margins` -- the full driver: contour continents through time and</span>
-<span class="sd">  split each contour, using :class:`gplately.ContinentContouring`.</span>
-<span class="sd">* :func:`buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's</span>
-<span class="sd">  assembly, for deep-time runs.</span>
+<span class="sd">  split each contour. The contouring through time is ``continent_contouring.py``'s, which</span>
+<span class="sd">  :func:`gplately.buffer_and_gap_ramp` is from too.</span>
 <span class="sd">"""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">write_netcdf_grid</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
-    <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
-    <span class="n">format_time_in_filename</span><span class="p">,</span>
-    <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.continent_contouring</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_CONTOUR_OPTIONS</span><span class="p">,</span>
+    <span class="n">_contour_through_time</span><span class="p">,</span>
+    <span class="n">_contourer_kwargs</span><span class="p">,</span>
+    <span class="n">_snapshot</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">..ptt.continent_contours</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContinentContouring</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
-
-<span class="c1"># Subtracted from each feature's begin time so that a feature covering one time slice ends</span>
-<span class="c1"># just before the next slice's feature begins. Taken from continent-contouring's</span>
-<span class="c1"># create_passive_margins.py, which does this in three places; the ancestor this module</span>
-<span class="c1"># otherwise follows (simple_paleobathymetry's generate_continent_contours.py) has no</span>
-<span class="c1"># equivalent, so this is adopted from the sibling rather than restored from the ancestor. Without it the slices share their boundary</span>
-<span class="c1"># instant and every feature overlaps its neighbour there, which shows up in GPlates as two</span>
-<span class="c1"># sets of margins drawn on top of each other at every interval boundary.</span>
-<span class="n">_VALID_TIME_EPSILON</span> <span class="o">=</span> <span class="mf">1e-4</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span>
     <span class="s2">"passive_margin_polylines"</span><span class="p">,</span>
     <span class="s2">"generate_passive_margins"</span><span class="p">,</span>
-    <span class="s2">"buffer_and_gap_ramp"</span><span class="p">,</span>
 <span class="p">]</span>
 
-<span class="c1"># A contouring process's memory, generously: measured with Muller et al. (2019) at 0.25 degree</span>
-<span class="c1"># spacing, a process peaks at about 0.6 GB -- about 0.3 GB for Python, gplately and the</span>
-<span class="c1"># features, and 170 bytes per point of the contouring grid. Used only to cap how many run.</span>
-<span class="n">_CONTOUR_PROCESS_BYTES</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">1e9</span><span class="p">)</span>
-<span class="n">_CONTOUR_BYTES_PER_GRID_POINT</span> <span class="o">=</span> <span class="mi">250</span>
+<span class="c1"># The options that shape the contours and the passive margins: what a caller that sets the</span>
+<span class="c1"># rest of generate_passive_margins()'s parameters from its own (Step 2, say) lets its callers</span>
+<span class="c1"># give it.</span>
+<span class="n">_CONTOURING_OPTIONS</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="o">*</span><span class="n">_CONTOUR_OPTIONS</span><span class="p">,</span>
+    <span class="s2">"max_distance_of_subduction_from_active_margin_kms"</span><span class="p">,</span>
+<span class="p">)</span>
 
 
 <div class="viewcode-block" id="passive_margin_polylines">
@@ -293,7 +280,7 @@
     <span class="c1"># topological features where proximity features go is silent and produces a plausible</span>
     <span class="c1"># grid. This is also the only chance to impose it: the names are about to be released.</span>
     <span class="o">*</span><span class="p">,</span>
-    <span class="n">continent_features</span><span class="p">,</span>
+    <span class="n">continent_polygon_features</span><span class="p">,</span>
     <span class="n">topological_features</span><span class="p">,</span>
     <span class="n">times</span><span class="p">,</span>
     <span class="n">point_spacing_degrees</span><span class="o">=</span><span class="mf">0.25</span><span class="p">,</span>
@@ -312,6 +299,9 @@
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Dynamically contour continents through time and split each contour into passive margins.</span>
 
+<span class="sd">    The contouring is :func:`gplately.generate_continent_contours`'s (which is for the</span>
+<span class="sd">    contours alone, without topologies).</span>
+
 <span class="sd">    The thresholds below can each be a number or a function, as in EarthByte's</span>
 <span class="sd">    ``create_passive_margins.py``, which can vary them with time (and, for the buffer/gap</span>
 <span class="sd">    distances, by continent or polygon). They are given in km and km² (the separation</span>
@@ -324,7 +314,7 @@
 <span class="sd">    ----------</span>
 <span class="sd">    rotation_model : pygplates.RotationModel, or any argument accepted by its constructor</span>
 <span class="sd">        The rotation model.</span>
-<span class="sd">    continent_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
+<span class="sd">    continent_polygon_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
 <span class="sd">        The continental polygons (or cratons) to contour -- *not* COB line segments or</span>
 <span class="sd">        boundaries; see :class:`gplately.ContinentContouring`.</span>
 <span class="sd">    topological_features : any argument accepted by pygplates.FeaturesFunctionArgument</span>
@@ -343,8 +333,8 @@
 <span class="sd">        function takes the time (Ma), and optionally the contoured continent</span>
 <span class="sd">        (:class:`gplately.ContouredContinent`), and optionally a list of</span>
 <span class="sd">        the ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (whose features give</span>
-<span class="sd">        their plate IDs). :func:`buffer_and_gap_ramp` makes one that ramps down through Pangea's</span>
-<span class="sd">        assembly, for deep-time runs.</span>
+<span class="sd">        their plate IDs). :func:`gplately.buffer_and_gap_ramp` makes one that ramps down</span>
+<span class="sd">        through Pangea's assembly, for deep-time runs.</span>
 <span class="sd">    polygon_buffer_and_gap_distance_kms : float or callable, optional</span>
 <span class="sd">        Expand each continental polygon instead, by this distance, before contouring. A</span>
 <span class="sd">        function takes the time (Ma), and optionally the polygon (a</span>
@@ -362,8 +352,9 @@
 <span class="sd">        A contour segment within this distance of a subduction zone is an active margin;</span>
 <span class="sd">        everything else is a passive margin (see :func:`passive_margin_polylines`).</span>
 <span class="sd">    anchor_plate_id : int, default: 0</span>
-<span class="sd">        Anchor plate used to build `rotation_model` (ignored if `rotation_model` is already a</span>
-<span class="sd">        :class:`pygplates.RotationModel`).</span>
+<span class="sd">        The anchor plate: the frame everything is computed in. It applies even when</span>
+<span class="sd">        `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that</span>
+<span class="sd">        model's own default anchor plate.</span>
 <span class="sd">    time_step : float, default: 1.0</span>
 <span class="sd">        Used only to set each output feature's valid-time window (``time +/- 0.5 *</span>
 <span class="sd">        time_step``), so a feature is only "visible" at its own reconstruction time when</span>
@@ -376,8 +367,9 @@
 <span class="sd">        ``continent_mask_&lt;time&gt;.nc`` per time (a global grid, 1.0 where continental crust, 0.0</span>
 <span class="sd">        elsewhere, at `point_spacing_degrees` resolution).</span>
 <span class="sd">    decimal_places_in_time : int, optional</span>
-<span class="sd">        Decimal places of the reconstruction time in the ``continent_mask_&lt;time&gt;.nc`` filenames. Defaults to 0,</span>
-<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
+<span class="sd">        Decimal places of the reconstruction time in the ``continent_mask_&lt;time&gt;.nc``</span>
+<span class="sd">        filenames. Defaults to 0, reproducing the filenames of the workflow this was ported</span>
+<span class="sd">        from. Times that are not</span>
 <span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
 <span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
 <span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
@@ -419,7 +411,7 @@
 
 <span class="sd">        margins = gplately.generate_passive_margins(</span>
 <span class="sd">            rotation_files,</span>
-<span class="sd">            continent_features=continental_polygons,</span>
+<span class="sd">            continent_polygon_features=continental_polygons,</span>
 <span class="sd">            topological_features=topologies,</span>
 <span class="sd">            times=range(0, 410, 10),</span>
 <span class="sd">            time_step=10,</span>
@@ -437,231 +429,122 @@
 
 <span class="sd">        margins = gplately.generate_passive_margins(</span>
 <span class="sd">            rotation_files,</span>
-<span class="sd">            continent_features=continental_polygons,</span>
+<span class="sd">            continent_polygon_features=continental_polygons,</span>
 <span class="sd">            topological_features=topologies,</span>
 <span class="sd">            times=range(0, 410, 10),</span>
 <span class="sd">            time_step=10,</span>
 <span class="sd">            polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_kms,</span>
 <span class="sd">        )</span>
 <span class="sd">    """</span>
-    <span class="n">earth_radius_km</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+    <span class="k">return</span> <span class="n">_generate_passive_margins</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="n">continent_polygon_features</span><span class="o">=</span><span class="n">continent_polygon_features</span><span class="p">,</span>
+        <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
+        <span class="n">times</span><span class="o">=</span><span class="n">times</span><span class="p">,</span>
+        <span class="n">contouring_options</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"point_spacing_degrees"</span><span class="p">:</span> <span class="n">point_spacing_degrees</span><span class="p">,</span>
+            <span class="s2">"area_threshold_square_kms"</span><span class="p">:</span> <span class="n">area_threshold_square_kms</span><span class="p">,</span>
+            <span class="s2">"buffer_and_gap_distance_kms"</span><span class="p">:</span> <span class="n">buffer_and_gap_distance_kms</span><span class="p">,</span>
+            <span class="s2">"polygon_buffer_and_gap_distance_kms"</span><span class="p">:</span> <span class="n">polygon_buffer_and_gap_distance_kms</span><span class="p">,</span>
+            <span class="s2">"exclusion_area_threshold_square_kms"</span><span class="p">:</span> <span class="n">exclusion_area_threshold_square_kms</span><span class="p">,</span>
+            <span class="s2">"separation_distance_threshold_radians"</span><span class="p">:</span> <span class="n">separation_distance_threshold_radians</span><span class="p">,</span>
+            <span class="s2">"max_distance_of_subduction_from_active_margin_kms"</span><span class="p">:</span> <span class="p">(</span>
+                <span class="n">max_distance_of_subduction_from_active_margin_kms</span>
+            <span class="p">),</span>
+        <span class="p">},</span>
+        <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+        <span class="n">time_step</span><span class="o">=</span><span class="n">time_step</span><span class="p">,</span>
+        <span class="n">output_directory</span><span class="o">=</span><span class="n">output_directory</span><span class="p">,</span>
+        <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
+        <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
+        <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+    <span class="p">)</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_generate_passive_margins</span><span class="p">(</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">continent_polygon_features</span><span class="p">,</span>
+    <span class="n">topological_features</span><span class="p">,</span>
+    <span class="n">times</span><span class="p">,</span>
+    <span class="n">contouring_options</span><span class="p">,</span>
+    <span class="n">anchor_plate_id</span><span class="p">,</span>
+    <span class="n">time_step</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="p">,</span>
+    <span class="n">nprocs</span><span class="p">,</span>
+    <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+    <span class="n">continent_masks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""generate_passive_margins(), with its contouring options as a dict</span>
+<span class="sd">    (``_CONTOURING_OPTIONS``, any not given their defaults: Step 2's `contouring_kwargs`), and</span>
+<span class="sd">    without the continent masks for a caller with no use for them (``continent_masks=False``:</span>
+<span class="sd">    then neither kept, returned nor written)."""</span>
+    <span class="c1"># Checked (and converted for the engine) before anything is loaded.</span>
+    <span class="n">contourer_kwargs</span><span class="p">,</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">_checked_contouring_options</span><span class="p">(</span><span class="n">contouring_options</span><span class="p">)</span>
+    <span class="p">)</span>
 
     <span class="n">rotation_model</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">(</span>
         <span class="n">rotation_model</span><span class="p">,</span> <span class="n">default_anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span>
     <span class="p">)</span>
     <span class="n">continent_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
-        <span class="n">continent_features</span>
+        <span class="n">continent_polygon_features</span>
     <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
     <span class="n">topological_feature_list</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeaturesFunctionArgument</span><span class="p">(</span>
         <span class="n">topological_features</span>
     <span class="p">)</span><span class="o">.</span><span class="n">get_features</span><span class="p">()</span>
 
-    <span class="k">if</span> <span class="p">(</span>
-        <span class="n">buffer_and_gap_distance_kms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-        <span class="ow">and</span> <span class="n">polygon_buffer_and_gap_distance_kms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-    <span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"Give buffer_and_gap_distance_kms (per contoured continent) or "</span>
-            <span class="s2">"polygon_buffer_and_gap_distance_kms (per continental polygon), not both."</span>
-        <span class="p">)</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">polygon_buffer_and_gap_distance_kms</span><span class="p">,</span> <span class="n">_BufferAndGapRamp</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="s2">"buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "</span>
-            <span class="s2">"by a continent's area): pass it as buffer_and_gap_distance_kms, not "</span>
-            <span class="s2">"polygon_buffer_and_gap_distance_kms."</span>
-        <span class="p">)</span>
-    <span class="n">radians</span> <span class="o">=</span> <span class="n">earth_radius_km</span>
-    <span class="n">steradians</span> <span class="o">=</span> <span class="n">earth_radius_km</span> <span class="o">*</span> <span class="n">earth_radius_km</span>
-    <span class="c1"># Omitted rather than passed as None when unset, and it has to stay that way: the</span>
-    <span class="c1"># engine reads an explicit None as *zero* separation</span>
-    <span class="c1"># (gplately.ptt.continent_contours.ContinentContouring), which merges nothing and is a</span>
-    <span class="c1"># different result from its own default. "Simplifying" this into an unconditional</span>
-    <span class="c1"># keyword argument would change the output without changing anything visible here.</span>
-    <span class="n">contourer_kwargs</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">if</span> <span class="n">separation_distance_threshold_radians</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">contourer_kwargs</span><span class="p">[</span><span class="s2">"continent_separation_distance_threshold_radians"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_in_engine_units</span><span class="p">(</span>
-                <span class="s2">"separation_distance_threshold_radians"</span><span class="p">,</span>
-                <span class="n">separation_distance_threshold_radians</span><span class="p">,</span>
-                <span class="mf">1.0</span><span class="p">,</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-    <span class="c1"># Likewise omitted when unset: the engine takes a different path for a polygon buffer of</span>
-    <span class="c1"># zero than for none.</span>
-    <span class="k">if</span> <span class="n">polygon_buffer_and_gap_distance_kms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">contourer_kwargs</span><span class="p">[</span><span class="s2">"continent_polygon_buffer_and_gap_distance_radians"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">_in_engine_units</span><span class="p">(</span>
-                <span class="s2">"polygon_buffer_and_gap_distance_kms"</span><span class="p">,</span>
-                <span class="n">polygon_buffer_and_gap_distance_kms</span><span class="p">,</span>
-                <span class="n">radians</span><span class="p">,</span>
-                <span class="n">max_arguments</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
-            <span class="p">)</span>
-        <span class="p">)</span>
-    <span class="n">contourer_kwargs</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
-        <span class="n">continent_contouring_point_spacing_degrees</span><span class="o">=</span><span class="n">point_spacing_degrees</span><span class="p">,</span>
-        <span class="n">continent_contouring_area_threshold_steradians</span><span class="o">=</span><span class="n">_in_engine_units</span><span class="p">(</span>
-            <span class="s2">"area_threshold_square_kms"</span><span class="p">,</span> <span class="n">area_threshold_square_kms</span><span class="p">,</span> <span class="n">steradians</span>
-        <span class="p">),</span>
-        <span class="c1"># None (no buffer) is the same to the engine as zero.</span>
-        <span class="n">continent_contouring_buffer_and_gap_distance_radians</span><span class="o">=</span><span class="n">_in_engine_units</span><span class="p">(</span>
-            <span class="s2">"buffer_and_gap_distance_kms"</span><span class="p">,</span>
-            <span class="n">buffer_and_gap_distance_kms</span><span class="p">,</span>
-            <span class="n">radians</span><span class="p">,</span>
-            <span class="n">max_arguments</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
-        <span class="p">),</span>
-        <span class="n">continent_exclusion_area_threshold_steradians</span><span class="o">=</span><span class="n">_in_engine_units</span><span class="p">(</span>
-            <span class="s2">"exclusion_area_threshold_square_kms"</span><span class="p">,</span>
-            <span class="n">exclusion_area_threshold_square_kms</span><span class="p">,</span>
-            <span class="n">steradians</span><span class="p">,</span>
-        <span class="p">),</span>
+    <span class="n">contour_features</span><span class="p">,</span> <span class="n">continent_masks</span><span class="p">,</span> <span class="n">used</span> <span class="o">=</span> <span class="n">_contour_through_time</span><span class="p">(</span>
+        <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="n">continent_feature_list</span><span class="p">,</span>
+        <span class="n">times</span><span class="p">,</span>
+        <span class="n">contourer_kwargs</span><span class="o">=</span><span class="n">contourer_kwargs</span><span class="p">,</span>
+        <span class="n">point_spacing_degrees</span><span class="o">=</span><span class="n">contourer_kwargs</span><span class="p">[</span>
+            <span class="s2">"continent_contouring_point_spacing_degrees"</span>
+        <span class="p">],</span>
+        <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
+        <span class="n">time_step</span><span class="o">=</span><span class="n">time_step</span><span class="p">,</span>
+        <span class="n">output_directory</span><span class="o">=</span><span class="n">output_directory</span><span class="p">,</span>
+        <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
+        <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
+        <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
+        <span class="n">continent_masks</span><span class="o">=</span><span class="n">continent_masks</span><span class="p">,</span>
+        <span class="n">use</span><span class="o">=</span><span class="n">_passive_margins_at</span><span class="p">,</span>
+        <span class="n">use_setup</span><span class="o">=</span><span class="p">{</span>
+            <span class="s2">"rotation_model"</span><span class="p">:</span> <span class="n">rotation_model</span><span class="p">,</span>
+            <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_feature_list</span><span class="p">,</span>
+            <span class="s2">"max_distance_radians"</span><span class="p">:</span> <span class="p">(</span>
+                <span class="n">max_distance_of_subduction_from_active_margin_kms</span>
+                <span class="o">/</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
+            <span class="p">),</span>
+        <span class="p">},</span>
     <span class="p">)</span>
-    <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-        <span class="n">check_max_memory_usage_in_gb</span><span class="p">,</span>
-        <span class="n">memory_limit_and_budget_bytes</span><span class="p">,</span>
-        <span class="n">resolve_nprocs</span><span class="p">,</span>
-        <span class="n">worker_processes</span><span class="p">,</span>
-    <span class="p">)</span>
-
-    <span class="n">max_workers</span> <span class="o">=</span> <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
-    <span class="n">check_max_memory_usage_in_gb</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
-    <span class="c1"># Checked here, so a bad value is reported now, rather than from inside each process</span>
-    <span class="c1"># after the features have been sent to it (or not at all, with no times).</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="ow">and</span> <span class="n">point_spacing_degrees</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"point_spacing_degrees must be positive, not </span><span class="si">{</span><span class="n">point_spacing_degrees</span><span class="si">!r}</span><span class="s2">."</span>
-        <span class="p">)</span>
-    <span class="c1"># (The thresholds are checked as they are converted, above.)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
-        <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-    <span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="s2">"max_distance_of_subduction_from_active_margin_kms must not be negative, not "</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="si">!r}</span><span class="s2">."</span>
-        <span class="p">)</span>
-    <span class="c1"># Materialised because the filename check below walks it before the main loop does.</span>
-    <span class="n">times</span> <span class="o">=</span> <span class="p">[</span><span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">times</span><span class="p">]</span>
-    <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
-        <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
-    <span class="p">)</span>
-    <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
-        <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
-            <span class="n">times</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="s2">"continent_mask_</span><span class="si">{}</span><span class="s2">.nc"</span>
-        <span class="p">)</span>
-        <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-    <span class="c1"># Everything a worker needs, in a form that pickles.</span>
-    <span class="n">setup</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s2">"rotation_model"</span><span class="p">:</span> <span class="n">rotation_model</span><span class="p">,</span>
-        <span class="s2">"continent_features"</span><span class="p">:</span> <span class="n">continent_feature_list</span><span class="p">,</span>
-        <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_feature_list</span><span class="p">,</span>
-        <span class="s2">"contourer_kwargs"</span><span class="p">:</span> <span class="n">contourer_kwargs</span><span class="p">,</span>
-        <span class="s2">"max_distance_radians"</span><span class="p">:</span> <span class="p">(</span>
-            <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">/</span> <span class="n">earth_radius_km</span>
-        <span class="p">),</span>
-    <span class="p">}</span>
-    <span class="c1"># As many processes as the memory allows.</span>
-    <span class="n">grid_points</span> <span class="o">=</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span>
-        <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">point_spacing_degrees</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span>
-    <span class="p">)</span>
-    <span class="c1"># Less the continent masks this process keeps, to return: one byte per point per time.</span>
-    <span class="n">limit_bytes</span><span class="p">,</span> <span class="n">budget_bytes</span> <span class="o">=</span> <span class="n">memory_limit_and_budget_bytes</span><span class="p">(</span>
-        <span class="n">max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">reserve_bytes</span><span class="o">=</span><span class="n">grid_points</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">)</span>
-    <span class="p">)</span>
-    <span class="n">process_bytes</span> <span class="o">=</span> <span class="n">_CONTOUR_PROCESS_BYTES</span> <span class="o">+</span> <span class="n">_CONTOUR_BYTES_PER_GRID_POINT</span> <span class="o">*</span> <span class="n">grid_points</span>
-    <span class="n">processes_that_fit</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">budget_bytes</span> <span class="o">//</span> <span class="n">process_bytes</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">times</span> <span class="ow">and</span> <span class="n">processes_that_fit</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-            <span class="s2">"Contouring may exceed the memory limit (</span><span class="si">%.1f</span><span class="s2"> GB) even on one process. Raise "</span>
-            <span class="s2">"max_memory_usage_in_gb (--max-memory-gb), or use a coarser "</span>
-            <span class="s2">"point_spacing_degrees."</span><span class="p">,</span>
-            <span class="n">limit_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
-        <span class="p">)</span>
-    <span class="n">max_workers</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="n">max_workers</span><span class="p">,</span> <span class="n">processes_that_fit</span><span class="p">))</span>
-
-    <span class="c1"># Chunks of consecutive times, two per process, so each process's setup (a contourer, and</span>
-    <span class="c1"># the features sent to it) is shared by several times.</span>
-    <span class="n">num_workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">max_workers</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">))</span> <span class="k">if</span> <span class="n">times</span> <span class="k">else</span> <span class="mi">1</span>
-    <span class="n">chunk_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">math</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">num_workers</span><span class="p">)))</span>
-    <span class="n">chunks</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="n">times</span><span class="p">[</span><span class="n">start</span> <span class="p">:</span> <span class="n">start</span> <span class="o">+</span> <span class="n">chunk_size</span><span class="p">]</span> <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">),</span> <span class="n">chunk_size</span><span class="p">)</span>
-    <span class="p">]</span>
-    <span class="n">num_workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">num_workers</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chunks</span><span class="p">))</span> <span class="k">if</span> <span class="n">chunks</span> <span class="k">else</span> <span class="mi">1</span>
-    <span class="c1"># Features are built here, in order of time, so the output is the same however many</span>
-    <span class="c1"># processes contoured it.</span>
-    <span class="n">contour_features</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="c1"># In order of time, as the contours are.</span>
     <span class="n">passive_margin_features</span> <span class="o">=</span> <span class="p">[]</span>
     <span class="n">subduction_zone_features</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="n">continent_masks</span> <span class="o">=</span> <span class="p">{}</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="n">chunk_result</span><span class="p">):</span>
-        <span class="k">for</span> <span class="p">(</span>
-            <span class="n">time</span><span class="p">,</span>
-            <span class="n">continent_mask</span><span class="p">,</span>
-            <span class="n">contours_and_margins</span><span class="p">,</span>
-            <span class="n">subduction_zone_sections</span><span class="p">,</span>
-        <span class="p">)</span> <span class="ow">in</span> <span class="n">chunk_result</span><span class="p">:</span>
-            <span class="n">continent_masks</span><span class="p">[</span><span class="n">time</span><span class="p">]</span> <span class="o">=</span> <span class="n">continent_mask</span>
-            <span class="c1"># One feature per subduction zone, with the parts of it that bound plates at this</span>
-            <span class="c1"># time. As create_passive_margins.py writes them (to show which margins were</span>
-            <span class="c1"># active, for checking): plain features, without the subduction zone's type,</span>
-            <span class="c1"># name or polarity.</span>
-            <span class="k">for</span> <span class="n">subduction_zone_lines</span> <span class="ow">in</span> <span class="n">subduction_zone_sections</span><span class="p">:</span>
-                <span class="n">subduction_zone_feature</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Feature</span><span class="p">()</span>
-                <span class="n">subduction_zone_feature</span><span class="o">.</span><span class="n">set_geometry</span><span class="p">(</span><span class="n">subduction_zone_lines</span><span class="p">)</span>
-                <span class="n">subduction_zone_feature</span><span class="o">.</span><span class="n">set_valid_time</span><span class="p">(</span>
-                    <span class="n">time</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span> <span class="o">-</span> <span class="n">_VALID_TIME_EPSILON</span><span class="p">,</span>
-                    <span class="n">time</span> <span class="o">-</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="n">subduction_zone_features</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">subduction_zone_feature</span><span class="p">)</span>
-            <span class="k">for</span> <span class="n">contour</span><span class="p">,</span> <span class="n">margins</span> <span class="ow">in</span> <span class="n">contours_and_margins</span><span class="p">:</span>
-                <span class="n">contour_feature</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Feature</span><span class="p">()</span>
-                <span class="n">contour_feature</span><span class="o">.</span><span class="n">set_geometry</span><span class="p">(</span><span class="n">contour</span><span class="p">)</span>
-                <span class="n">contour_feature</span><span class="o">.</span><span class="n">set_valid_time</span><span class="p">(</span>
-                    <span class="n">time</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span> <span class="o">-</span> <span class="n">_VALID_TIME_EPSILON</span><span class="p">,</span>
-                    <span class="n">time</span> <span class="o">-</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span><span class="p">,</span>
-                <span class="p">)</span>
-                <span class="n">contour_features</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">contour_feature</span><span class="p">)</span>
-                <span class="k">for</span> <span class="n">margin</span> <span class="ow">in</span> <span class="n">margins</span><span class="p">:</span>
-                    <span class="n">margin_feature</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Feature</span><span class="p">()</span>
-                    <span class="n">margin_feature</span><span class="o">.</span><span class="n">set_geometry</span><span class="p">(</span><span class="n">margin</span><span class="p">)</span>
-                    <span class="n">margin_feature</span><span class="o">.</span><span class="n">set_valid_time</span><span class="p">(</span>
-                        <span class="n">time</span> <span class="o">+</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span> <span class="o">-</span> <span class="n">_VALID_TIME_EPSILON</span><span class="p">,</span>
-                        <span class="n">time</span> <span class="o">-</span> <span class="mf">0.5</span> <span class="o">*</span> <span class="n">time_step</span><span class="p">,</span>
-                    <span class="p">)</span>
-                    <span class="n">passive_margin_features</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">margin_feature</span><span class="p">)</span>
-            <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
-                <span class="n">mask_path</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                    <span class="n">output_directory</span><span class="p">,</span>
-                    <span class="s2">"continent_mask_</span><span class="si">{}</span><span class="s2">.nc"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span>
-                        <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
-                    <span class="p">),</span>
-                <span class="p">)</span>
-                <span class="n">write_netcdf_grid</span><span class="p">(</span><span class="n">mask_path</span><span class="p">,</span> <span class="n">continent_mask</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float64"</span><span class="p">))</span>
-
-    <span class="k">if</span> <span class="n">num_workers</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">chunks</span><span class="p">:</span>
-            <span class="n">add</span><span class="p">(</span><span class="n">_contour_times</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">chunk</span><span class="p">))</span>
-    <span class="k">else</span><span class="p">:</span>
-        <span class="c1"># Workers of this call's own, stopped when it is done (or fails). In order of time.</span>
-        <span class="c1"># (Every result is kept, so there is nothing to gain by limiting how many wait.)</span>
-        <span class="k">with</span> <span class="n">worker_processes</span><span class="p">(</span><span class="n">num_workers</span><span class="p">)</span> <span class="k">as</span> <span class="n">executor</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">chunk_result</span> <span class="ow">in</span> <span class="n">executor</span><span class="o">.</span><span class="n">map</span><span class="p">(</span>
-                <span class="n">_contour_times</span><span class="p">,</span> <span class="n">itertools</span><span class="o">.</span><span class="n">repeat</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">chunks</span><span class="p">)),</span> <span class="n">chunks</span>
-            <span class="p">):</span>
-                <span class="n">add</span><span class="p">(</span><span class="n">chunk_result</span><span class="p">)</span>
-    <span class="n">contour_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span><span class="n">contour_features</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">time</span><span class="p">,</span> <span class="p">(</span><span class="n">margins_of_each_contour</span><span class="p">,</span> <span class="n">subduction_zone_sections</span><span class="p">)</span> <span class="ow">in</span> <span class="n">used</span><span class="p">:</span>
+        <span class="c1"># One feature per subduction zone, with the parts of it that bound plates at this</span>
+        <span class="c1"># time. As create_passive_margins.py writes them (to show which margins were active,</span>
+        <span class="c1"># for checking): plain features, without the subduction zone's type, name or</span>
+        <span class="c1"># polarity.</span>
+        <span class="n">subduction_zone_features</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span>
+            <span class="n">_snapshot</span><span class="p">(</span><span class="n">subduction_zone_lines</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">anchor_plate_id</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">subduction_zone_lines</span> <span class="ow">in</span> <span class="n">subduction_zone_sections</span>
+        <span class="p">)</span>
+        <span class="n">passive_margin_features</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span>
+            <span class="n">_snapshot</span><span class="p">(</span><span class="n">margin</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">anchor_plate_id</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">margins</span> <span class="ow">in</span> <span class="n">margins_of_each_contour</span>
+            <span class="k">for</span> <span class="n">margin</span> <span class="ow">in</span> <span class="n">margins</span>
+        <span class="p">)</span>
     <span class="n">passive_margin_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span>
         <span class="n">passive_margin_features</span>
     <span class="p">)</span>
     <span class="n">subduction_zone_feature_collection</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureCollection</span><span class="p">(</span>
         <span class="n">subduction_zone_features</span>
     <span class="p">)</span>
-
     <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
-        <span class="n">contour_feature_collection</span><span class="o">.</span><span class="n">write</span><span class="p">(</span>
-            <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"continent_contour_features.gpmlz"</span><span class="p">)</span>
-        <span class="p">)</span>
         <span class="n">passive_margin_feature_collection</span><span class="o">.</span><span class="n">write</span><span class="p">(</span>
             <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"passive_margin_features.gpmlz"</span><span class="p">)</span>
         <span class="p">)</span>
@@ -670,246 +553,93 @@
         <span class="p">)</span>
 
     <span class="k">return</span> <span class="p">{</span>
-        <span class="s2">"continent_contour_features"</span><span class="p">:</span> <span class="n">contour_feature_collection</span><span class="p">,</span>
+        <span class="s2">"continent_contour_features"</span><span class="p">:</span> <span class="n">contour_features</span><span class="p">,</span>
         <span class="s2">"passive_margin_features"</span><span class="p">:</span> <span class="n">passive_margin_feature_collection</span><span class="p">,</span>
         <span class="s2">"subduction_zone_features"</span><span class="p">:</span> <span class="n">subduction_zone_feature_collection</span><span class="p">,</span>
         <span class="s2">"continent_masks"</span><span class="p">:</span> <span class="n">continent_masks</span><span class="p">,</span>
-    <span class="p">}</span></div>
+    <span class="p">}</span>
 
 
-
-<div class="viewcode-block" id="buffer_and_gap_ramp">
-<a class="viewcode-back" href="../../../generated/gplately.buffer_and_gap_ramp.html#gplately.buffer_and_gap_ramp">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">buffer_and_gap_ramp</span><span class="p">(</span>
-    <span class="n">pre_pangea_time</span><span class="o">=</span><span class="mf">300.0</span><span class="p">,</span>
-    <span class="n">post_pangea_time</span><span class="o">=</span><span class="mf">250.0</span><span class="p">,</span>
-    <span class="n">pre_pangea_distance_degrees</span><span class="o">=</span><span class="mf">2.5</span><span class="p">,</span>
-    <span class="n">post_pangea_distance_degrees</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
-    <span class="n">small_continent_area_threshold_square_kms</span><span class="o">=</span><span class="mf">500000.0</span><span class="p">,</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_max_distance_of_subduction</span><span class="p">(</span>
+    <span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">,</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""A buffer/gap distance that ramps down through Pangea's assembly, for deep-time runs.</span>
-
-<span class="sd">    *simple_paleobathymetry*'s opt-in ``buffer_and_gap_mode: ramp``, with its defaults. Pass</span>
-<span class="sd">    the result as :func:`generate_passive_margins`'s `buffer_and_gap_distance_kms`. Before</span>
-<span class="sd">    `pre_pangea_time` (Ma) each contoured continent is expanded by</span>
-<span class="sd">    `pre_pangea_distance_degrees`, after `post_pangea_time` by</span>
-<span class="sd">    `post_pangea_distance_degrees`, and in between by a linear interpolation of the two; a</span>
-<span class="sd">    continent smaller than `small_continent_area_threshold_square_kms` gets that distance</span>
-<span class="sd">    reduced in proportion to its area. Pre-Pangea passive margins are poorly captured by</span>
-<span class="sd">    present-day continent-ocean boundaries, and the larger buffer closes the gaps between</span>
-<span class="sd">    the continental blocks that assembled it.</span>
-
-<span class="sd">    Returns</span>
-<span class="sd">    -------</span>
-<span class="sd">    callable</span>
-<span class="sd">        A function of the time (Ma) and the contoured continent, returning the buffer/gap</span>
-<span class="sd">        distance in km.</span>
-<span class="sd">    """</span>
-    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="p">(</span>
-        <span class="p">(</span><span class="s2">"pre_pangea_time"</span><span class="p">,</span> <span class="n">pre_pangea_time</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"post_pangea_time"</span><span class="p">,</span> <span class="n">post_pangea_time</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"pre_pangea_distance_degrees"</span><span class="p">,</span> <span class="n">pre_pangea_distance_degrees</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"post_pangea_distance_degrees"</span><span class="p">,</span> <span class="n">post_pangea_distance_degrees</span><span class="p">),</span>
-        <span class="p">(</span>
-            <span class="s2">"small_continent_area_threshold_square_kms"</span><span class="p">,</span>
-            <span class="n">small_continent_area_threshold_square_kms</span><span class="p">,</span>
-        <span class="p">),</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
+        <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">)</span>
+        <span class="ow">and</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">&gt;=</span> <span class="mi">0</span>
     <span class="p">):</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="ow">and</span> <span class="n">value</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> must not be negative, not </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">."</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">pre_pangea_time</span> <span class="o">&gt;</span> <span class="n">post_pangea_time</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"pre_pangea_time (</span><span class="si">{</span><span class="n">pre_pangea_time</span><span class="si">}</span><span class="s2">) must be older than post_pangea_time "</span>
-            <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="n">post_pangea_time</span><span class="si">}</span><span class="s2">)."</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">_BufferAndGapRamp</span><span class="p">(</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">pre_pangea_time</span><span class="p">),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">post_pangea_time</span><span class="p">),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">pre_pangea_distance_degrees</span><span class="p">),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">post_pangea_distance_degrees</span><span class="p">),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">small_continent_area_threshold_square_kms</span><span class="p">),</span>
-    <span class="p">)</span></div>
-
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">_BufferAndGapRamp</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""What :func:`buffer_and_gap_ramp` returns (a class, so that it pickles and prints)."""</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span>
-        <span class="n">pre_pangea_time</span><span class="p">,</span>
-        <span class="n">post_pangea_time</span><span class="p">,</span>
-        <span class="n">pre_pangea_distance_degrees</span><span class="p">,</span>
-        <span class="n">post_pangea_distance_degrees</span><span class="p">,</span>
-        <span class="n">small_continent_area_threshold_square_kms</span><span class="p">,</span>
-    <span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_time</span> <span class="o">=</span> <span class="n">pre_pangea_time</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_time</span> <span class="o">=</span> <span class="n">post_pangea_time</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_distance_degrees</span> <span class="o">=</span> <span class="n">pre_pangea_distance_degrees</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_distance_degrees</span> <span class="o">=</span> <span class="n">post_pangea_distance_degrees</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">small_continent_area_threshold_square_kms</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">small_continent_area_threshold_square_kms</span>
+            <span class="s2">"max_distance_of_subduction_from_active_margin_kms must not be negative, not "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="si">!r}</span><span class="s2">."</span>
         <span class="p">)</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="fm">__call__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">contoured_continent</span><span class="p">):</span>
-        <span class="c1"># As simple_paleobathymetry's _make_buffer_and_gap_ramp(), in radians and steradians.</span>
-        <span class="n">earth_radius_km</span> <span class="o">=</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">Earth</span><span class="o">.</span><span class="n">mean_radius_in_kms</span>
-        <span class="n">pre_radians</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">radians</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_distance_degrees</span><span class="p">)</span>
-        <span class="n">post_radians</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">radians</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_distance_degrees</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">time</span> <span class="o">&gt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_time</span><span class="p">:</span>
-            <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">pre_radians</span>
-        <span class="k">elif</span> <span class="n">time</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_time</span><span class="p">:</span>
-            <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">post_radians</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">interp</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">time</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_time</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_time</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_time</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_checked_contouring_options</span><span class="p">(</span><span class="n">options</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Check `options` for generate_passive_margins() before any work: contouring options</span>
+<span class="sd">    (``_CONTOURING_OPTIONS``), and valid.</span>
+
+<span class="sd">    Returns ContinentContouring's arguments for them (any not given, their defaults), and the</span>
+<span class="sd">    distance from a subduction zone within which a margin is active (km).</span>
+<span class="sd">    """</span>
+    <span class="n">unknown</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">options</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="n">_CONTOURING_OPTIONS</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span><span class="si">}</span><span class="s2"> "</span>
+            <span class="o">+</span> <span class="p">(</span>
+                <span class="s2">"is not a contouring option"</span>
+                <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">unknown</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span>
+                <span class="k">else</span> <span class="s2">"are not contouring options"</span>
             <span class="p">)</span>
-            <span class="n">distance_radians</span> <span class="o">=</span> <span class="n">interp</span> <span class="o">*</span> <span class="n">pre_radians</span> <span class="o">+</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">interp</span><span class="p">)</span> <span class="o">*</span> <span class="n">post_radians</span>
-        <span class="n">area_threshold_steradians</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">small_continent_area_threshold_square_kms</span> <span class="o">/</span> <span class="p">(</span>
-            <span class="n">earth_radius_km</span> <span class="o">*</span> <span class="n">earth_radius_km</span>
+            <span class="o">+</span> <span class="sa">f</span><span class="s2">"; those are </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_CONTOURING_OPTIONS</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
         <span class="p">)</span>
-        <span class="n">area_steradians</span> <span class="o">=</span> <span class="n">contoured_continent</span><span class="o">.</span><span class="n">get_area</span><span class="p">()</span>
-        <span class="k">if</span> <span class="n">area_steradians</span> <span class="o">&lt;</span> <span class="n">area_threshold_steradians</span><span class="p">:</span>
-            <span class="n">distance_radians</span> <span class="o">*=</span> <span class="n">area_steradians</span> <span class="o">/</span> <span class="n">area_threshold_steradians</span>
-        <span class="k">return</span> <span class="n">distance_radians</span> <span class="o">*</span> <span class="n">earth_radius_km</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="fm">__repr__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-        <span class="k">return</span> <span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"buffer_and_gap_ramp(pre_pangea_time=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_time</span><span class="si">!r}</span><span class="s2">, "</span>
-            <span class="sa">f</span><span class="s2">"post_pangea_time=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_time</span><span class="si">!r}</span><span class="s2">, "</span>
-            <span class="sa">f</span><span class="s2">"pre_pangea_distance_degrees=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">pre_pangea_distance_degrees</span><span class="si">!r}</span><span class="s2">, "</span>
-            <span class="sa">f</span><span class="s2">"post_pangea_distance_degrees=</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">post_pangea_distance_degrees</span><span class="si">!r}</span><span class="s2">, "</span>
-            <span class="s2">"small_continent_area_threshold_square_kms="</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">small_continent_area_threshold_square_kms</span><span class="si">!r}</span><span class="s2">)"</span>
-        <span class="p">)</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_in_engine_units</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">per_engine_unit</span><span class="p">,</span> <span class="n">max_arguments</span><span class="o">=</span><span class="mi">1</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""`value` (a number, or a function returning one) in ContinentContouring's units.</span>
-
-<span class="sd">    `per_engine_unit` is how many of `value`'s units make one of the engine's (km per radian,</span>
-<span class="sd">    say). A function is wrapped to check and convert what it returns, keeping its number of</span>
-<span class="sd">    arguments, which the engine reads to decide what to pass it.</span>
-<span class="sd">    """</span>
-    <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">return</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">callable</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_non_negative_number</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span> <span class="o">/</span> <span class="n">per_engine_unit</span>
-    <span class="k">try</span><span class="p">:</span>
-        <span class="n">num_arguments</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span><span class="n">value</span><span class="p">)</span><span class="o">.</span><span class="n">parameters</span><span class="p">)</span>
-    <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> is a function whose arguments cannot be told (from its signature)."</span>
-        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="mi">1</span> <span class="o">&lt;=</span> <span class="n">num_arguments</span> <span class="o">&lt;=</span> <span class="n">max_arguments</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> is a function of </span><span class="si">{</span><span class="n">num_arguments</span><span class="si">}</span><span class="s2"> argument(s), not "</span>
-            <span class="o">+</span> <span class="p">(</span><span class="s2">"1 (the time)."</span> <span class="k">if</span> <span class="n">max_arguments</span> <span class="o">==</span> <span class="mi">1</span> <span class="k">else</span> <span class="sa">f</span><span class="s2">"1 to </span><span class="si">{</span><span class="n">max_arguments</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
-        <span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">checked</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="n">time</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">_non_negative_number</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">result</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span> <span class="o">/</span> <span class="n">per_engine_unit</span>
-
-    <span class="k">if</span> <span class="n">num_arguments</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">converted</span><span class="p">(</span><span class="n">time</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">checked</span><span class="p">(</span><span class="n">value</span><span class="p">(</span><span class="n">time</span><span class="p">),</span> <span class="n">time</span><span class="p">)</span>
-
-    <span class="k">elif</span> <span class="n">num_arguments</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">converted</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">second</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">checked</span><span class="p">(</span><span class="n">value</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">second</span><span class="p">),</span> <span class="n">time</span><span class="p">)</span>
-
-    <span class="k">else</span><span class="p">:</span>
-
-        <span class="k">def</span><span class="w"> </span><span class="nf">converted</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">second</span><span class="p">,</span> <span class="n">third</span><span class="p">):</span>
-            <span class="k">return</span> <span class="n">checked</span><span class="p">(</span><span class="n">value</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">second</span><span class="p">,</span> <span class="n">third</span><span class="p">),</span> <span class="n">time</span><span class="p">)</span>
-
-    <span class="k">return</span> <span class="n">converted</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_non_negative_number</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">time</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""`value` as a float, if it is a non-negative number (`time` if a function returned it)."""</span>
-    <span class="n">what</span> <span class="o">=</span> <span class="n">name</span> <span class="k">if</span> <span class="n">time</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2">'s function, at </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> Ma,"</span>
-    <span class="n">number</span> <span class="o">=</span> <span class="kc">None</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="p">(</span><span class="nb">bool</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">bool_</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">bytes</span><span class="p">)):</span>
-        <span class="k">try</span><span class="p">:</span>
-            <span class="n">number</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
-        <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
-            <span class="k">pass</span>
-    <span class="k">if</span> <span class="n">number</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> must be a number, or a function returning one, not </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">."</span>
-            <span class="k">if</span> <span class="n">time</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">what</span><span class="si">}</span><span class="s2"> returned </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">, not a number."</span>
-        <span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">number</span><span class="p">)</span> <span class="ow">and</span> <span class="n">number</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">):</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> must not be negative, not </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">."</span>
-            <span class="k">if</span> <span class="n">time</span> <span class="ow">is</span> <span class="kc">None</span>
-            <span class="k">else</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">what</span><span class="si">}</span><span class="s2"> returned </span><span class="si">{</span><span class="n">value</span><span class="si">!r}</span><span class="s2">, which must not be negative."</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">number</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">_contour_times</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">times</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Contour the continents at each of `times`, and split each contour into passive margins.</span>
-
-<span class="sd">    Runs in the main process or a worker, so it takes only what pickles (see</span>
-<span class="sd">    `generate_passive_margins`). Returns a list of</span>
-<span class="sd">    ``(time, continent_mask, [(contour, passive_margins), ...], subduction_zone_sections)``,</span>
-<span class="sd">    in the order of `times`, where `subduction_zone_sections` has a list of lines for each</span>
-<span class="sd">    subduction zone.</span>
-<span class="sd">    """</span>
-    <span class="n">contourer</span> <span class="o">=</span> <span class="n">ContinentContouring</span><span class="p">(</span>
-        <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">],</span>
-        <span class="n">setup</span><span class="p">[</span><span class="s2">"continent_features"</span><span class="p">],</span>
-        <span class="o">**</span><span class="n">setup</span><span class="p">[</span><span class="s2">"contourer_kwargs"</span><span class="p">],</span>
+    <span class="n">parameters</span> <span class="o">=</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span><span class="n">generate_passive_margins</span><span class="p">)</span><span class="o">.</span><span class="n">parameters</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="n">name</span><span class="p">:</span> <span class="n">options</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">parameters</span><span class="p">[</span><span class="n">name</span><span class="p">]</span><span class="o">.</span><span class="n">default</span><span class="p">)</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_CONTOURING_OPTIONS</span>
+    <span class="p">}</span>
+    <span class="n">contourer_kwargs</span> <span class="o">=</span> <span class="n">_contourer_kwargs</span><span class="p">(</span>
+        <span class="o">**</span><span class="p">{</span><span class="n">name</span><span class="p">:</span> <span class="n">values</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_CONTOUR_OPTIONS</span><span class="p">}</span>
     <span class="p">)</span>
-    <span class="n">results</span> <span class="o">=</span> <span class="p">[]</span>
-    <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">times</span><span class="p">:</span>
-        <span class="n">subduction_zone_lines</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">subduction_zone_sections</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">resolved_topologies</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">shared_boundary_sections</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">pygplates</span><span class="o">.</span><span class="n">resolve_topologies</span><span class="p">(</span>
-            <span class="n">setup</span><span class="p">[</span><span class="s2">"topological_features"</span><span class="p">],</span>
-            <span class="n">setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">],</span>
-            <span class="n">resolved_topologies</span><span class="p">,</span>
-            <span class="n">time</span><span class="p">,</span>
-            <span class="n">shared_boundary_sections</span><span class="p">,</span>
+    <span class="n">max_distance_kms</span> <span class="o">=</span> <span class="n">values</span><span class="p">[</span><span class="s2">"max_distance_of_subduction_from_active_margin_kms"</span><span class="p">]</span>
+    <span class="n">_check_max_distance_of_subduction</span><span class="p">(</span><span class="n">max_distance_kms</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">contourer_kwargs</span><span class="p">,</span> <span class="n">max_distance_kms</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_passive_margins_at</span><span class="p">(</span><span class="n">use_setup</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">contours</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The passive margins of each of `contours`, at `time`, and the subduction zones that</span>
+<span class="sd">    make the rest of them active margins (a list of lines for each subduction zone).</span>
+
+<span class="sd">    Runs where the contours are contoured, perhaps in another process (see</span>
+<span class="sd">    `_contour_through_time`).</span>
+<span class="sd">    """</span>
+    <span class="n">subduction_zone_lines</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">subduction_zone_sections</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">resolved_topologies</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">shared_boundary_sections</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="n">pygplates</span><span class="o">.</span><span class="n">resolve_topologies</span><span class="p">(</span>
+        <span class="n">use_setup</span><span class="p">[</span><span class="s2">"topological_features"</span><span class="p">],</span>
+        <span class="n">use_setup</span><span class="p">[</span><span class="s2">"rotation_model"</span><span class="p">],</span>
+        <span class="n">resolved_topologies</span><span class="p">,</span>
+        <span class="n">time</span><span class="p">,</span>
+        <span class="n">shared_boundary_sections</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">shared_boundary_section</span> <span class="ow">in</span> <span class="n">shared_boundary_sections</span><span class="p">:</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
+            <span class="o">==</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_subduction_zone</span>
+        <span class="p">):</span>
+            <span class="n">section_lines</span> <span class="o">=</span> <span class="p">[</span>
+                <span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">()</span>
+                <span class="k">for</span> <span class="n">shared_sub_segment</span> <span class="ow">in</span> <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">()</span>
+            <span class="p">]</span>
+            <span class="n">subduction_zone_lines</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">section_lines</span><span class="p">)</span>
+            <span class="n">subduction_zone_sections</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">section_lines</span><span class="p">)</span>
+    <span class="n">margins_of_each_contour</span> <span class="o">=</span> <span class="p">[</span>
+        <span class="n">passive_margin_polylines</span><span class="p">(</span>
+            <span class="n">contour</span><span class="p">,</span> <span class="n">subduction_zone_lines</span><span class="p">,</span> <span class="n">use_setup</span><span class="p">[</span><span class="s2">"max_distance_radians"</span><span class="p">]</span>
         <span class="p">)</span>
-        <span class="k">for</span> <span class="n">shared_boundary_section</span> <span class="ow">in</span> <span class="n">shared_boundary_sections</span><span class="p">:</span>
-            <span class="k">if</span> <span class="p">(</span>
-                <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_feature</span><span class="p">()</span><span class="o">.</span><span class="n">get_feature_type</span><span class="p">()</span>
-                <span class="o">==</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_subduction_zone</span>
-            <span class="p">):</span>
-                <span class="n">section_lines</span> <span class="o">=</span> <span class="p">[</span>
-                    <span class="n">shared_sub_segment</span><span class="o">.</span><span class="n">get_resolved_geometry</span><span class="p">()</span>
-                    <span class="k">for</span> <span class="n">shared_sub_segment</span> <span class="ow">in</span> <span class="n">shared_boundary_section</span><span class="o">.</span><span class="n">get_shared_sub_segments</span><span class="p">()</span>
-                <span class="p">]</span>
-                <span class="n">subduction_zone_lines</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="n">section_lines</span><span class="p">)</span>
-                <span class="n">subduction_zone_sections</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">section_lines</span><span class="p">)</span>
-        <span class="n">continent_mask</span><span class="p">,</span> <span class="n">contoured_continents</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">contourer</span><span class="o">.</span><span class="n">get_continent_mask_and_contoured_continents</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
-        <span class="p">)</span>
-        <span class="n">contours_and_margins</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">for</span> <span class="n">contoured_continent</span> <span class="ow">in</span> <span class="n">contoured_continents</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">contour</span> <span class="ow">in</span> <span class="n">contoured_continent</span><span class="o">.</span><span class="n">get_contours</span><span class="p">():</span>
-                <span class="n">contours_and_margins</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-                    <span class="p">(</span>
-                        <span class="n">contour</span><span class="p">,</span>
-                        <span class="n">passive_margin_polylines</span><span class="p">(</span>
-                            <span class="n">contour</span><span class="p">,</span>
-                            <span class="n">subduction_zone_lines</span><span class="p">,</span>
-                            <span class="n">setup</span><span class="p">[</span><span class="s2">"max_distance_radians"</span><span class="p">],</span>
-                        <span class="p">),</span>
-                    <span class="p">)</span>
-                <span class="p">)</span>
-        <span class="n">results</span><span class="o">.</span><span class="n">append</span><span class="p">(</span>
-            <span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">continent_mask</span><span class="p">,</span> <span class="n">contours_and_margins</span><span class="p">,</span> <span class="n">subduction_zone_sections</span><span class="p">)</span>
-        <span class="p">)</span>
-    <span class="k">return</span> <span class="n">results</span>
+        <span class="k">for</span> <span class="n">contour</span> <span class="ow">in</span> <span class="n">contours</span>
+    <span class="p">]</span>
+    <span class="k">return</span> <span class="n">margins_of_each_contour</span><span class="p">,</span> <span class="n">subduction_zone_sections</span>
 </pre></div>
 
            </div>

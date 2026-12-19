@@ -20,7 +20,7 @@
     <script src="../_static/js/theme.js"></script>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html" />
+    <link rel="next" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html" />
     <link rel="prev" title="gplately.generate_sediment_thickness_grids" href="gplately.generate_sediment_thickness_grids.html" /> 
 </head>
 
@@ -62,6 +62,7 @@
 <li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_continent_contours.html">gplately.generate_continent_contours</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.buffer_and_gap_ramp.html">gplately.buffer_and_gap_ramp</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
@@ -70,7 +71,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#gplately.dutkiewicz_2017_sediment_thickness"><code class="docutils literal notranslate"><span class="pre">dutkiewicz_2017_sediment_thickness()</span></code></a></li>
 </ul>
 </li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
@@ -116,12 +117,16 @@
 <h1>gplately.dutkiewicz_2017_sediment_thickness<a class="headerlink" href="#gplately-dutkiewicz-2017-sediment-thickness" title="Link to this heading"></a></h1>
 <dl class="py function">
 <dt class="sig sig-object py" id="gplately.dutkiewicz_2017_sediment_thickness">
-<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">dutkiewicz_2017_sediment_thickness</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">distance_to_margin_km</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mean_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">61.18406823</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mean_distance_km</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1835.28118479</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">variance_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1934.6999014</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">variance_distance_km2</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1207521.8995806</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">polynomial_coefficients</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">(5.441401190368497,</span> <span class="pre">0.46893096,</span> <span class="pre">-0.07320928,</span> <span class="pre">-0.24077496,</span> <span class="pre">-0.10840657,</span> <span class="pre">0.00381672,</span> <span class="pre">0.06831728,</span> <span class="pre">0.01179914,</span> <span class="pre">0.01158149,</span> <span class="pre">-0.39880562)</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">191.87276</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_distance_km</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">3000.0</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/lib/paleobathymetry.html#dutkiewicz_2017_sediment_thickness"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.dutkiewicz_2017_sediment_thickness" title="Link to this definition"></a></dt>
+<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">dutkiewicz_2017_sediment_thickness</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">age</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">distance_to_margin_km</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mean_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mean_distance_km</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">variance_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">variance_distance_km2</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">polynomial_coefficients</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_age</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_distance_km</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">...</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/lib/paleobathymetry.html#dutkiewicz_2017_sediment_thickness"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.dutkiewicz_2017_sediment_thickness" title="Link to this definition"></a></dt>
 <dd><p>Predict compacted sediment thickness from seafloor age and distance to a passive margin.</p>
 <p>Implements the Dutkiewicz et al. (2017) relationship: a degree-3 polynomial, fitted to a
 global compilation of sediment-thickness measurements, relating the logarithm of compacted
 sediment thickness to standardised seafloor age and standardised distance to the nearest
-passive continental margin (older, nearer-margin crust has thicker sediment cover).</p>
+passive continental margin (older, nearer-margin crust has thicker sediment cover). Its
+constants default to the published ones, in
+<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>, which explains them;
+give others to use a relationship refitted to a different present-day age grid or
+sediment-thickness dataset.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -130,30 +135,24 @@ passive continental margin (older, nearer-margin crust has thicker sediment cove
 <em>lifetime-mean</em> distance of each point of ocean floor to the nearest passive margin,
 as it drifted from the ridge to its current position (computed by
 <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>).</p></li>
-<li><p><strong>mean_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>sequence</em>) – Standardisation and polynomial-fit constants. Default to the published Dutkiewicz et
-al. (2017) values (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS</span></code></a>); override to use a
-relationship retrained on a different present-day age grid or sediment-thickness
-dataset.</p></li>
-<li><p><strong>mean_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>sequence</em>) – Standardisation and polynomial-fit constants. Default to the published Dutkiewicz et
-al. (2017) values (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS</span></code></a>); override to use a
-relationship retrained on a different present-day age grid or sediment-thickness
-dataset.</p></li>
-<li><p><strong>variance_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>sequence</em>) – Standardisation and polynomial-fit constants. Default to the published Dutkiewicz et
-al. (2017) values (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS</span></code></a>); override to use a
-relationship retrained on a different present-day age grid or sediment-thickness
-dataset.</p></li>
-<li><p><strong>variance_distance_km2</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>sequence</em>) – Standardisation and polynomial-fit constants. Default to the published Dutkiewicz et
-al. (2017) values (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS</span></code></a>); override to use a
-relationship retrained on a different present-day age grid or sediment-thickness
-dataset.</p></li>
-<li><p><strong>polynomial_coefficients</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>sequence</em>) – Standardisation and polynomial-fit constants. Default to the published Dutkiewicz et
-al. (2017) values (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS</span></code></a>); override to use a
-relationship retrained on a different present-day age grid or sediment-thickness
-dataset.</p></li>
-<li><p><strong>max_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em>) – Values above these are clamped before standardising, since the fit is only meaningful
-within its calibrated range. <code class="docutils literal notranslate"><span class="pre">None</span></code> disables clamping for that predictor.</p></li>
-<li><p><strong>max_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em>) – Values above these are clamped before standardising, since the fit is only meaningful
-within its calibrated range. <code class="docutils literal notranslate"><span class="pre">None</span></code> disables clamping for that predictor.</p></li>
+<li><p><strong>mean_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The mean seafloor age (Ma) that standardises the ages. Defaults to the published value
+(<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+<li><p><strong>mean_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The mean distance (km) that standardises the distances. Defaults to the published value
+(<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+<li><p><strong>variance_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The variance of the seafloor ages (Ma²) that standardises them. Defaults to the
+published value (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+<li><p><strong>variance_distance_km2</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The variance of the distances (km²) that standardises them. Defaults to the published
+value (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+<li><p><strong>polynomial_coefficients</strong> (<em>sequence</em><em> of </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The ten coefficients of the degree-3 polynomial in standardised age and distance.
+Default to the published values
+(<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>, which says what each
+multiplies).</p></li>
+<li><p><strong>max_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>optional</em>) – An age above this (Ma) is clamped to it before standardising, since the fit is only
+meaningful within the range it was fitted over. <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp ages. Defaults
+to the published value (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+<li><p><strong>max_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>optional</em>) – A distance above this (km) is clamped to it, likewise. <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp
+distances. Defaults to the published value
+(<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -176,7 +175,7 @@ Geophysics, Geosystems</em>, 18, 4586-4603.</p>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
         <a href="gplately.generate_sediment_thickness_grids.html" class="btn btn-neutral float-left" title="gplately.generate_sediment_thickness_grids" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS.html" class="btn btn-neutral float-right" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html" class="btn btn-neutral float-right" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>

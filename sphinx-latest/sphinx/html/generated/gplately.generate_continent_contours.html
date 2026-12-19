@@ -1,0 +1,250 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="../">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gplately.generate_continent_contours &mdash; gplately 2.1.0rc0 documentation</title>
+      <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
+
+  
+    <link rel="shortcut icon" href="../_static/favicon.ico"/>
+      <script src="../_static/jquery.js?v=5d32c60e"></script>
+      <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="../_static/documentation_options.js?v=c9ae2a7e"></script>
+      <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="gplately.generate_passive_margins" href="gplately.generate_passive_margins.html" />
+    <link rel="prev" title="gplately.generate_input_points_grid" href="gplately.generate_input_points_grid.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="../index.html" class="icon icon-home">
+            gplately
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../installation.html">Installation</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../basic_usages.html">Minimal Working Example</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../use_cases.html">Common Use Cases</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../faq.html">Troubleshooting and FAQ</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../command_line_interface.html">Command Line Interface (CLI)</a></li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
+<li class="toctree-l1 current"><a class="reference internal" href="../functions.html">Functions</a><ul class="current">
+<li class="toctree-l2 current"><a class="reference internal" href="../functions.html#paleobathymetry">Paleobathymetry</a><ul class="current">
+<li class="toctree-l3"><a class="reference internal" href="gplately.simple_paleobathymetry.html">gplately.simple_paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
+<li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.generate_continent_contours</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.generate_continent_contours"><code class="docutils literal notranslate"><span class="pre">generate_continent_contours()</span></code></a></li>
+</ul>
+</li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.buffer_and_gap_ramp.html">gplately.buffer_and_gap_ramp</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_sediment_thickness_grids.html">gplately.generate_sediment_thickness_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html">gplately.dutkiewicz_2017_sediment_thickness</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
+</ul>
+</li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#reconstruction">Reconstruction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#resolve-topologies">Resolve Topologies</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#colour-maps">Colour Maps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../functions.html#miscellaneous">Miscellaneous</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../filters_and_transformers.html">Filters And Transformers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../secondaries.html">Other Classes</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../plate_models.html">Plate Models</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="../index.html">gplately</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
+          <li class="breadcrumb-item"><a href="../functions.html">Functions</a></li>
+      <li class="breadcrumb-item active">gplately.generate_continent_contours</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="../_sources/generated/gplately.generate_continent_contours.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="gplately-generate-continent-contours">
+<h1>gplately.generate_continent_contours<a class="headerlink" href="#gplately-generate-continent-contours" title="Link to this heading"></a></h1>
+<dl class="py function">
+<dt class="sig sig-object py" id="gplately.generate_continent_contours">
+<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">generate_continent_contours</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">rotation_model</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">continent_polygon_features</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">times</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">point_spacing_degrees</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.25</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">area_threshold_square_kms</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">buffer_and_gap_distance_kms</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">polygon_buffer_and_gap_distance_kms</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">exclusion_area_threshold_square_kms</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">800000.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">separation_distance_threshold_radians</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">anchor_plate_id</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">time_step</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1.0</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">output_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">decimal_places_in_time</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nprocs</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">-2</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">max_memory_usage_in_gb</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/grids/continent_contouring.html#generate_continent_contours"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.generate_continent_contours" title="Link to this definition"></a></dt>
+<dd><p>Dynamically contour continents through time.</p>
+<p>At each time, the continental polygons are reconstructed and contoured into continents
+(<a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.ContouredContinent</span></code></a>), whose contours are the continent-ocean boundaries
+at that time, passive and active margins alike. Each contour becomes a feature valid for
+its own time step. <a class="reference internal" href="gplately.generate_passive_margins.html#gplately.generate_passive_margins" title="gplately.generate_passive_margins"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margins()</span></code></a> does this too, and splits the
+contours into passive and active margins; this is for the contours (and masks)
+themselves, for continents of the past that no present-day outline captures, say. It
+needs no topologies.</p>
+<p>The thresholds below can each be a number or a function, as in EarthByte’s
+<code class="docutils literal notranslate"><span class="pre">create_passive_margins.py</span></code>, which can vary them with time (and, for the buffer/gap
+distances, by continent or polygon). They are given in km and km² (the separation
+distance in radians), as in <em>simple_paleobathymetry</em>, and a function returns the same
+units. They are converted to radians and steradians, the units of
+<a class="reference internal" href="gplately.ContinentContouring.html#gplately.ContinentContouring" title="gplately.ContinentContouring"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.ContinentContouring</span></code></a>, with the Earth’s mean radius
+(<code class="xref py py-data docutils literal notranslate"><span class="pre">pygplates.Earth.mean_radius_in_kms</span></code>, 6371.009 km).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>rotation_model</strong> (<em>pygplates.RotationModel</em><em>, or </em><em>any argument accepted by its constructor</em>) – The rotation model.</p></li>
+<li><p><strong>continent_polygon_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em>) – The continental polygons (or cratons) to contour – <em>not</em> COB line segments or
+boundaries; see <a class="reference internal" href="gplately.ContinentContouring.html#gplately.ContinentContouring" title="gplately.ContinentContouring"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.ContinentContouring</span></code></a>.</p></li>
+<li><p><strong>times</strong> (<em>sequence</em><em> of </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Reconstruction times (Ma) to contour.</p></li>
+<li><p><strong>point_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.25</em>) – Grid spacing (degrees) of the point grid used to contour/aggregate the continental
+polygons into continents.</p></li>
+<li><p><strong>area_threshold_square_kms</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>default: 0.0</em>) – Contoured continents smaller than this are excluded. A function takes the time (Ma).</p></li>
+<li><p><strong>buffer_and_gap_distance_kms</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Expand each contoured continent ocean-ward by this distance (also closing small gaps
+between nearby continents) before contouring. None, the default, is no buffer. A
+function takes the time (Ma), and optionally the contoured continent
+(<a class="reference internal" href="gplately.ContouredContinent.html#gplately.ContouredContinent" title="gplately.ContouredContinent"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.ContouredContinent</span></code></a>), and optionally a list of the
+<code class="docutils literal notranslate"><span class="pre">pygplates.ReconstructedFeatureGeometry</span></code> polygons it contours (whose features give
+their plate IDs). <a class="reference internal" href="gplately.buffer_and_gap_ramp.html#gplately.buffer_and_gap_ramp" title="gplately.buffer_and_gap_ramp"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.buffer_and_gap_ramp()</span></code></a> makes one that ramps down
+through Pangea’s assembly, for deep-time runs.</p></li>
+<li><p><strong>polygon_buffer_and_gap_distance_kms</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Expand each continental polygon instead, by this distance, before contouring. A
+function takes the time (Ma), and optionally the polygon (a
+<code class="docutils literal notranslate"><span class="pre">pygplates.ReconstructedFeatureGeometry</span></code>, whose feature gives its plate ID). Cannot
+be given with <cite>buffer_and_gap_distance_kms</cite>.</p></li>
+<li><p><strong>exclusion_area_threshold_square_kms</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>default: 800000.0</em>) – Enclosed interior gaps (e.g. lakes) smaller than this are dropped (i.e. filled in as
+continental crust) rather than left as holes in the contour. A function takes the time
+(Ma).</p></li>
+<li><p><strong>separation_distance_threshold_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>callable</em><em>, </em><em>optional</em>) – Continental polygons closer than this are merged into the same continent. A function
+takes the time (Ma). Defaults to <a class="reference internal" href="gplately.ContinentContouring.html#gplately.ContinentContouring" title="gplately.ContinentContouring"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.ContinentContouring</span></code></a>’s default,
+1e-4 radians (about 0.6 km), a numerical tolerance for polygons that abut.</p></li>
+<li><p><strong>anchor_plate_id</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>default: 0</em>) – The anchor plate: the frame everything is computed in. It applies even when
+<cite>rotation_model</cite> is already a <code class="xref py py-class docutils literal notranslate"><span class="pre">pygplates.RotationModel</span></code>, overriding that
+model’s own default anchor plate. Each contour feature’s plate is the anchor plate,
+so that it reconstructs to where it was contoured.</p></li>
+<li><p><strong>time_step</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 1.0</em>) – Used only to set each contour feature’s valid-time window (<code class="docutils literal notranslate"><span class="pre">time</span> <span class="pre">+/-</span> <span class="pre">0.5</span> <span class="pre">*</span>
+<span class="pre">time_step</span></code>), so a feature is only “visible” at its own reconstruction time when
+loaded back into GPlates. Should match the spacing of <cite>times</cite>, if they’re evenly
+spaced.</p></li>
+<li><p><strong>output_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, writes <code class="docutils literal notranslate"><span class="pre">continent_contour_features.gpmlz</span></code> (the contours of all <cite>times</cite>),
+plus one <code class="docutils literal notranslate"><span class="pre">continent_mask_&lt;time&gt;.nc</span></code> per time (a global grid, 1.0 where continental
+crust, 0.0 elsewhere, at <cite>point_spacing_degrees</cite> resolution).</p></li>
+<li><p><strong>decimal_places_in_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>optional</em>) – Decimal places of the reconstruction time in the <code class="docutils literal notranslate"><span class="pre">continent_mask_&lt;time&gt;.nc</span></code>
+filenames. Defaults to 0, reproducing the filenames of the workflow this was ported
+from. Times that are not distinct at this resolution would overwrite each other, so a
+clash raises <cite>ValueError</cite> rather than silently discarding grids – raise this value
+when using a fractional time step.</p></li>
+<li><p><strong>nprocs</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>default: -2</em>) – The most processes to contour in: a positive number, or a negative number counting
+back from all the CPUs this process may use (<code class="docutils literal notranslate"><span class="pre">-1</span></code> for all of them, <code class="docutils literal notranslate"><span class="pre">-2</span></code>, the
+default, for all but one), as for <a class="reference internal" href="gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid" title="gplately.TopologySeafloorGrid"><code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.TopologySeafloorGrid</span></code></a>. The times
+are independent, so they are split between the processes, which are started with
+loky (through joblib) and need no <code class="docutils literal notranslate"><span class="pre">if</span> <span class="pre">__name__</span> <span class="pre">==</span> <span class="pre">&quot;__main__&quot;:</span></code> guard in the
+calling script. The results are the same however many run. Fewer run if there are
+fewer times, or too little memory (see <cite>max_memory_usage_in_gb</cite>).</p></li>
+<li><p><strong>max_memory_usage_in_gb</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The most memory (GB) to use, counting this process’s as well as the contouring
+processes’ (as for <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>). Defaults to 75% of the
+memory this process may use. A contouring process is reckoned at about 1 GB plus 250
+bytes per point of the contouring grid, which is generous. If even one does not fit,
+a warning is logged and contouring goes ahead on one. Every time’s continent mask is
+kept, to be returned, and counted against the limit: about 1 MB per time at the
+default spacing, and 6.5 MB at 0.1 degrees.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p><code class="docutils literal notranslate"><span class="pre">{&quot;continent_contour_features&quot;:</span> <span class="pre">pygplates.FeatureCollection,</span>
+<span class="pre">&quot;continent_masks&quot;:</span> <span class="pre">{time:</span> <span class="pre">numpy.ndarray}}</span></code> – the contours (every contour around
+continental crust), and each time’s continental-crust mask.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)">dict</a></p>
+</dd>
+</dl>
+<p class="rubric">Examples</p>
+<p>Continents back to 400 Ma, with <em>simple_paleobathymetry</em>’s deep-time buffer/gap ramp:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">contours</span> <span class="o">=</span> <span class="n">gplately</span><span class="o">.</span><span class="n">generate_continent_contours</span><span class="p">(</span>
+    <span class="n">rotation_files</span><span class="p">,</span>
+    <span class="n">continent_polygon_features</span><span class="o">=</span><span class="n">continental_polygons</span><span class="p">,</span>
+    <span class="n">times</span><span class="o">=</span><span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">410</span><span class="p">,</span> <span class="mi">10</span><span class="p">),</span>
+    <span class="n">time_step</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+    <span class="n">buffer_and_gap_distance_kms</span><span class="o">=</span><span class="n">gplately</span><span class="o">.</span><span class="n">buffer_and_gap_ramp</span><span class="p">(),</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+</dd></dl>
+
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="gplately.generate_input_points_grid.html" class="btn btn-neutral float-left" title="gplately.generate_input_points_grid" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="gplately.generate_passive_margins.html" class="btn btn-neutral float-right" title="gplately.generate_passive_margins" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2023-2026, The University of Sydney.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

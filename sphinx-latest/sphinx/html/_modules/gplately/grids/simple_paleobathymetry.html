@@ -110,7 +110,7 @@
 <span class="sd">* Steps 1, 3 and 4 apply the formulas in :mod:`gplately.lib.paleobathymetry` -- seafloor age</span>
 <span class="sd">  -&gt; basement depth, age and distance to a passive margin -&gt; sediment thickness, and the</span>
 <span class="sd">  combination of the two into paleobathymetry, corrected for sediment loading.</span>
-<span class="sd">* Step 2 calls :mod:`gplately.grids.sediment_thickness` (`gplately#445</span>
+<span class="sd">* Step 2 calls :mod:`gplately.grids.distance_grids` (`gplately#445</span>
 <span class="sd">  &lt;https://github.com/GPlates/gplately/issues/445&gt;`__) for each ocean point's lifetime-mean</span>
 <span class="sd">  distance to the nearest passive continental margin, which Step 3 needs.</span>
 <span class="sd">* Step 5 calls :mod:`gplately.grids.pybacktrack_paleobathymetry` (`gplately#447</span>
@@ -146,11 +146,8 @@
     <span class="n">_pybacktrack_cpus</span><span class="p">,</span>
     <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.sediment_thickness</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_distance_grids</span><span class="p">,</span>
-    <span class="n">_sample_ages_on_grid</span><span class="p">,</span>
-    <span class="n">_sediment_thickness_filename</span><span class="p">,</span>
-<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.distance_grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">_distance_grids</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.sediment_thickness</span><span class="w"> </span><span class="kn">import</span> <span class="n">_sample_ages_on_grid</span><span class="p">,</span> <span class="n">_sediment_thickness_filename</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
@@ -235,6 +232,9 @@
     <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="mi">6</span><span class="p">,</span>
+    <span class="n">continent_polygon_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">contouring_kwargs</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">contours_as_obstacles</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
     <span class="n">distance_grids</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="n">pybacktrack</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="n">static_polygon_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
@@ -309,6 +309,22 @@
 <span class="sd">        continents by *default*, as the original workflow does, by sourcing the geometries</span>
 <span class="sd">        from the plate model. This function takes features rather than a model, so it has no</span>
 <span class="sd">        way to do that, and a straight line is all it can default to.</span>
+<span class="sd">    continent_polygon_features, contouring_kwargs, contours_as_obstacles</span>
+<span class="sd">        Passed to :func:`gplately.generate_distance_grids` (Step 2); see its docstring.</span>
+<span class="sd">        `continent_polygon_features` are continental polygons to contour into continents, as the</span>
+<span class="sd">        original workflow's ``use_continent_contouring`` does: the passive margins found</span>
+<span class="sd">        become Step 2's proximity features and, unless `contours_as_obstacles` is false,</span>
+<span class="sd">        the continent contours its continent obstacles (instead of `proximity_features` and</span>
+<span class="sd">        `continent_obstacle_features`, which cannot be given with them). Needed for deep</span>
+<span class="sd">        time, beyond about 250 Ma, where present-day continent-ocean boundaries miss</span>
+<span class="sd">        pre-Pangea passive margins. `contouring_kwargs` are options for</span>
+<span class="sd">        :func:`gplately.generate_passive_margins` (its thresholds, say). The continents are</span>
+<span class="sd">        contoured at every `time_increment`, back as far as Step 2 reconstructs, once the</span>
+<span class="sd">        checks that could stop the run (Step 5's among them) have passed. Given an</span>
+<span class="sd">        `output_directory`, the contours, passive margins and subduction zones are written to</span>
+<span class="sd">        its ``ContinentContours`` folder (see :func:`gplately.generate_passive_margins`; but</span>
+<span class="sd">        not the continent masks); a later run can reuse them by giving them as</span>
+<span class="sd">        `proximity_features` and `continent_obstacle_features`.</span>
 <span class="sd">    distance_grids : dict, optional</span>
 <span class="sd">        Step 2's grids from an earlier run, to use instead of computing them again (Step 2</span>
 <span class="sd">        is by far the slowest step, except Step 5): what</span>
@@ -317,9 +333,10 @@
 <span class="sd">        time comes). They must be at `grid_spacing`. An age grid whose time has none is</span>
 <span class="sd">        skipped, as Step 2 skips one with no ocean points; none for any of them is an</span>
 <span class="sd">        error. Step 2's own parameters are not used: giving `proximity_features`,</span>
-<span class="sd">        `topological_features`, `proximity_feature_types`, `max_reconstruction_time` or the</span>
-<span class="sd">        obstacles too is an error, and `internal_grid_spacing`, `time_increment` and</span>
-<span class="sd">        `shortest_path_grid_subdivision_depth` are ignored.</span>
+<span class="sd">        `topological_features`, `proximity_feature_types`, `max_reconstruction_time`, the</span>
+<span class="sd">        obstacles, `continent_polygon_features` or `contouring_kwargs` too is an error, and</span>
+<span class="sd">        `internal_grid_spacing`, `time_increment`, `shortest_path_grid_subdivision_depth`</span>
+<span class="sd">        and `contours_as_obstacles` are ignored.</span>
 <span class="sd">    pybacktrack : bool, default: False</span>
 <span class="sd">        If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5</span>
 <span class="sd">        or later, plus `output_directory`, `static_polygon_filename` and</span>
@@ -396,6 +413,9 @@
 
     <span class="n">step_2_arguments</span> <span class="o">=</span> <span class="p">{</span>
         <span class="s2">"proximity_features"</span><span class="p">:</span> <span class="n">proximity_features</span><span class="p">,</span>
+        <span class="s2">"continent_polygon_features"</span><span class="p">:</span> <span class="n">continent_polygon_features</span><span class="p">,</span>
+        <span class="c1"># (An empty dict is no options, as Step 2 has it.)</span>
+        <span class="s2">"contouring_kwargs"</span><span class="p">:</span> <span class="n">contouring_kwargs</span> <span class="ow">or</span> <span class="kc">None</span><span class="p">,</span>
         <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_features</span><span class="p">,</span>
         <span class="s2">"proximity_feature_types"</span><span class="p">:</span> <span class="n">proximity_feature_types</span><span class="p">,</span>
         <span class="s2">"max_reconstruction_time"</span><span class="p">:</span> <span class="n">max_reconstruction_time</span><span class="p">,</span>
@@ -416,21 +436,12 @@
         <span class="p">)</span>
     <span class="k">elif</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"rotation_model is needed to compute Step 2's distance grids."</span><span class="p">)</span>
-
+    <span class="c1"># Step 2's own default unless given.</span>
     <span class="n">distance_grid_kwargs</span> <span class="o">=</span> <span class="p">{}</span>
-    <span class="k">if</span> <span class="n">proximity_feature_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"proximity_feature_types"</span><span class="p">]</span> <span class="o">=</span> <span class="n">proximity_feature_types</span>
-    <span class="k">if</span> <span class="n">continent_obstacle_features</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">continent_obstacle_features</span>
+    <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"plate_boundary_obstacle_feature_types"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+            <span class="n">plate_boundary_obstacle_feature_types</span>
         <span class="p">)</span>
-        <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-            <span class="n">shortest_path_grid_subdivision_depth</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">distance_grid_kwargs</span><span class="p">[</span><span class="s2">"plate_boundary_obstacle_feature_types"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
-                <span class="n">plate_boundary_obstacle_feature_types</span>
-            <span class="p">)</span>
 
     <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
 
@@ -530,9 +541,9 @@
             <span class="s2">"paleobathymetry_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="c1"># Nothing is computed until a grid is asked for. The age grids Step 2 will skip (with no</span>
-    <span class="c1"># ocean points, or no grid given) are known now, though, so a skip that rules out Step 5</span>
-    <span class="c1"># stops the run here.</span>
+    <span class="c1"># Nothing is computed (nor any continent contoured) until a grid is asked for. The age</span>
+    <span class="c1"># grids Step 2 will skip (with no ocean points, or no grid given) are known now, though,</span>
+    <span class="c1"># so a skip that rules out Step 5 stops the run here.</span>
     <span class="k">if</span> <span class="n">distance_grids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">skipped</span><span class="p">,</span> <span class="n">distance_grids</span> <span class="o">=</span> <span class="n">_given_distance_grids</span><span class="p">(</span>
             <span class="n">distance_grids</span><span class="p">,</span> <span class="n">age_grid_filenames_and_times</span><span class="p">,</span> <span class="n">grid_spacing</span>
@@ -549,12 +560,25 @@
             <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
             <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>
             <span class="n">clamp_distance_km</span><span class="o">=</span><span class="n">clamp_distance_km</span><span class="p">,</span>
+            <span class="n">proximity_feature_types</span><span class="o">=</span><span class="n">proximity_feature_types</span><span class="p">,</span>
+            <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="n">continent_obstacle_features</span><span class="p">,</span>
+            <span class="n">shortest_path_grid_subdivision_depth</span><span class="o">=</span><span class="n">shortest_path_grid_subdivision_depth</span><span class="p">,</span>
+            <span class="n">continent_polygon_features</span><span class="o">=</span><span class="n">continent_polygon_features</span><span class="p">,</span>
+            <span class="n">contouring_kwargs</span><span class="o">=</span><span class="n">contouring_kwargs</span><span class="p">,</span>
+            <span class="n">contours_as_obstacles</span><span class="o">=</span><span class="n">contours_as_obstacles</span><span class="p">,</span>
+            <span class="n">contour_output_directory</span><span class="o">=</span><span class="p">(</span>
+                <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"ContinentContours"</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">output_directory</span>
+                <span class="k">else</span> <span class="kc">None</span>
+            <span class="p">),</span>
             <span class="n">output_directory</span><span class="o">=</span><span class="n">distance_output_dir</span><span class="p">,</span>
             <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">requested_decimal_places_in_time</span><span class="p">,</span>
             <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
             <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
             <span class="c1"># The paleobathymetry grids returned are kept until the end.</span>
-            <span class="n">kept_output_grids</span><span class="o">=</span><span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span><span class="p">,</span>
+            <span class="n">kept_output_grids</span><span class="o">=</span><span class="p">(</span>
+                <span class="nb">len</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_grids</span> <span class="k">else</span> <span class="mi">0</span>
+            <span class="p">),</span>
             <span class="o">**</span><span class="n">distance_grid_kwargs</span><span class="p">,</span>
         <span class="p">)</span>
     <span class="k">if</span> <span class="n">skipped</span><span class="p">:</span>
