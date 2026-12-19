@@ -49,6 +49,10 @@ Example
         # exceeded an optional distance threshold.
         ...
 
+    # Many target points at once (much faster than one at a time): an array of distances,
+    # NaN where 'shortest_distance()' would return None.
+    distances_radians = distance_grid.shortest_distances(target_points)
+
 Implementation
 --------------
 A :class:`Grid` is a fixed lon/lat mesh of points (with an associated quad tree, for fast
@@ -60,15 +64,269 @@ algorithm from a set of source geometries across that graph, giving every remain
 its shortest obstacle-respecting distance to the nearest source; :meth:`DistanceGrid.shortest_distance`
 looks up (and locally interpolates) an arbitrary target point's distance from that precomputed
 grid.
+
+A grid is built once and then given new obstacles and sources many times (once per time step,
+in :mod:`gplately.grids.distance_grids`), so what does not depend on the obstacles is worked out
+when the grid is built and kept in arrays: where the nodes are, which nodes are neighbours, how
+long each edge between two neighbours is, and a spatial index of the edges. The work that is
+left for each set of obstacles is done on whole arrays at once:
+
+- *Which nodes are inside an obstacle polygon* asks pyGPlates about each node that is within a
+  polygon's bounding circle.
+- *Which edges cross an obstacle outline* is decided here rather than by pyGPlates, for all the
+  edges near all the obstacles' line segments together (``_classify_crossings()``). Two arcs
+  that clearly cross, or are clearly apart, need no more than the signs of a few dot products.
+  The few that come within ``_CROSSING_MARGIN`` of touching are too close to call that
+  way, and those are put to pyGPlates exactly as a test of one edge against one obstacle
+  geometry -- so an edge is blocked precisely when pyGPlates says it touches an obstacle.
+- *Dijkstra's algorithm* is SciPy's, on the edges that are left.
+- *Distances of target points* are interpolated for all the points together.
 """
 
-import heapq
 import math
 import numbers
+from itertools import chain
 
+import numpy as np
 import pygplates
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
+from scipy.spatial import cKDTree
 
 __all__ = ["Grid", "ObstacleGrid", "DistanceGrid"]
+
+
+# Where a node's neighbours are, as (latitude index, longitude index) offsets from it, in the
+# order 'Grid.get_neighbour_grid_nodes()' returns them: the nearest and second nearest to the
+# left, then to the right, then the nearest below and above. It is a 5x5 pattern without its
+# corners, its middle row and column (apart from the nearest) and the node itself. Longitudes
+# wrap around the dateline; a neighbour beyond the bottom or top row of nodes does not exist.
+_NEIGHBOUR_OFFSETS = (
+    (0, -1),
+    (-1, -1),
+    (-1, -2),
+    (-2, -1),
+    (1, -1),
+    (1, -2),
+    (2, -1),
+    (0, 1),
+    (-1, 1),
+    (-1, 2),
+    (-2, 1),
+    (1, 1),
+    (1, 2),
+    (2, 1),
+    (-1, 0),
+    (1, 0),
+)
+
+# An edge is blocked if 'pygplates.GeometryOnSphere.distance()' between it and an obstacle is
+# zero. This threshold is passed to that function for efficiency: it is arbitrarily small since
+# only a zero distance (an intersection) is of interest.
+_INTERSECTION_DISTANCE_THRESHOLD = 1e-4
+
+# How far apart (radians, about 64 m) two arcs must be -- or, if they cross, how far the ends
+# of each must be from the other's great circle -- for '_classify_crossings()' to decide for
+# itself whether they touch. pyGPlates 1.1 gives a distance of exactly zero to geometries that
+# cross and also to geometries within about 1.4e-6 radians (9 m) of each other (it compares
+# the cosines of distances to within 1e-12), so this margin leaves a factor of seven between
+# what is decided here and anything pyGPlates might decide differently.
+_CROSSING_MARGIN = 1e-5
+
+# In '_classify_crossings()', arcs not decided by which side of each other's great circles
+# their ends are on are apart if every end is at least this far (radians) from the other arc.
+_CLEAR_DISTANCE = 1e-4
+
+# An obstacle arc shorter than this (radians, about 0.6 m) has no reliable great circle.
+_SHORT_ARC = 1e-7
+
+# An obstacle arc at least 60 degrees long (the cosine of its length is less than this) is
+# never called apart on the distances of its ends alone: see '_classify_crossings()'.
+_LONG_ARC_COSINE = 0.5
+
+# Obstacle arcs are looked up in the spatial index of a grid's edges in pieces no longer than
+# this many grid spacings, so that one search radius suits them all, and this many pieces at a
+# time, which bounds the memory used while testing them against the edges.
+_MAX_PIECE_GRID_SPACINGS = 0.25
+_PIECES_PER_BATCH = 1 << 14
+
+# pyGPlates treats numbers within 1e-12 of each other as equal, in a few places that matter
+# here: two points whose dot product is within that of one are no distance apart, and a point
+# whose x and y are both within that of zero (it is at a pole) has a longitude of zero. The
+# arithmetic of 'Grid._nearest_grid_nodes_of_points()' does not reproduce that. It leaves any
+# point within a hundred times that of such a case to pyGPlates, as it does a point whose
+# position among the rows and columns of nodes is this close to changing its nearest nodes.
+_UNSURE_DISTANCE = 1e-10
+_UNSURE_GRID_POSITION = 1e-9
+
+# A polygon whose bounding circle is wider than this (the cosine of 75 degrees) is tested
+# against every node rather than those in the circle: a polygon can then cover so much of the
+# globe that its inside need not be within the circle.
+_WIDE_POLYGON_COSINE = math.cos(math.radians(75))
+
+
+def _points_to_xyz(points):
+    """An (N, 3) array of the unit vectors of a sequence of ``pygplates.PointOnSphere``."""
+    return np.fromiter(
+        chain.from_iterable(map(pygplates.PointOnSphere.to_xyz, points)),
+        dtype=np.float64,
+        count=3 * len(points),
+    ).reshape(-1, 3)
+
+
+def _dot(a, b):
+    """Row-wise dot products of two (N, 3) arrays, summed as pyGPlates sums them.
+
+    The terms are added in the order x, y, z -- not as ``numpy.einsum`` or ``numpy.dot`` would
+    -- so that the distance between two points calculated from this is the same, to the last
+    bit, as ``pygplates.GeometryOnSphere.distance()`` between them.
+    """
+    return a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] + a[:, 2] * b[:, 2]
+
+
+def _same_side(side0, side1):
+    """Whether both ends of an arc are on the same side of a great circle, clear of it by
+    `_CROSSING_MARGIN`, given the (signed, sine of the) distance of each end from it."""
+    return ((side0 > _CROSSING_MARGIN) & (side1 > _CROSSING_MARGIN)) | (
+        (side0 < -_CROSSING_MARGIN) & (side1 < -_CROSSING_MARGIN)
+    )
+
+
+def _distance_point_to_arc(point, arc_start, arc_end, arc_normal):
+    """A lower bound, good to a few parts in a million, on the distance (radians) of each
+    point from an arc with a reliable great circle (unit `arc_normal`). (N, 3) arrays.
+    """
+    # Where the nearest position on the great circle is on the arc, that is the nearest
+    # position on the arc (and the sine of its distance is at most its distance). Elsewhere the
+    # nearest end of the arc is (and the chord to it is shorter than the arc to it).
+    nearest_is_on_arc = (_dot(np.cross(arc_start, point), arc_normal) >= 0) & (
+        _dot(np.cross(point, arc_end), arc_normal) >= 0
+    )
+    return np.where(
+        nearest_is_on_arc,
+        np.abs(_dot(point, arc_normal)),
+        np.minimum(
+            np.linalg.norm(point - arc_start, axis=1),
+            np.linalg.norm(point - arc_end, axis=1),
+        ),
+    )
+
+
+def _classify_crossings(a_start, a_end, a_normal, b_start, b_end):
+    """Whether each great circle arc `a` crosses its arc `b`: yes, no, or too close to call.
+
+    Parameters
+    ----------
+    a_start, a_end : (N, 3) arrays
+        The ends (unit vectors) of the arcs `a`, which are edges of a :class:`Grid`: none is
+        short, and none is as long as 120 degrees.
+    a_normal : (N, 3) array
+        The unit normals of the great circles of `a`: ``cross(a_start, a_end)``, normalised.
+    b_start, b_end : (N, 3) arrays
+        The ends of the arcs `b`, which are segments of obstacles: of any length under 180
+        degrees, including none (a point).
+
+    Returns
+    -------
+    crosses, uncertain : (N,) arrays of bool
+        `crosses` is where `a` and `b` cross with every end of each at least
+        `_CROSSING_MARGIN` from the other's great circle: ``pygplates.GeometryOnSphere.distance()``
+        between them is certainly zero. Where neither `crosses` nor `uncertain`, no part of
+        one is within `_CROSSING_MARGIN` of the other: that distance is certainly not zero.
+        `uncertain` is the rest, which only pyGPlates can decide the way pyGPlates does.
+
+    Notes
+    -----
+    The (sine of the) distance of a point from a great circle is its dot product with the
+    circle's unit normal, and its sign says which side the point is on. Along an arc shorter
+    than 180 degrees that distance has no minimum between the ends on the side it is on, so:
+
+    - If both ends of one arc are on the same side of the other's great circle, clear of it by
+      the margin, the whole arc is, and the arcs are that far apart.
+    - Otherwise, if all four ends are clear of the other arc's great circle, each arc crosses
+      the other's great circle exactly once, at one of the two (antipodal) points the circles
+      share. The arcs cross if that is the same point for both. If it is not they are apart,
+      since arcs that do not cross are nearest each other at an end of one of them.
+    - That leaves arcs with an end within the margin of the other's great circle (and an arc
+      `b` too short to have a great circle). They are apart if every end is `_CLEAR_DISTANCE`
+      from the other arc -- arcs like that could still cross, but only if `b` reached almost
+      half way around the globe from where they cross, so a long `b` is left uncertain.
+    """
+    num_arcs = a_start.shape[0]
+    crosses = np.zeros(num_arcs, dtype=bool)
+    uncertain = np.zeros(num_arcs, dtype=bool)
+
+    # Most arcs 'b' are clearly on one side of the great circle of 'a'. The rest of the work
+    # is done only for those that are not.
+    b_start_side = _dot(b_start, a_normal)
+    b_end_side = _dot(b_end, a_normal)
+    undecided = np.flatnonzero(~_same_side(b_start_side, b_end_side))
+    if undecided.size == 0:
+        return crosses, uncertain
+    a_start, a_end, a_normal = a_start[undecided], a_end[undecided], a_normal[undecided]
+    b_start, b_end = b_start[undecided], b_end[undecided]
+    b_start_side, b_end_side = b_start_side[undecided], b_end_side[undecided]
+
+    b_normal = np.cross(b_start, b_end)
+    b_normal_length = np.linalg.norm(b_normal, axis=1)
+    b_is_short = b_normal_length < _SHORT_ARC
+    b_normal /= np.where(b_is_short, 1.0, b_normal_length)[:, np.newaxis]
+    a_start_side = _dot(a_start, b_normal)
+    a_end_side = _dot(a_end, b_normal)
+
+    a_on_one_side = ~b_is_short & _same_side(a_start_side, a_end_side)
+    # Every end is clear of the other arc's great circle. Then the ends of 'b' are on opposite
+    # sides of the great circle of 'a' (they are not on the same side: see 'undecided'), and
+    # so are the ends of 'a' unless 'a_on_one_side'.
+    ends_are_clear = (
+        ~b_is_short
+        & (np.abs(a_start_side) > _CROSSING_MARGIN)
+        & (np.abs(a_end_side) > _CROSSING_MARGIN)
+        & (np.abs(b_start_side) > _CROSSING_MARGIN)
+        & (np.abs(b_end_side) > _CROSSING_MARGIN)
+    )
+    both_cross_great_circles = ends_are_clear & ~a_on_one_side
+    # Where each arc crosses the other's great circle (not normalised): the two ends weighted
+    # by how far the other end is from that great circle.
+    a_crossing = (
+        a_start * np.abs(a_end_side)[:, np.newaxis]
+        + a_end * np.abs(a_start_side)[:, np.newaxis]
+    )
+    b_crossing = (
+        b_start * np.abs(b_end_side)[:, np.newaxis]
+        + b_end * np.abs(b_start_side)[:, np.newaxis]
+    )
+    crosses[
+        undecided[both_cross_great_circles & (_dot(a_crossing, b_crossing) > 0)]
+    ] = True
+
+    # Arcs with an end too near the other's great circle to say which side it is on.
+    rest = np.flatnonzero(~a_on_one_side & ~both_cross_great_circles)
+    if rest.size:
+        a_start, a_end, a_normal = a_start[rest], a_end[rest], a_normal[rest]
+        b_start, b_end, b_normal = b_start[rest], b_end[rest], b_normal[rest]
+        b_is_short = b_is_short[rest]
+        nearest = np.minimum(
+            _distance_point_to_arc(b_start, a_start, a_end, a_normal),
+            _distance_point_to_arc(b_end, a_start, a_end, a_normal),
+        )
+        # The ends of 'a' from 'b': from its ends if 'b' is too short to be more than a point.
+        for a_point in (a_start, a_end):
+            nearest = np.minimum(
+                nearest,
+                np.where(
+                    b_is_short,
+                    np.minimum(
+                        np.linalg.norm(a_point - b_start, axis=1),
+                        np.linalg.norm(a_point - b_end, axis=1),
+                    ),
+                    _distance_point_to_arc(a_point, b_start, b_end, b_normal),
+                ),
+            )
+        b_is_long = _dot(b_start, b_end) < _LONG_ARC_COSINE
+        uncertain[undecided[rest[(nearest <= _CLEAR_DISTANCE) | b_is_long]]] = True
+
+    return crosses, uncertain
 
 
 class Grid(object):
@@ -96,16 +354,8 @@ class Grid(object):
         self.spacing_radians = math.radians(self.grid_spacing_degrees)
         self.subdivision_depth = subdivision_depth
 
-        # In 'get_neighbour_grid_nodes()' we sample 16 nearest neighbours.
-        # The 5x5 sampling pattern is such that the furthest neighbour is sqrt(2^2 + 1^2) pixels away.
-        # We don't sample corners of 5x5 pattern (that would make it sqrt(2^2 + 2^2)).
-        # This max spacing applies at the equator. Near the poles is gets smaller, but it only
-        # needs to be conservative (too large is fine, too small is not).
-        self.maximum_distance_radians_to_neighbour_grid_node = (
-            math.sqrt(5.0) * self.spacing_radians
-        )
-
         self._init_grid()
+        self._init_edges()
         self._init_quad_tree()
 
     def create_obstacle_grid(self, obstacle_geometries):
@@ -146,170 +396,104 @@ class Grid(object):
         for lat_index, lon_index in lat_lon_indices:
             node_index = lat_index * self.num_longitudes + lon_index
             distance_to_node = pygplates.GeometryOnSphere.distance(
-                point, self.nodes[node_index].point
+                point, self.node_points[node_index]
             )
             nearest_grid_nodes.append((distance_to_node, node_index))
 
         return nearest_grid_nodes
 
+    def _nearest_grid_nodes_of_points(self, points_xyz):
+        """What 'get_nearest_grid_nodes()' returns, for many points (an (N, 3) array) at once.
+
+        Returns ``(node_indices, distances, exists, is_unsure)``. The first three are (N, 4)
+        arrays: the nearest grid nodes of each point in the order of
+        'get_nearest_grid_nodes()', the distance (radians) of the point from each, and whether
+        there is such a node -- a point below the bottom row of nodes, or above the top row,
+        has two nearest nodes rather than four.
+
+        Each number is calculated as pyGPlates calculates it, so that it is the same to the
+        last bit: the latitude and longitude of a point as ``PointOnSphere.to_lat_lon()``
+        does, and the distance between two points as ``GeometryOnSphere.distance()`` does.
+        pyGPlates does more than that in a few places, though, and `is_unsure` (an (N,) array)
+        is where a point is anywhere near one of them, or near where the least difference in
+        its latitude or longitude would change which nodes are nearest. For those points use
+        'get_nearest_grid_nodes()'.
+        """
+        num_latitudes = self.num_latitudes
+        num_longitudes = self.num_longitudes
+
+        lat = np.degrees(np.arcsin(np.clip(points_xyz[:, 2], -1.0, 1.0)))
+        lon = np.degrees(np.arctan2(points_xyz[:, 1], points_xyz[:, 0]))
+        lat_position = 0.5 + (lat - (-90)) / self.grid_spacing_degrees
+        lon_position = 0.5 + (lon - (-180)) / self.grid_spacing_degrees
+        right_lat_index = lat_position.astype(np.intp)
+        right_lon_index = lon_position.astype(np.intp)
+
+        left_lon_index = np.where(
+            (right_lon_index == 0) | (right_lon_index == num_longitudes),
+            num_longitudes - 1,
+            right_lon_index - 1,
+        )
+        right_lon_index = np.where(
+            right_lon_index == num_longitudes, 0, right_lon_index
+        )
+
+        # A point with one row of nearest nodes has them in the first two places.
+        has_two_rows = (right_lat_index != 0) & (right_lat_index != num_latitudes)
+        first_row = np.where(
+            right_lat_index == 0,
+            0,
+            np.where(
+                right_lat_index == num_latitudes,
+                num_latitudes - 1,
+                right_lat_index - 1,
+            ),
+        )
+        second_row = np.where(has_two_rows, right_lat_index, first_row)
+
+        node_indices = np.stack(
+            (
+                first_row * num_longitudes + left_lon_index,
+                first_row * num_longitudes + right_lon_index,
+                second_row * num_longitudes + left_lon_index,
+                second_row * num_longitudes + right_lon_index,
+            ),
+            axis=1,
+        )
+        exists = np.ones(node_indices.shape, dtype=bool)
+        exists[:, 2] = exists[:, 3] = has_two_rows
+
+        node_xyz = self.node_xyz
+        cos_distances = np.stack(
+            [_dot(points_xyz, node_xyz[node_indices[:, i]]) for i in range(4)], axis=1
+        )
+        distances = np.arccos(np.clip(cos_distances, -1.0, 1.0))
+
+        is_unsure = (
+            # The nearest nodes change where a position is a whole number: a point in line
+            # with a row or a column of nodes.
+            (np.abs(lat_position - np.rint(lat_position)) < _UNSURE_GRID_POSITION)
+            | (np.abs(lon_position - np.rint(lon_position)) < _UNSURE_GRID_POSITION)
+            # pyGPlates gives a point this near a pole a longitude of zero...
+            | (
+                (np.abs(points_xyz[:, 0]) < _UNSURE_DISTANCE)
+                & (np.abs(points_xyz[:, 1]) < _UNSURE_DISTANCE)
+            )
+            # ...and two points this near each other a distance of zero.
+            | (cos_distances > 1.0 - _UNSURE_DISTANCE).any(axis=1)
+        )
+        return node_indices, distances, exists, is_unsure
+
     # Returns a list of 2-tuples (distance_radians, node_index) for neighbour grid nodes of 'node_index'.
     def get_neighbour_grid_nodes(self, node_index):
-        node = self.nodes[node_index]
-
-        if node._neighbours is None:
-            node._neighbours = []
-
-            nodes = self.nodes
-            num_latitudes = self.num_latitudes
-            num_longitudes = self.num_longitudes
-
-            lat_index, lon_index = divmod(node_index, num_longitudes)
-
-            # Left neighbours.
-            if lon_index > 0:
-                node._add_neighbour(
-                    lat_index * num_longitudes + (lon_index - 1), nodes
-                )  # Nearest
-                if lat_index > 0:
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes + (lon_index - 1), nodes
-                    )  # Nearest
-                    if lon_index > 1:
-                        node._add_neighbour(
-                            (lat_index - 1) * num_longitudes + (lon_index - 2), nodes
-                        )  # Second nearest.
-                    else:  # lon_index == 1
-                        node._add_neighbour(
-                            (lat_index - 1) * num_longitudes + (num_longitudes - 1),
-                            nodes,
-                        )  # Second nearest.
-                    if lat_index > 1:
-                        node._add_neighbour(
-                            (lat_index - 2) * num_longitudes + (lon_index - 1), nodes
-                        )  # Second nearest
-                if lat_index < num_latitudes - 1:
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes + (lon_index - 1), nodes
-                    )  # Nearest
-                    if lon_index > 1:
-                        node._add_neighbour(
-                            (lat_index + 1) * num_longitudes + (lon_index - 2), nodes
-                        )  # Second nearest.
-                    else:  # lon_index == 1
-                        node._add_neighbour(
-                            (lat_index + 1) * num_longitudes + (num_longitudes - 1),
-                            nodes,
-                        )  # Second nearest.
-                    if lat_index < num_latitudes - 2:
-                        node._add_neighbour(
-                            (lat_index + 2) * num_longitudes + (lon_index - 1), nodes
-                        )  # Second nearest
-            else:  # lon_index == 0
-                node._add_neighbour(
-                    lat_index * num_longitudes + (num_longitudes - 1), nodes
-                )  # Nearest
-                if lat_index > 0:
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes + (num_longitudes - 1), nodes
-                    )  # Nearest
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes + (num_longitudes - 2), nodes
-                    )  # Second nearest.
-                    if lat_index > 1:
-                        node._add_neighbour(
-                            (lat_index - 2) * num_longitudes + (num_longitudes - 1),
-                            nodes,
-                        )  # Second nearest
-                if lat_index < num_latitudes - 1:
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes + (num_longitudes - 1), nodes
-                    )  # Nearest
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes + (num_longitudes - 2), nodes
-                    )  # Second nearest.
-                    if lat_index < num_latitudes - 2:
-                        node._add_neighbour(
-                            (lat_index + 2) * num_longitudes + (num_longitudes - 1),
-                            nodes,
-                        )  # Second nearest
-
-            # Right neighbours.
-            if lon_index < num_longitudes - 1:
-                node._add_neighbour(
-                    lat_index * num_longitudes + (lon_index + 1), nodes
-                )  # Nearest
-                if lat_index > 0:
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes + (lon_index + 1), nodes
-                    )  # Nearest
-                    if lon_index < num_longitudes - 2:
-                        node._add_neighbour(
-                            (lat_index - 1) * num_longitudes + (lon_index + 2), nodes
-                        )  # Second nearest.
-                    else:  # lon_index == num_longitudes - 2
-                        node._add_neighbour(
-                            (lat_index - 1) * num_longitudes + 0, nodes
-                        )  # Second nearest.
-                    if lat_index > 1:
-                        node._add_neighbour(
-                            (lat_index - 2) * num_longitudes + (lon_index + 1), nodes
-                        )  # Second nearest
-                if lat_index < num_latitudes - 1:
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes + (lon_index + 1), nodes
-                    )  # Nearest
-                    if lon_index < num_longitudes - 2:
-                        node._add_neighbour(
-                            (lat_index + 1) * num_longitudes + (lon_index + 2), nodes
-                        )  # Second nearest.
-                    else:  # lon_index == num_longitudes - 2
-                        node._add_neighbour(
-                            (lat_index + 1) * num_longitudes + 0, nodes
-                        )  # Second nearest.
-                    if lat_index < num_latitudes - 2:
-                        node._add_neighbour(
-                            (lat_index + 2) * num_longitudes + (lon_index + 1), nodes
-                        )  # Second nearest
-            else:  # lon_index == num_longitudes - 1
-                node._add_neighbour(lat_index * num_longitudes, nodes)  # Nearest
-                if lat_index > 0:
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes, nodes
-                    )  # Nearest
-                    node._add_neighbour(
-                        (lat_index - 1) * num_longitudes + 1, nodes
-                    )  # Second nearest.
-                    if lat_index > 1:
-                        node._add_neighbour(
-                            (lat_index - 2) * num_longitudes, nodes
-                        )  # Second nearest
-                if lat_index < num_latitudes - 1:
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes, nodes
-                    )  # Nearest
-                    node._add_neighbour(
-                        (lat_index + 1) * num_longitudes + 1, nodes
-                    )  # Second nearest.
-                    if lat_index < num_latitudes - 2:
-                        node._add_neighbour(
-                            (lat_index + 2) * num_longitudes, nodes
-                        )  # Second nearest
-
-            # Bottom neighbour.
-            # Note: nodes in bottom row have no bottom neighbour.
-            if lat_index > 0:
-                node._add_neighbour(
-                    (lat_index - 1) * num_longitudes + lon_index, nodes
-                )  # Nearest
-
-            # Top neighbour.
-            # Note: nodes in top row have no top neighbour.
-            if lat_index < num_latitudes - 1:
-                node._add_neighbour(
-                    (lat_index + 1) * num_longitudes + lon_index, nodes
-                )  # Nearest
-
-        return node._neighbours
+        return [
+            (edge_length, neighbour_node_index)
+            for edge_length, neighbour_node_index in zip(
+                self._edge_lengths[self._neighbour_edges[node_index]].tolist(),
+                self._neighbours[node_index].tolist(),
+            )
+            if neighbour_node_index >= 0
+        ]
 
     def _init_grid(self):
 
@@ -317,7 +501,7 @@ class Grid(object):
         num_longitudes = self.num_longitudes
         grid_spacing_degrees = self.grid_spacing_degrees
 
-        nodes = []
+        node_points = []
 
         # Create the nodes.
         for lat_index in range(num_latitudes):
@@ -331,10 +515,75 @@ class Grid(object):
                 # age grid or static polygon artifacts.
                 lon = -180 + (lon_index + 0.5) * grid_spacing_degrees
 
-                node = GridNode(pygplates.PointOnSphere(lat, lon))
-                nodes.append(node)
+                node_points.append(pygplates.PointOnSphere(lat, lon))
 
-        self.nodes = nodes
+        # The node at (lat_index, lon_index) has index 'lat_index * num_longitudes + lon_index'.
+        self.node_points = node_points
+        self.node_xyz = _points_to_xyz(node_points)
+        # For finding the nodes within a distance of a position.
+        self._node_tree = cKDTree(self.node_xyz)
+
+    def _init_edges(self):
+        """The graph: which nodes are neighbours, and the edge between each two that are."""
+        num_latitudes = self.num_latitudes
+        num_longitudes = self.num_longitudes
+        num_nodes = num_latitudes * num_longitudes
+        node_points = self.node_points
+        node_xyz = self.node_xyz
+
+        # The neighbours of each node, in the order of '_NEIGHBOUR_OFFSETS': -1 where a node
+        # has no such neighbour.
+        #
+        # We sample 16 nearest neighbours. The 5x5 sampling pattern is such that the furthest
+        # neighbour is sqrt(2^2 + 1^2) pixels away. We don't sample corners of 5x5 pattern
+        # (that would make it sqrt(2^2 + 2^2)).
+        lat_index, lon_index = np.divmod(np.arange(num_nodes), num_longitudes)
+        neighbours = np.full((num_nodes, len(_NEIGHBOUR_OFFSETS)), -1, dtype=np.int32)
+        for slot, (lat_offset, lon_offset) in enumerate(_NEIGHBOUR_OFFSETS):
+            neighbour_lat_index = lat_index + lat_offset
+            exists = (neighbour_lat_index >= 0) & (neighbour_lat_index < num_latitudes)
+            neighbours[exists, slot] = (
+                neighbour_lat_index[exists] * num_longitudes
+                + (lon_index[exists] + lon_offset) % num_longitudes
+            )
+        self._neighbours = neighbours
+
+        # Two neighbours are each other's neighbour: one edge, which can be travelled either
+        # way. Edges are numbered, and '_neighbour_edges' has the edge to each neighbour.
+        node, slot = np.nonzero(neighbours >= 0)
+        neighbour = neighbours[node, slot].astype(np.int64)
+        edge_keys, edge_of_neighbour = np.unique(
+            np.minimum(node, neighbour) * num_nodes + np.maximum(node, neighbour),
+            return_inverse=True,
+        )
+        edge_start_nodes, edge_end_nodes = np.divmod(edge_keys, num_nodes)
+        self._edge_start_nodes = edge_start_nodes.astype(np.int32)
+        self._edge_end_nodes = edge_end_nodes.astype(np.int32)
+        self._neighbour_edges = np.full(neighbours.shape, -1, dtype=np.int32)
+        self._neighbour_edges[node, slot] = edge_of_neighbour.ravel()
+
+        # The length of each edge is the distance between its nodes, from pyGPlates.
+        distance = pygplates.GeometryOnSphere.distance
+        self._edge_lengths = np.array(
+            [
+                distance(node_points[start_node], node_points[end_node])
+                for start_node, end_node in zip(
+                    edge_start_nodes.tolist(), edge_end_nodes.tolist()
+                )
+            ]
+        )
+
+        # Each edge as a great circle arc, for testing against obstacles: the unit normal of
+        # its great circle and, for finding what is near it, the sphere that contains it (an
+        # arc is within half the length of its chord of the middle of its chord).
+        edge_start_xyz = node_xyz[edge_start_nodes]
+        edge_end_xyz = node_xyz[edge_end_nodes]
+        edge_normals = np.cross(edge_start_xyz, edge_end_xyz)
+        edge_normals /= np.linalg.norm(edge_normals, axis=1)[:, np.newaxis]
+        self._edge_normals = edge_normals
+        self._edge_radii = 0.5 * np.linalg.norm(edge_end_xyz - edge_start_xyz, axis=1)
+        self._max_edge_radius = float(self._edge_radii.max())
+        self._edge_tree = cKDTree(0.5 * (edge_start_xyz + edge_end_xyz))
 
     def _init_quad_tree(self):
 
@@ -490,18 +739,6 @@ class Grid(object):
         return quad_tree_node
 
 
-class GridNode(object):
-    def __init__(self, point):
-        self.point = point
-        self._neighbours = None
-
-    def _add_neighbour(self, neighbour_node_index, nodes):
-        distance_to_neighbour = pygplates.GeometryOnSphere.distance(
-            self.point, nodes[neighbour_node_index].point
-        )
-        self._neighbours.append((distance_to_neighbour, neighbour_node_index))
-
-
 class GridQuadTreeNode(object):
     def __init__(self, bounding_polygon):
         self.bounding_polygon = bounding_polygon
@@ -513,238 +750,402 @@ class GridQuadTreeNode(object):
         self.grid_node_indices = None
 
 
+class _ObstacleArcs(object):
+    """The vertices of obstacle geometries, and the great circle arcs between them, as arrays.
+
+    A polyline is the arcs joining its points, a polygon the arcs of each of its rings (the
+    interior rings too, and the arc that closes each ring), and a point (or each point of a
+    multipoint) an arc of no length.
+
+    Attributes
+    ----------
+    xyz : (V, 3) array
+        Every vertex, geometry by geometry in the order of the geometries.
+    geometry_starts : (G,) array
+        The index in `xyz` of the first vertex of each geometry.
+    start, end : (A,) arrays
+        The indices in `xyz` of the two ends of each arc.
+    geometry : (A,) array
+        The index of the geometry each arc belongs to.
+    """
+
+    def __init__(self, geometries):
+        points = []
+        # Each ring of a polygon, polyline, or group of separate points: how many vertices,
+        # whether its last vertex joins its first, and whether its vertices are joined at all.
+        ring_sizes = []
+        ring_is_closed = []
+        ring_is_joined = []
+        ring_geometries = []
+        geometry_starts = []
+        for geometry_index, geometry in enumerate(geometries):
+            geometry_starts.append(len(points))
+            is_closed = False
+            is_joined = True
+            if isinstance(geometry, pygplates.PolygonOnSphere):
+                rings = [geometry.get_exterior_ring_points()]
+                for interior_ring_index in range(
+                    geometry.get_number_of_interior_rings()
+                ):
+                    rings.append(geometry.get_interior_ring_points(interior_ring_index))
+                is_closed = True
+            elif isinstance(geometry, pygplates.PolylineOnSphere):
+                rings = [geometry.get_points()]
+            elif isinstance(geometry, pygplates.MultiPointOnSphere):
+                rings = [geometry.get_points()]
+                is_joined = False
+            else:
+                # A point.
+                rings = [[geometry]]
+                is_joined = False
+            for ring in rings:
+                ring_size = len(ring)
+                # A slice gives all the points in one call. (Iterating over them ends with an
+                # exception inside pyGPlates, which costs more than a small geometry's points.)
+                points.extend(ring[0:ring_size])
+                ring_sizes.append(ring_size)
+                ring_is_closed.append(is_closed)
+                ring_is_joined.append(is_joined)
+                ring_geometries.append(geometry_index)
+
+        self.xyz = _points_to_xyz(points)
+        self.geometry_starts = np.array(geometry_starts, dtype=np.intp)
+
+        ring_sizes = np.array(ring_sizes, dtype=np.intp)
+        ring_is_closed = np.array(ring_is_closed, dtype=bool)
+        ring_is_joined = np.array(ring_is_joined, dtype=bool)
+        ring_starts = np.cumsum(ring_sizes) - ring_sizes
+        # Each vertex starts an arc to the next vertex of its ring, except that the last vertex
+        # of a ring starts an arc to the ring's first vertex if the ring is closed, and none
+        # otherwise; and a vertex that is not joined to others starts an arc to itself.
+        vertex = np.arange(len(points))
+        ring = np.repeat(np.arange(ring_sizes.size), ring_sizes)
+        is_last = vertex == (ring_starts + ring_sizes - 1)[ring]
+        is_joined = ring_is_joined[ring]
+        next_vertex = np.where(is_last, ring_starts[ring], vertex + 1)
+        next_vertex = np.where(is_joined, next_vertex, vertex)
+        starts_arc = ~(is_last & is_joined & ~ring_is_closed[ring])
+        self.start = vertex[starts_arc]
+        self.end = next_vertex[starts_arc]
+        self.geometry = np.array(ring_geometries, dtype=np.intp)[ring[starts_arc]]
+
+
 class ObstacleGrid(object):
     def __init__(self, grid, obstacle_geometries):
         self.grid = grid
-        self.obstacle_geometries = obstacle_geometries
+        self.obstacle_geometries = obstacle_geometries = list(obstacle_geometries)
+        self.obstacle_polygons = [
+            obstacle_geometry
+            for obstacle_geometry in obstacle_geometries
+            if isinstance(obstacle_geometry, pygplates.PolygonOnSphere)
+        ]
 
-        # Separate obstacles into polygons and non-polygons.
-        obstacle_polygons = []
-        obstacle_non_polygons = []
-        for obstacle_geometry in obstacle_geometries:
-            if isinstance(obstacle_geometry, pygplates.PolygonOnSphere):
-                obstacle_polygons.append(obstacle_geometry)
-            else:
-                obstacle_non_polygons.append(obstacle_geometry)
-
-        # Sort the obstacle polygons from largest to smallest area.
-        # This makes searching for points/geometries more efficient.
-        obstacle_polygons = sorted(
-            obstacle_polygons, key=lambda polygon: polygon.get_area(), reverse=True
-        )
-        self.obstacle_polygons = obstacle_polygons
-
-        self._init_obstacle_grid()
+        obstacle_arcs = _ObstacleArcs(obstacle_geometries)
+        self._init_nodes_outside_obstacle_polygons(obstacle_arcs)
+        self._init_blocked_edges(obstacle_arcs)
 
     def create_distance_grid(self, source_geometries, distance_threshold_radians=None):
         return DistanceGrid(self, source_geometries, distance_threshold_radians)
 
     # Returns a list of 2-tuples (distance_radians, node_index) for neighbour grid nodes of 'node_index'.
-    # This is similar to Grid.get_neighbour_grid_nodes() except neighbours that cross obstacle outlines are removed.
+    # This is similar to Grid.get_neighbour_grid_nodes() except neighbours that are inside obstacle polygons,
+    # and neighbours that cross obstacle outlines, are removed. A node inside an obstacle polygon has none.
     def get_neighbour_grid_nodes(self, node_index):
-        nodes = self.nodes
-        node = nodes[node_index]
-
-        if node._neighbours is None:
-            node._neighbours = neighbours = []
-            nearby_obstacle_geometries = node._nearby_obstacle_geometries
-
-            # Get all neighbours from the grid.
-            grid_node_neighbours = self.grid.get_neighbour_grid_nodes(node_index)
-            for grid_node_neighbour in grid_node_neighbours:
-                _, neighbour_node_index = grid_node_neighbour
-                neighbour_node = nodes[neighbour_node_index]
-
-                # Include neighbour node if it exists (ie, is outside all polygon obstacles) and
-                # does not cross any nearby obstacle geometries.
-                if neighbour_node is not None:
-                    if nearby_obstacle_geometries is not None:
-                        add_neighbour = True
-                        grid_nodes = self.grid.nodes
-                        # Single segment polyline from node point to neighbour node point.
-                        node_to_neighbour_line = pygplates.PolylineOnSphere(
-                            (
-                                grid_nodes[node_index].point,
-                                grid_nodes[neighbour_node_index].point,
-                            )
-                        )
-                        # If intersects any obstacle outline then do not add as a neighbour.
-                        for obstacle_geometry in nearby_obstacle_geometries:
-                            if (
-                                pygplates.GeometryOnSphere.distance(
-                                    node_to_neighbour_line,
-                                    obstacle_geometry,
-                                    # Arbitrarily small threshold for efficiency since only interested in zero distance (intersection)...
-                                    1e-4,
-                                )
-                                == 0
-                            ):
-                                add_neighbour = False
-                                break
-
-                        if add_neighbour:
-                            neighbours.append(grid_node_neighbour)
-                    else:
-                        neighbours.append(grid_node_neighbour)
-
-        return node._neighbours
-
-    def _init_obstacle_grid(self):
-        # Mark nodes that are inside obstacles.
-        # By default all grid nodes are outside obstacles.
-        # If any are found to be inside then we'll set the relevant grid nodes to False.
-        self.node_is_outside_obstacle_polygons = [True] * len(self.grid.nodes)
-
-        # Use a quad tree for efficiency - enables us to cull large groups of grid points that are either
-        # outside all obstacles or inside an obstacle (avoids point-in-polygon tests for these points).
-        for root_quad_tree_node in self.grid.root_quad_tree_nodes:
-            self._init_nodes_outside_obstacle_polygons(
-                root_quad_tree_node, self.obstacle_polygons
+        grid = self.grid
+        return [
+            (edge_length, neighbour_node_index)
+            for edge_length, neighbour_node_index, is_open in zip(
+                grid._edge_lengths[grid._neighbour_edges[node_index]].tolist(),
+                grid._neighbours[node_index].tolist(),
+                self._neighbour_is_open[node_index].tolist(),
             )
-
-        # Create a node for each grid node that is outside all obstacle polygons.
-        self.nodes = [
-            ObstacleGridNode() if outside_obstacle_polygons else None
-            for outside_obstacle_polygons in self.node_is_outside_obstacle_polygons
+            if is_open
         ]
 
-        #
-        # Find all obstacles (polygon and non-polygon) near each node.
-        #
-        # These will be used later when node neighbours are requested (only those neighbours that
-        # don't cross an obstacle outline are considered neighbours).
-        #
+    def _init_nodes_outside_obstacle_polygons(self, obstacle_arcs):
+        """Mark the grid nodes that are inside an obstacle polygon.
 
-        # We want to find obstacles within the maximum distance between a node and one of its neighbours
-        # used in the distance propagation because these obstacles can come between a node and its neighbour.
-        nearby_distance_threshold = (
-            self.grid.maximum_distance_radians_to_neighbour_grid_node
-        )
-        # Use a quad tree for efficiency - enables us to cull large groups of grid points that are not near
-        # any obstacles (avoids neighbour intersection tests for these points).
-        for root_quad_tree_node in self.grid.root_quad_tree_nodes:
-            self._init_obstacle_geometries_near_nodes(
-                root_quad_tree_node, self.obstacle_geometries, nearby_distance_threshold
+        Sets `node_is_outside_obstacle_polygons`, a list with an entry for each grid node.
+        """
+        grid = self.grid
+        node_points = grid.node_points
+        num_nodes = len(node_points)
+
+        # By default all grid nodes are outside obstacles.
+        # If any are found to be inside then we'll set the relevant grid nodes to False.
+        node_is_outside_obstacle_polygons = [True] * num_nodes
+
+        obstacle_geometries = self.obstacle_geometries
+        polygon_indices = [
+            geometry_index
+            for geometry_index, geometry in enumerate(obstacle_geometries)
+            if isinstance(geometry, pygplates.PolygonOnSphere)
+        ]
+        if polygon_indices:
+            # A circle around each polygon: centred on the mean of its vertices, and reaching
+            # the vertex furthest from that. A circle no wider than a hemisphere contains the
+            # arcs between the vertices in it, so the polygon's outline is in the circle and,
+            # unless the polygon is very wide (see '_WIDE_POLYGON_COSINE'), so is its inside.
+            # Only the nodes in the circle need a point-in-polygon test, and most polygons
+            # (islands) are too small for theirs to have any.
+            xyz = obstacle_arcs.xyz
+            geometry_starts = obstacle_arcs.geometry_starts
+            centres = np.add.reduceat(xyz, geometry_starts, axis=0)
+            centre_lengths = np.linalg.norm(centres, axis=1)
+            centres /= np.where(centre_lengths > 0, centre_lengths, 1.0)[:, np.newaxis]
+            vertex_geometry = np.repeat(
+                np.arange(geometry_starts.size),
+                np.diff(np.append(geometry_starts, xyz.shape[0])),
+            )
+            cos_radii = np.minimum.reduceat(
+                _dot(xyz, centres[vertex_geometry]), geometry_starts
             )
 
-    def _init_nodes_outside_obstacle_polygons(
-        self, quad_tree_node, parent_overlapping_obstacle_polygons
-    ):
-        # See if the current quad tree node's bounding polygon overlaps any obstacle polygons.
-        overlapping_obstacle_polygons = []
-        for obstacle_polygon in parent_overlapping_obstacle_polygons:
+            polygon_indices = np.array(polygon_indices)
+            centres = centres[polygon_indices]
+            cos_radii = cos_radii[polygon_indices]
+            is_wide = (centre_lengths[polygon_indices] < 1e-6) | (
+                cos_radii < _WIDE_POLYGON_COSINE
+            )
+            # The radii as straight-line distances, as the tree of nodes measures them (with a
+            # little added in case a node is right on the circle).
+            radii = np.sqrt(np.maximum(2.0 - 2.0 * cos_radii, 0.0)) + 1e-6
+            nodes_in_circles = grid._node_tree.query_ball_point(centres, radii)
 
-            # See if quad tree node and current obstacle polygon overlap.
-            if (
-                pygplates.GeometryOnSphere.distance(
-                    quad_tree_node.bounding_polygon,
-                    obstacle_polygon,
-                    1e-4,  # Arbitrarily small threshold for efficiency since only interested in zero distance (intersection).
-                    geometry1_is_solid=True,
-                    geometry2_is_solid=True,
-                )
-                == 0
-            ):
-
-                overlapping_obstacle_polygons.append(obstacle_polygon)
-
-                # See if quad tree node is contained completely inside obstacle polygon.
-                # We test this by only considering the quad tree node polygon as solid (the obstacle polygon is an outline).
-                if (
-                    pygplates.GeometryOnSphere.distance(
-                        quad_tree_node.bounding_polygon,
-                        obstacle_polygon,
-                        1e-4,  # Arbitrarily small threshold for efficiency since only interested in zero distance (intersection).
-                        geometry1_is_solid=True,
-                    )
-                    != 0
-                ):
-
-                    # Recursively fill the entire quad sub-tree as inside obstacles.
-                    self._fill_quad_tree_node_inside_obstacles(quad_tree_node)
-                    return
-
-        # If quad tree is outside all obstacles then nothing left to do since all grid nodes
-        # are marked as outside by default.
-        if not overlapping_obstacle_polygons:
-            return
-
-        # Visit child nodes (if internal node) or test each grid point (if leaf node).
-        if quad_tree_node.child_quad_tree_nodes:
-            for child_quad_tree_node in quad_tree_node.child_quad_tree_nodes:
-                self._init_nodes_outside_obstacle_polygons(
-                    child_quad_tree_node, overlapping_obstacle_polygons
-                )
-        else:
-            grid_nodes = self.grid.nodes
-            node_is_outside_obstacle_polygons = self.node_is_outside_obstacle_polygons
-            for node_index in quad_tree_node.grid_node_indices:
-                node_point = grid_nodes[node_index].point
-                for polygon in overlapping_obstacle_polygons:
-                    if polygon.is_point_in_polygon(node_point):
+            # Visit the widest polygons first: most nodes inside a polygon are inside one of
+            # these, and a node already found to be inside a polygon is not tested again.
+            for index in np.argsort(cos_radii, kind="stable").tolist():
+                polygon = obstacle_geometries[polygon_indices[index]]
+                if is_wide[index]:
+                    node_indices = range(num_nodes)
+                else:
+                    node_indices = nodes_in_circles[index]
+                for node_index in node_indices:
+                    if node_is_outside_obstacle_polygons[
+                        node_index
+                    ] and polygon.is_point_in_polygon(node_points[node_index]):
                         # Node is inside an obstacle.
                         node_is_outside_obstacle_polygons[node_index] = False
-                        break
 
-    def _fill_quad_tree_node_inside_obstacles(self, quad_tree_node):
-        if quad_tree_node.child_quad_tree_nodes:
-            for child_quad_tree_node in quad_tree_node.child_quad_tree_nodes:
-                self._fill_quad_tree_node_inside_obstacles(child_quad_tree_node)
-        else:
-            node_is_outside_obstacle_polygons = self.node_is_outside_obstacle_polygons
-            for node_index in quad_tree_node.grid_node_indices:
-                # Node is inside an obstacle.
-                node_is_outside_obstacle_polygons[node_index] = False
+        self.node_is_outside_obstacle_polygons = node_is_outside_obstacle_polygons
+        self._node_is_outside = np.array(node_is_outside_obstacle_polygons, dtype=bool)
 
-    def _init_obstacle_geometries_near_nodes(
-        self,
-        quad_tree_node,
-        parent_nearby_obstacle_geometries,
-        nearby_distance_threshold,
-    ):
-        # See if the current quad tree node's bounding polygon is near any obstacle geometries.
-        nearby_obstacle_geometries = []
-        for obstacle_geometry in parent_nearby_obstacle_geometries:
+    def _init_blocked_edges(self, obstacle_arcs):
+        """Find the edges that paths can follow: those between two nodes outside the obstacle
+        polygons that do not touch an obstacle.
 
-            # See if current obstacle geometry is near (or intersects or completely inside) quad tree node.
-            if (
-                pygplates.GeometryOnSphere.distance(
-                    quad_tree_node.bounding_polygon,
-                    obstacle_geometry,
-                    nearby_distance_threshold,
-                    geometry1_is_solid=True,
+        Sets `_neighbour_is_open`, which has an entry for each neighbour of each node (in the
+        arrangement of ``Grid._neighbours``): whether the node's neighbours include it here.
+        An edge is tested once, with the arrays of this module, and that decides it both ways
+        unless it comes too close to an obstacle to be sure of: then pyGPlates is asked about
+        the edge from the node to its neighbour, and about the edge from the neighbour to the
+        node, which is how `get_neighbour_grid_nodes` would be answered one node at a time.
+        """
+        grid = self.grid
+        node_xyz = grid.node_xyz
+        node_is_outside = self._node_is_outside
+        edge_start_nodes = grid._edge_start_nodes
+        edge_end_nodes = grid._edge_end_nodes
+        edge_normals = grid._edge_normals
+        edge_radii = grid._edge_radii
+
+        # Only an edge between two nodes outside the obstacle polygons can be followed.
+        edge_is_wanted = (
+            node_is_outside[edge_start_nodes] & node_is_outside[edge_end_nodes]
+        )
+        # Edges that certainly touch an obstacle and, for the edges too close to an obstacle
+        # to be sure, which obstacle geometries.
+        edge_is_blocked = np.zeros(edge_start_nodes.size, dtype=bool)
+        uncertain_edges = []
+        uncertain_geometries = []
+
+        arc_start_xyz = obstacle_arcs.xyz[obstacle_arcs.start]
+        arc_end_xyz = obstacle_arcs.xyz[obstacle_arcs.end]
+
+        # Find the edges near each obstacle arc with the tree of edges, which wants a single
+        # search radius, so divide long arcs into pieces: an arc (or a piece of one) and an
+        # edge can only be near each other if the spheres containing them are.
+        piece_arcs, piece_centres, piece_radii = self._arc_pieces(
+            arc_start_xyz, arc_end_xyz
+        )
+        search_radius = (
+            grid._max_edge_radius
+            + (float(piece_radii.max()) if piece_radii.size else 0.0)
+            + _CLEAR_DISTANCE
+        )
+        for batch_start in range(0, piece_arcs.size, _PIECES_PER_BATCH):
+            batch = slice(batch_start, batch_start + _PIECES_PER_BATCH)
+            near = grid._edge_tree.sparse_distance_matrix(
+                cKDTree(piece_centres[batch]), search_radius, output_type="ndarray"
+            )
+            edge = near["i"]
+            piece = near["j"] + batch_start
+            is_near = edge_is_wanted[edge] & (
+                near["v"] <= edge_radii[edge] + piece_radii[piece] + _CLEAR_DISTANCE
+            )
+            edge = edge[is_near]
+            arc = piece_arcs[piece[is_near]]
+
+            # Most of the arcs near an edge are clearly on one side of its great circle. (This
+            # is the first thing '_classify_crossings()' would find, done here before
+            # gathering everything else that it needs.)
+            is_candidate = ~_same_side(
+                _dot(arc_start_xyz[arc], edge_normals[edge]),
+                _dot(arc_end_xyz[arc], edge_normals[edge]),
+            )
+            edge = edge[is_candidate]
+            arc = arc[is_candidate]
+
+            crosses, uncertain = _classify_crossings(
+                node_xyz[edge_start_nodes[edge]],
+                node_xyz[edge_end_nodes[edge]],
+                edge_normals[edge],
+                arc_start_xyz[arc],
+                arc_end_xyz[arc],
+            )
+            edge_is_blocked[edge[crosses]] = True
+            uncertain_edges.append(edge[uncertain])
+            uncertain_geometries.append(obstacle_arcs.geometry[arc[uncertain]])
+
+        neighbours = grid._neighbours
+        neighbour_is_open = (
+            (neighbours >= 0)
+            & node_is_outside[:, np.newaxis]
+            & node_is_outside[neighbours]
+            & ~edge_is_blocked[grid._neighbour_edges]
+        )
+
+        # Ask pyGPlates about the edges that could not be decided above, each way.
+        if uncertain_edges:
+            uncertain_edges = np.concatenate(uncertain_edges)
+            uncertain_geometries = np.concatenate(uncertain_geometries)
+            is_undecided = ~edge_is_blocked[uncertain_edges]
+            node_points = grid.node_points
+            obstacle_geometries = self.obstacle_geometries
+            for edge_index, geometry_index in sorted(
+                set(
+                    zip(
+                        uncertain_edges[is_undecided].tolist(),
+                        uncertain_geometries[is_undecided].tolist(),
+                    )
                 )
-                is not None
             ):
+                start_node = int(edge_start_nodes[edge_index])
+                end_node = int(edge_end_nodes[edge_index])
+                for node_index, neighbour_node_index in (
+                    (start_node, end_node),
+                    (end_node, start_node),
+                ):
+                    slot = np.flatnonzero(
+                        neighbours[node_index] == neighbour_node_index
+                    )[0]
+                    if not neighbour_is_open[node_index, slot]:
+                        continue
+                    # Single segment polyline from node point to neighbour node point.
+                    node_to_neighbour_line = pygplates.PolylineOnSphere(
+                        (
+                            node_points[node_index],
+                            node_points[neighbour_node_index],
+                        )
+                    )
+                    # If intersects the obstacle outline then it is not a neighbour.
+                    if (
+                        pygplates.GeometryOnSphere.distance(
+                            node_to_neighbour_line,
+                            obstacle_geometries[geometry_index],
+                            _INTERSECTION_DISTANCE_THRESHOLD,
+                        )
+                        == 0
+                    ):
+                        neighbour_is_open[node_index, slot] = False
 
-                nearby_obstacle_geometries.append(obstacle_geometry)
+        self._neighbour_is_open = neighbour_is_open
 
-        # If quad tree is not near all obstacles then nothing left to do since all grid nodes
-        # will have no nearby obstacle geometries by default.
-        if not nearby_obstacle_geometries:
-            return
+    def _arc_pieces(self, arc_start_xyz, arc_end_xyz):
+        """Divide the obstacle arcs longer than `_MAX_PIECE_GRID_SPACINGS` grid spacings into
+        pieces no longer than that.
 
-        # Visit child nodes (if internal node) or assign each grid point the current list of nearby obstacles (if leaf node).
-        if quad_tree_node.child_quad_tree_nodes:
-            for child_quad_tree_node in quad_tree_node.child_quad_tree_nodes:
-                self._init_obstacle_geometries_near_nodes(
-                    child_quad_tree_node,
-                    nearby_obstacle_geometries,
-                    nearby_distance_threshold,
-                )
-        else:
-            nodes = self.nodes
-            for node_index in quad_tree_node.grid_node_indices:
-                node = nodes[node_index]
-                # We only have nodes at grid points outside all obstacle polygons.
-                if node:
-                    node._nearby_obstacle_geometries = nearby_obstacle_geometries
+        Returns ``(piece_arcs, piece_centres, piece_radii)``: for each piece, the index of the
+        arc it is part of (most arcs are one piece) and the centre (an (N, 3) array) and radius
+        of a sphere that contains it.
+        """
+        max_piece_length = _MAX_PIECE_GRID_SPACINGS * self.grid.spacing_radians
+        arc_lengths = np.arccos(np.clip(_dot(arc_start_xyz, arc_end_xyz), -1.0, 1.0))
+        num_pieces = np.maximum(
+            np.ceil(arc_lengths / max_piece_length).astype(np.intp), 1
+        )
 
+        piece_arcs = np.repeat(np.arange(num_pieces.size), num_pieces)
+        piece_start_xyz = arc_start_xyz[piece_arcs]
+        piece_end_xyz = arc_end_xyz[piece_arcs]
 
-class ObstacleGridNode(object):
-    def __init__(self):
-        self._neighbours = None
-        self._nearby_obstacle_geometries = None
+        # The ends of the pieces of the arcs that are divided, interpolated along the arc.
+        is_divided = num_pieces[piece_arcs] > 1
+        if is_divided.any():
+            arc = piece_arcs[is_divided]
+            first_piece_of_arc = np.cumsum(num_pieces) - num_pieces
+            piece_in_arc = np.flatnonzero(is_divided) - first_piece_of_arc[arc]
+            arc_length = arc_lengths[arc]
+            for piece_xyz, piece_end in ((piece_start_xyz, 0), (piece_end_xyz, 1)):
+                fraction = (piece_in_arc + piece_end) / num_pieces[arc]
+                piece_xyz[is_divided] = (
+                    np.sin((1.0 - fraction) * arc_length)[:, np.newaxis]
+                    * arc_start_xyz[arc]
+                    + np.sin(fraction * arc_length)[:, np.newaxis] * arc_end_xyz[arc]
+                ) / np.sin(arc_length)[:, np.newaxis]
+
+        # A piece is within half the length of its chord of the middle of its chord. (The
+        # little added is for the rounding of the interpolation above.)
+        piece_centres = 0.5 * (piece_start_xyz + piece_end_xyz)
+        piece_radii = (
+            0.5 * np.linalg.norm(piece_end_xyz - piece_start_xyz, axis=1) + 1e-9
+        )
+        return piece_arcs, piece_centres, piece_radii
+
+    def _open_edges(self):
+        """The graph that paths can follow, in compressed sparse row form.
+
+        Returns ``(lengths, neighbour_node_indices, row_starts)``: the neighbours of node ``i``
+        that are open to it, and the lengths of the edges to them, are entries
+        ``row_starts[i]`` to ``row_starts[i + 1]`` of the other two arrays.
+        """
+        grid = self.grid
+        neighbour_is_open = self._neighbour_is_open
+        row_starts = np.zeros(neighbour_is_open.shape[0] + 1, dtype=np.int64)
+        np.cumsum(neighbour_is_open.sum(axis=1), out=row_starts[1:])
+        return (
+            grid._edge_lengths[grid._neighbour_edges[neighbour_is_open]],
+            grid._neighbours[neighbour_is_open],
+            row_starts,
+        )
+
+    def _nodes_outside_obstacle_polygons_near_points(self, points_xyz, extra_distance):
+        """The grid nodes outside the obstacle polygons that are near each of some points.
+
+        For each point (a row of the (N, 3) array `points_xyz`), a list of the indices of
+        every such node no further from the point than the nearest of them is plus
+        `extra_distance` (radians) -- and maybe a few just beyond that.
+        """
+        if not hasattr(self, "_outside_node_tree"):
+            self._outside_node_indices = np.flatnonzero(self._node_is_outside)
+            self._outside_node_tree = cKDTree(
+                self.grid.node_xyz[self._outside_node_indices]
+            )
+        if self._outside_node_indices.size == 0:
+            return [[] for _ in range(points_xyz.shape[0])]
+
+        # The tree measures straight-line distances: a chord of 2 sin(angle / 2).
+        nearest_chord, _ = self._outside_node_tree.query(points_xyz)
+        nearest_distance = 2.0 * np.arcsin(np.minimum(0.5 * nearest_chord, 1.0))
+        search_distance = np.minimum(nearest_distance + extra_distance + 1e-9, math.pi)
+        nodes_near_points = self._outside_node_tree.query_ball_point(
+            points_xyz, 2.0 * np.sin(0.5 * search_distance) + 1e-9
+        )
+        outside_node_indices = self._outside_node_indices
+        return [
+            outside_node_indices[nodes_near_point].tolist()
+            for nodes_near_point in nodes_near_points
+        ]
 
 
 class DistanceGrid(object):
@@ -762,25 +1163,26 @@ class DistanceGrid(object):
 
     def shortest_distance(self, target_geometry):
         # If target geometry is a point then use an optimised path.
-        try:
+        if isinstance(target_geometry, pygplates.PointOnSphere):
             nearest_grid_nodes = self.grid.get_nearest_grid_nodes(target_geometry)
+            node_distances = self._node_distances
 
             # Find smoothed distance based with neighbour weights based on distance from target point.
             sum_weights = 0.0
             sum_weighted_distances = 0.0
             any_node_outside_obstacles = False
             for distance_node_to_target, node_index in nearest_grid_nodes:
-                node = self.nodes[node_index]
-                if node is not None:
+                node_distance = float(node_distances[node_index])
+                if node_distance != math.inf:
                     # Node must be outside obstacles if we have a distance for it.
                     any_node_outside_obstacles = True
                     # If node right on target point then return it.
                     if distance_node_to_target == 0.0:
-                        return node.distance_radians
+                        return node_distance
                     # Weight node based on its distance from target geometry.
                     weight = 1.0 / distance_node_to_target
                     sum_weights += weight
-                    sum_weighted_distances += weight * node.distance_radians
+                    sum_weighted_distances += weight * node_distance
                 elif self.obstacle_grid.node_is_outside_obstacle_polygons[node_index]:
                     # Node is unreachable (has no distance) but is still outside obstacles.
                     any_node_outside_obstacles = True
@@ -794,9 +1196,7 @@ class DistanceGrid(object):
             # else all nearest nodes are inside obstacles so we fall through and use code below
             # which searches wider to find the nearest nodes outside obstacles...
 
-        except AttributeError:
-            # Multipoints, polylines and polygons use the code below.
-            pass
+        # Multipoints, polylines and polygons use the code below.
 
         # Use a quad tree for efficiency - enables to visit closer groups of nodes first and hence
         # reduce the distance threshold such that the further groups (visited afterwards) are culled.
@@ -813,6 +1213,115 @@ class DistanceGrid(object):
             ),
         )
 
+        return self._shortest_distance_via_nodes(node_to_target_infos)
+
+    def shortest_distances(self, target_points):
+        """The shortest distance of each of many target points: what `shortest_distance`
+        returns for each, to the last bit, but for all of them at once, which is much faster.
+
+        Parameters
+        ----------
+        target_points : sequence of pygplates.PointOnSphere
+
+        Returns
+        -------
+        numpy.ndarray
+            The distance (radians) of each point, NaN where `shortest_distance` returns None:
+            the point is unreachable from every source, or further than the distance threshold.
+        """
+        target_points = list(target_points)
+        num_points = len(target_points)
+        if num_points == 0:
+            return np.empty(0)
+
+        points_xyz = _points_to_xyz(target_points)
+        node_indices, distances_node_to_target, exists, is_unsure = (
+            self.grid._nearest_grid_nodes_of_points(points_xyz)
+        )
+        # A nearest node has a distance only if it is outside obstacles (and reachable).
+        nearest_node_distances = self._node_distances[node_indices]
+        has_distance = exists & np.isfinite(nearest_node_distances)
+
+        # Find smoothed distance based with neighbour weights based on distance from target point.
+        #
+        # The nodes are added one after another (rather than with a sum over an axis, which
+        # adds in another order) so that each result is the same, to the last bit, as adding
+        # them in a loop over the nodes. A node that does not count adds zero.
+        sum_weights = np.zeros(num_points)
+        sum_weighted_distances = np.zeros(num_points)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for i in range(4):
+                # Weight node based on its distance from target geometry.
+                weight = np.where(
+                    has_distance[:, i], 1.0 / distances_node_to_target[:, i], 0.0
+                )
+                sum_weights += weight
+                sum_weighted_distances += np.where(
+                    has_distance[:, i], weight * nearest_node_distances[:, i], 0.0
+                )
+            # Where no nearest node has a distance this is NaN, which is right unless...
+            shortest_distances = sum_weighted_distances / sum_weights
+
+        # ...all nearest nodes are inside obstacles: then search wider to find the nearest
+        # nodes outside obstacles.
+        any_node_outside_obstacles = (
+            exists & self.obstacle_grid._node_is_outside[node_indices]
+        ).any(axis=1)
+        is_inside_obstacles = np.flatnonzero(~any_node_outside_obstacles & ~is_unsure)
+        if is_inside_obstacles.size:
+            # The nodes that 'shortest_distance()' ends up with for such a point.
+            nodes_near_points = (
+                self.obstacle_grid._nodes_outside_obstacle_polygons_near_points(
+                    points_xyz[is_inside_obstacles],
+                    self._node_to_geometry_distance_threshold,
+                )
+            )
+            node_points = self.grid.node_points
+            # If threshold is None then set it to PI so we have something to compare against...
+            distance_threshold_radians = (
+                self.distance_threshold_radians
+                if self.distance_threshold_radians is not None
+                else math.pi
+            )
+            for point_index, nodes_near_point in zip(
+                is_inside_obstacles.tolist(), nodes_near_points
+            ):
+                target_point = target_points[point_index]
+                node_to_target_infos = []
+                for node_index in nodes_near_point:
+                    distance_node_to_target = pygplates.GeometryOnSphere.distance(
+                        node_points[node_index],
+                        target_point,
+                        distance_threshold_radians,
+                    )
+                    if distance_node_to_target is not None:
+                        node_to_target_infos.append(
+                            (distance_node_to_target, node_index)
+                        )
+                shortest_distance = self._shortest_distance_via_nodes(
+                    node_to_target_infos
+                )
+                shortest_distances[point_index] = (
+                    np.nan if shortest_distance is None else shortest_distance
+                )
+
+        # The few points (usually none) whose nearest nodes are for pyGPlates to work out.
+        for point_index in np.flatnonzero(is_unsure).tolist():
+            shortest_distance = self.shortest_distance(target_points[point_index])
+            shortest_distances[point_index] = (
+                np.nan if shortest_distance is None else shortest_distance
+            )
+
+        return shortest_distances
+
+    def _shortest_distance_via_nodes(self, node_to_target_infos):
+        """The shortest distance of a target by way of the nodes near it: the least sum of a
+        node's distance from the target and the node's distance from a source.
+
+        `node_to_target_infos` is a list of ``(distance_node_to_target, node_index)`` that
+        includes every node outside the obstacle polygons that is no further from the target
+        than the nearest of them is plus `_node_to_geometry_distance_threshold`.
+        """
         if not node_to_target_infos:
             return
 
@@ -825,22 +1334,23 @@ class DistanceGrid(object):
         if distance_threshold_node_to_target > math.pi:
             distance_threshold_node_to_target = math.pi
 
+        node_distances = self._node_distances
         min_distance_node_to_target = None
         for distance_node_to_target, node_index in node_to_target_infos:
             if distance_node_to_target > distance_threshold_node_to_target:
                 # Skip all remaining nodes since their distance will be larger (since list sorted by distance).
                 break
 
-            node = self.nodes[node_index]
-            if node is not None:
+            node_distance = float(node_distances[node_index])
+            if node_distance != math.inf:
                 # Find node with shortest distance from source geometry.
                 if (
                     min_distance_node_to_target is None
-                    or distance_node_to_target + node.distance_radians
+                    or distance_node_to_target + node_distance
                     < min_distance_node_to_target
                 ):
                     min_distance_node_to_target = (
-                        distance_node_to_target + node.distance_radians
+                        distance_node_to_target + node_distance
                     )
 
         # Can be None if the target is unreachable from the source (ie, no path around obstacles) or
@@ -848,16 +1358,20 @@ class DistanceGrid(object):
         return min_distance_node_to_target
 
     def _init_source_distances(self, source_geometries):
+        """Find the distance of every reachable grid node from the nearest source geometry.
+
+        Sets `_node_distances`, an array with the distance (radians) of each grid node:
+        infinity for a node that is inside an obstacle polygon, cannot be reached from a
+        source, or is further from every source than the distance threshold.
+        """
         distance_threshold_radians = self.distance_threshold_radians
         obstacle_grid = self.obstacle_grid
         grid = self.grid
-        grid_nodes = grid.nodes
-        num_nodes = len(grid_nodes)
+        num_nodes = len(grid.node_points)
 
-        self.nodes = nodes = [None] * num_nodes
-
-        # The minimum distance heap used by Dijkstra's algorithm below.
-        distance_heap = []
+        # The distance of each grid node that is next to a source geometry from the nearest
+        # such source. These are where paths start.
+        source_node_distances = {}
 
         for source in source_geometries:
 
@@ -900,72 +1414,61 @@ class DistanceGrid(object):
                         # Skip all remaining nodes since their distance will be larger (since list sorted by distance).
                         break
 
-                    if nodes[node_index] is None:
-                        # First time visiting this grid node.
-                        nodes[node_index] = DistanceGridNode(distance_node_to_source)
-                        heapq.heappush(
-                            distance_heap, (distance_node_to_source, node_index)
-                        )
-                    elif distance_node_to_source < nodes[node_index].distance_radians:
-                        # Already visited this grid node (from a previous source geometry).
-                        nodes[node_index].distance_radians = distance_node_to_source
-                        heapq.heappush(
-                            distance_heap, (distance_node_to_source, node_index)
-                        )
+                    # Keep the distance if first time visiting this grid node, or if it is less
+                    # than the distance from a previous source geometry.
+                    if distance_node_to_source < source_node_distances.get(
+                        node_index, math.inf
+                    ):
+                        source_node_distances[node_index] = distance_node_to_source
 
-        # Keep track of which grid nodes have been processed by Dijkstra's algorithm below.
-        processed_nodes = [False] * num_nodes
+        source_nodes = np.fromiter(
+            source_node_distances.keys(),
+            dtype=np.int64,
+            count=len(source_node_distances),
+        )
+        source_distances = np.fromiter(
+            source_node_distances.values(),
+            dtype=np.float64,
+            count=len(source_node_distances),
+        )
 
         # Propagate the source grid nodes initialised above to all outside grid nodes within
-        # the threshold distance, or until can propagate no further (eg, if blocked by obstacles).
-        while distance_heap:
-            # Get the minimum distance.
-            distance_node_to_source, node_index = heapq.heappop(distance_heap)
-
-            # Skip grid node if it has already been processed.
-            # We need this because we cannot update the priority of a grid node
-            # (when visiting neighbours below) when it's in the middle of the heap.
-            # Instead we add multiple entries into the heap for a single grid node and
-            # only process the first entry encountered (it'll be the one with the minimum distance).
-            if processed_nodes[node_index]:
-                continue
-            processed_nodes[node_index] = True
-
-            # Visit the neighbours of the current grid node that are outside all obstacles
-            # and have not yet been processed.
-            grid_node_neighbours = obstacle_grid.get_neighbour_grid_nodes(node_index)
-            node = nodes[node_index]
-            for distance_to_neighbour, neighbour_node_index in grid_node_neighbours:
-                if not processed_nodes[neighbour_node_index]:
-
-                    neighbour_distance = node.distance_radians + distance_to_neighbour
-                    # Skip update if distance exceeds threshold.
-                    if (
-                        distance_threshold_radians is not None
-                        and neighbour_distance > distance_threshold_radians
-                    ):
-                        continue
-
-                    neighbour_node = nodes[neighbour_node_index]
-                    if neighbour_node is None:
-                        # First time visiting this grid node.
-                        nodes[neighbour_node_index] = neighbour_node = DistanceGridNode(
-                            neighbour_distance
-                        )
-                        heapq.heappush(
-                            distance_heap, (neighbour_distance, neighbour_node_index)
-                        )
-                    elif neighbour_distance < neighbour_node.distance_radians:
-                        neighbour_node.distance_radians = neighbour_distance
-                        # Already visited this grid node since it's already in the heap.
-                        # Normally we'd adjust the priority of this heap entry but we cannot do that.
-                        # Instead we add another entry into the heap for this grid node and only process
-                        # the first entry encountered (it'll be the one with the minimum distance
-                        # which will be this entry if no further updates to this node occur)
-                        # and rejecting the second, third, etc, entries.
-                        heapq.heappush(
-                            distance_heap, (neighbour_distance, neighbour_node_index)
-                        )
+        # the threshold distance, or until can propagate no further (eg, if blocked by obstacles),
+        # using Dijkstra's algorithm.
+        #
+        # The graph is the edges that are open, plus one more node: a start, with an edge to
+        # each source grid node as long as that node's distance from its source. Then the
+        # distances of the grid nodes from the start are their distances from the sources.
+        # Dijkstra's algorithm gives each node the least, over the neighbours it is open to, of
+        # the neighbour's distance plus the length of the edge (leaving out any sum that
+        # exceeds the threshold). Those sums are the same in whatever order nodes are visited,
+        # so the distances do not depend on how the algorithm is implemented.
+        edge_lengths, edge_neighbours, row_starts = obstacle_grid._open_edges()
+        graph = csr_matrix(
+            (
+                np.concatenate((edge_lengths, source_distances)),
+                np.concatenate((edge_neighbours, source_nodes)),
+                np.append(row_starts, row_starts[-1] + source_nodes.size),
+            ),
+            shape=(num_nodes + 1, num_nodes + 1),
+        )
+        node_distances = dijkstra(
+            graph,
+            directed=True,
+            indices=num_nodes,
+            limit=(
+                distance_threshold_radians
+                if distance_threshold_radians is not None
+                else np.inf
+            ),
+        )[:num_nodes]
+        # A source grid node keeps the distance from its source even if that is (by the last
+        # bit of a number, which is as far over as pyGPlates would return it) over the
+        # threshold; nothing is reached from such a node.
+        node_distances[source_nodes] = np.minimum(
+            node_distances[source_nodes], source_distances
+        )
+        self._node_distances = node_distances
 
     def _get_node_to_geometry_distances(
         self,
@@ -1011,7 +1514,7 @@ class DistanceGrid(object):
                         )
                     )
                 else:
-                    grid_nodes = self.grid.nodes
+                    node_points = self.grid.node_points
                     node_to_geometry_distance_threshold = (
                         self._node_to_geometry_distance_threshold
                     )
@@ -1022,7 +1525,7 @@ class DistanceGrid(object):
                         if node_is_outside_obstacle_polygons[node_index]:
                             distance_node_to_geometry = (
                                 pygplates.GeometryOnSphere.distance(
-                                    grid_nodes[node_index].point,
+                                    node_points[node_index],
                                     geometry,
                                     current_distance_threshold_radians,
                                 )
@@ -1045,8 +1548,3 @@ class DistanceGrid(object):
                                 )
 
         return current_distance_threshold_radians
-
-
-class DistanceGridNode(object):
-    def __init__(self, distance_radians):
-        self.distance_radians = distance_radians

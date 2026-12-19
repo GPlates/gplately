@@ -906,13 +906,12 @@ def _distance_task(setup, age_grids):
                     time,
                 )
                 for reconstruction in active_now:
-                    distances = [
-                        distance_grid.shortest_distance(point)
-                        for point in reconstruction.current_points
-                    ]
-                    # None: unreachable around the obstacles, or beyond the threshold.
+                    distances = distance_grid.shortest_distances(
+                        reconstruction.current_points
+                    )
+                    # NaN: unreachable around the obstacles, or beyond the threshold.
                     reconstruction.add_distances(
-                        [math.pi if d is None else d for d in distances]
+                        np.where(np.isnan(distances), math.pi, distances)
                     )
                 del distance_grid
             else:
