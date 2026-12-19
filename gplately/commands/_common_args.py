@@ -99,18 +99,22 @@ def _add_parallel_arguments(cmd):
 
 
 def _time_range(min_time, max_time, time_step):
-    """min_time, max_time, time_step -> a list of times, min_time to max_time inclusive.
+    """The times from min_time to max_time, time_step apart, as the original workflows'
+    ``range(min_time, max_time + 1, time_step)`` gives them, but for fractional values too.
 
-    Unlike ``range(int(min_time), int(max_time) + 1, int(time_step))``, this works for
-    fractional (sub-Myr) values -- --min-time/--max-time/--time-step are all declared as
-    floats on the CLI, so truncating them to int here would silently corrupt (or, for a
-    time_step below 1, crash outright: ``range()`` rejects a step of 0) a perfectly valid
-    request like ``--time-step 0.5``.
+    --min-time/--max-time/--time-step are all floats on the CLI, so truncating them to int
+    would silently corrupt (or, for a time_step below 1, crash outright: ``range()`` rejects
+    a step of 0) a valid request like ``--time-step 0.5``. As with ``range()``, no time is
+    past max_time, which is included when it falls on a step. Each time is rounded, so that
+    it is 0.3 and not 0.30000000000000004, which an age-grid template's ``{time}`` would
+    print as it is.
     """
     if time_step <= 0:
         raise ValueError("time_step must be positive.")
-    num_steps = int(round((max_time - min_time) / time_step)) + 1
-    return [min_time + i * time_step for i in range(num_steps)]
+    # (The tolerance keeps a max_time that falls on a step, when floating-point error puts it
+    # just short: 0.3 / 0.1 is 2.9999999999999996.)
+    num_steps = math.floor((max_time - min_time) / time_step + 1e-9) + 1
+    return [round(min_time + i * time_step, 9) for i in range(num_steps)]
 
 
 def _resolve_age_grid_filenames_and_times(args):

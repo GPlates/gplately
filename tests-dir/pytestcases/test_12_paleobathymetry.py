@@ -4443,6 +4443,34 @@ def test_gplately_command_registers_the_subcommand(
     assert f"gplately {name}" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "min_time, max_time, time_step, times",
+    [
+        # As the original workflows' range(min_time, max_time + 1, time_step).
+        (0.0, 100.0, 1.0, [float(time) for time in range(0, 101, 1)]),
+        (0.0, 10.0, 3.0, [0.0, 3.0, 6.0, 9.0]),
+        (5.0, 4.0, 1.0, []),
+        # Never past max_time, where a step does not divide the range.
+        (0.0, 1.0, 0.6, [0.0, 0.6]),
+        # max_time kept, though 0.3 / 0.1 is 2.9999999999999996.
+        (0.0, 0.3, 0.1, [0.0, 0.1, 0.2, 0.3]),
+        (0.5, 2.0, 0.5, [0.5, 1.0, 1.5, 2.0]),
+        (0.0, 1.0, 0.1, [i / 10 for i in range(11)]),
+    ],
+)
+def test_cli_times_are_those_range_gives(min_time, max_time, time_step, times):
+    given = common_args_cmd._time_range(min_time, max_time, time_step)
+    # Exactly, not approximately: 0.3 and not 0.30000000000000004, which an age-grid
+    # template's {time} would print.
+    assert given == times
+    assert [f"{time}" for time in given] == [f"{time}" for time in times]
+
+
+def test_cli_time_step_must_be_positive():
+    with pytest.raises(ValueError, match="time_step must be positive"):
+        common_args_cmd._time_range(0.0, 1.0, 0.0)
+
+
 def test_paleobathymetry_parser_defaults():
     parser = _build_subparser(paleobathymetry_cmd.add_parser)
     args = parser.parse_args(["paleobathymetry", "outdir"])
