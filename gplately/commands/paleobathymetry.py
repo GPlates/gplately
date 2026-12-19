@@ -24,15 +24,16 @@ import pygplates
 
 from ..grids.simple_paleobathymetry import simple_paleobathymetry
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
-from .sediment_thickness import (
-    _add_common_arguments,
+from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
+from ._contouring_args import _contouring_options_given
+from .distance_grids import (
     _add_distance_arguments,
-    _find_distance_grids,
     _max_reconstruction_time,
-    _resolve_age_grid_filenames_and_times,
     _resolve_distance_grid_kwargs,
     _resolve_rotation_topology_proximity_files,
+    _step_2_contouring_kwargs,
 )
+from .sediment_grids import _find_distance_grids
 
 _logger = logging.getLogger("gplately")
 
@@ -51,29 +52,20 @@ def _run_paleobathymetry(args):
 
 
 def _run_paleobathymetry_in(args, scratch_dir):
+    # Checked before anything is fetched: with --distance-grids-dir, that no option of Step
+    # 2's is given (contouring among them), and otherwise the contouring options.
+    if args.distance_grids_dir:
+        _refuse_step_2_options(args)
+        contouring_kwargs = None
+    else:
+        contouring_kwargs = _step_2_contouring_kwargs(args)
+
     age_grid_filenames_and_times, plate_model = _resolve_age_grid_filenames_and_times(
         args
     )
     if args.distance_grids_dir:
         # Step 2's grids from an earlier run: nothing of Step 2's is needed, except the
         # rotations for Step 5.
-        step_2_options = [
-            flag
-            for flag, value in (
-                ("--proximity-features", args.proximity_filenames),
-                ("--proximity-feature-types", args.proximity_feature_types),
-                ("--topologies", args.topology_filenames),
-                ("--continent-obstacles", args.continent_obstacle_filenames),
-                ("--route-around-continents", args.route_around_continents),
-                ("--max-reconstruction-time", args.max_reconstruction_time),
-            )
-            if value is not None and value != []
-        ]
-        if step_2_options:
-            raise Exception(
-                f"{', '.join(step_2_options)} {'is' if len(step_2_options) == 1 else 'are'} "
-                "for computing Step 2's distance grids, which --distance-grids-dir replaces."
-            )
         rotation_files = args.rotation_filenames or (
             plate_model.get_rotation_model() if plate_model else None
         )
@@ -90,9 +82,11 @@ def _run_paleobathymetry_in(args, scratch_dir):
         )
     else:
         rotation_files, topology_files, proximity_files = (
-            _resolve_rotation_topology_proximity_files(args, plate_model)
+            _resolve_rotation_topology_proximity_files(
+                args, plate_model, contouring=contouring_kwargs is not None
+            )
         )
-        kwargs = _resolve_distance_grid_kwargs(args, plate_model)
+        kwargs = _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs)
         kwargs.update(
             proximity_features=proximity_files,
             topological_features=topology_files,
@@ -161,6 +155,29 @@ def _run_paleobathymetry_in(args, scratch_dir):
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")
 
 
+def _refuse_step_2_options(args):
+    """--distance-grids-dir replaces Step 2, so none of its options may be given."""
+    step_2_options = [
+        flag
+        for flag, value in (
+            ("--proximity-features", args.proximity_filenames),
+            ("--proximity-feature-types", args.proximity_feature_types),
+            ("--topologies", args.topology_filenames),
+            ("--continent-obstacles", args.continent_obstacle_filenames),
+            ("--route-around-continents", args.route_around_continents),
+            ("--max-reconstruction-time", args.max_reconstruction_time),
+            ("--contour-continents", args.contour_continents or None),
+            ("--continents-to-contour", args.continents_to_contour_filenames),
+        )
+        if value is not None and value != []
+    ] + _contouring_options_given(args)
+    if step_2_options:
+        raise Exception(
+            f"{', '.join(step_2_options)} {'is' if len(step_2_options) == 1 else 'are'} "
+            "for computing Step 2's distance grids, which --distance-grids-dir replaces."
+        )
+
+
 def add_parser(parser):
     """add command line argument parser for 'paleobathymetry'"""
 
@@ -179,13 +196,14 @@ def add_parser(parser):
             "workflow; see gplately.simple_paleobathymetry() for the Python API. Step 2 "
             "routes distances around continents by default, as the original workflow "
             "does; pass --no-route-around-continents for straight-line great-circle "
-            "distances.\n\n"
+            "distances. For deep time, --contour-continents measures to the passive margins "
+            "of continents contoured through time (see 'continent contouring' below).\n\n"
             "Example usage:\n"
             "    gplately pb output_dir -m muller2025 -e 0 -s 10\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_common_arguments(cmd)
+    _add_age_grid_arguments(cmd)
     _add_distance_arguments(cmd)
     cmd.add_argument(
         "--distance-grids-dir",

@@ -54,21 +54,24 @@ from .data_server import DataServer
 from .raster import Raster
 from .lib.paleobathymetry import (
     AGE_DEPTH_MODELS,
-    DUTKIEWICZ_2017_SEDIMENT_THICKNESS,
+    DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS,
     age_to_basement_depth,
     dutkiewicz_2017_sediment_thickness,
     sediment_isostatic_correction,
     paleobathymetry,
 )
 from .grids.simple_paleobathymetry import simple_paleobathymetry
-from .grids.sediment_thickness import (
+from .grids.distance_grids import (
     generate_input_points_grid,
     generate_distance_grids,
-    generate_sediment_thickness_grids,
 )
+from .grids.sediment_thickness import generate_sediment_thickness_grids
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
-from .grids.passive_margins import (
+from .grids.continent_contouring import (
     buffer_and_gap_ramp,
+    generate_continent_contours,
+)
+from .grids.passive_margins import (
     passive_margin_polylines,
     generate_passive_margins,
 )
@@ -179,6 +182,7 @@ __all__ = [
     "age_to_basement_depth",
     "generate_input_points_grid",
     "generate_distance_grids",
+    "generate_continent_contours",
     "generate_passive_margins",
     "buffer_and_gap_ramp",
     "passive_margin_polylines",
@@ -191,7 +195,7 @@ __all__ = [
     # constants
     "EARTH_RADIUS",
     "AGE_DEPTH_MODELS",
-    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS",
+    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
 ]
 
 
