@@ -62,6 +62,7 @@ from .lib.paleobathymetry import (
 )
 from .grids.simple_paleobathymetry import simple_paleobathymetry
 from .grids.distance_grids import (
+    PRESENT_DAY_PASSIVE_MARGINS_FILENAME,
     generate_input_points_grid,
     generate_distance_grids,
 )
@@ -196,6 +197,7 @@ __all__ = [
     "EARTH_RADIUS",
     "AGE_DEPTH_MODELS",
     "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
+    "PRESENT_DAY_PASSIVE_MARGINS_FILENAME",
 ]
 
 

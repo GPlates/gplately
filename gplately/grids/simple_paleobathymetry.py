@@ -180,8 +180,8 @@ def simple_paleobathymetry(
     rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types
         Passed to :func:`gplately.generate_distance_grids`; see its
         docstring. `proximity_features` should be passive-margin continent-ocean-boundary line
-        segments (not polygons -- see the *simple_paleobathymetry* README's Step 2 for why),
-        and default to the ones *simple_paleobathymetry* ships. `topological_features` is
+        segments (not polygons -- see :func:`gplately.generate_distance_grids` for why), and
+        default to :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`. `topological_features` is
         needed unless `distance_grids` is given (and `rotation_model` only for Step 5).
     grid_spacing : float, default: 0.1
         Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The
