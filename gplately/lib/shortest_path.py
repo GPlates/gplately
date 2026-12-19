@@ -195,8 +195,8 @@ def _dot(a, b):
     """Row-wise dot products of two (N, 3) arrays, summed as pyGPlates sums them.
 
     The terms are added in the order x, y, z -- not as ``numpy.einsum`` or ``numpy.dot`` would
-    -- so that the distance between two points calculated from this is the same, to the last
-    bit, as ``pygplates.GeometryOnSphere.distance()`` between them.
+    -- so that this is the same number, to the last bit, as the dot product pyGPlates takes
+    the inverse cosine of for the distance between two points.
     """
     return a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1] + a[:, 2] * b[:, 2]
 
@@ -354,27 +354,33 @@ def _divide_arcs(arc_start_xyz, arc_end_xyz, max_length):
     Returns ``(piece_arcs, piece_start_xyz, piece_end_xyz)``: the index of the arc each piece
     is part of (an arc that is not divided is one piece), and the ends of each piece.
     """
-    arc_lengths = np.arccos(np.clip(_dot(arc_start_xyz, arc_end_xyz), -1.0, 1.0))
+    # The part of each arc's end that is at right angles to its start is as long as the sine
+    # of the arc's length. The length from that and its cosine is accurate whatever it is
+    # (from the cosine alone it would not be, for an arc of nearly 180 degrees).
+    arc_cos_lengths = _dot(arc_start_xyz, arc_end_xyz)
+    arc_directions = arc_end_xyz - arc_cos_lengths[:, np.newaxis] * arc_start_xyz
+    arc_sin_lengths = np.linalg.norm(arc_directions, axis=1)
+    arc_lengths = np.arctan2(arc_sin_lengths, arc_cos_lengths)
     num_pieces = np.maximum(np.ceil(arc_lengths / max_length).astype(np.intp), 1)
 
     piece_arcs = np.repeat(np.arange(num_pieces.size), num_pieces)
     piece_start_xyz = arc_start_xyz[piece_arcs]
     piece_end_xyz = arc_end_xyz[piece_arcs]
 
-    # The ends of the pieces of the arcs that are divided, interpolated along the arc.
+    # The ends of the pieces of the arcs that are divided: each a distance along its arc from
+    # the arc's start, in the direction (a unit vector) the arc sets off in.
     is_divided = num_pieces[piece_arcs] > 1
     if is_divided.any():
         arc = piece_arcs[is_divided]
         first_piece_of_arc = np.cumsum(num_pieces) - num_pieces
         piece_in_arc = np.flatnonzero(is_divided) - first_piece_of_arc[arc]
-        arc_length = arc_lengths[arc]
+        arc_direction = arc_directions[arc] / arc_sin_lengths[arc][:, np.newaxis]
         for piece_xyz, piece_end in ((piece_start_xyz, 0), (piece_end_xyz, 1)):
-            fraction = (piece_in_arc + piece_end) / num_pieces[arc]
+            distance = (piece_in_arc + piece_end) / num_pieces[arc] * arc_lengths[arc]
             piece_xyz[is_divided] = (
-                np.sin((1.0 - fraction) * arc_length)[:, np.newaxis]
-                * arc_start_xyz[arc]
-                + np.sin(fraction * arc_length)[:, np.newaxis] * arc_end_xyz[arc]
-            ) / np.sin(arc_length)[:, np.newaxis]
+                np.cos(distance)[:, np.newaxis] * arc_start_xyz[arc]
+                + np.sin(distance)[:, np.newaxis] * arc_direction
+            )
 
     return piece_arcs, piece_start_xyz, piece_end_xyz
 
@@ -472,11 +478,13 @@ class Grid(object):
         there is such a node -- a point below the bottom row of nodes, or above the top row,
         has two nearest nodes rather than four.
 
-        Each number is calculated as pyGPlates calculates it, so that it is the same to the
-        last bit: the latitude and longitude of a point as ``PointOnSphere.to_lat_lon()``
-        does, and the distance between two points as ``GeometryOnSphere.distance()`` does.
-        pyGPlates does more than that in a few places, though, and `is_unsure` (an (N,) array)
-        is where a point is anywhere near one of them, or near where the least difference in
+        Each number is calculated with the arithmetic pyGPlates calculates it with: the
+        latitude and longitude of a point as ``PointOnSphere.to_lat_lon()`` does, and the
+        distance between two points as ``GeometryOnSphere.distance()`` does. So it is the
+        same number, to the last bit where NumPy rounds an inverse cosine as the C library
+        pyGPlates uses does (and to within that rounding anywhere else). pyGPlates does more
+        than that arithmetic in a few places, though, and `is_unsure` (an (N,) array) is
+        where a point is anywhere near one of them, or near where the least difference in
         its latitude or longitude would change which nodes are nearest. For those points use
         'get_nearest_grid_nodes()'.
         """
@@ -996,10 +1004,14 @@ class ObstacleGrid(object):
             is_wide = (centre_lengths[polygon_indices] < 1e-6) | (
                 cos_radii < _WIDE_POLYGON_COSINE
             )
-            # The radii as straight-line distances, as the tree of nodes measures them (with a
-            # little added in case a node is right on the circle).
-            radii = np.sqrt(np.maximum(2.0 - 2.0 * cos_radii, 0.0)) + 1e-6
-            nodes_in_circles = grid._node_tree.query_ball_point(centres, radii)
+            # The radii as straight-line distances, as the tree of nodes measures them. A
+            # little is added because pyGPlates counts a point just outside a polygon's outline
+            # (by up to about 1.4e-6 radians) as inside it. A wide polygon's nodes are not
+            # looked up: all the nodes are tested.
+            radii = np.sqrt(np.maximum(2.0 - 2.0 * cos_radii, 0.0)) + _CROSSING_MARGIN
+            nodes_in_circles = grid._node_tree.query_ball_point(
+                centres, np.where(is_wide, 0.0, radii)
+            )
 
             # Visit the widest polygons first: most nodes inside a polygon are inside one of
             # these, and a node already found to be inside a polygon is not tested again.
@@ -1421,6 +1433,12 @@ class DistanceGrid(object):
     def __init__(
         self, obstacle_grid, source_geometries, distance_threshold_radians=None
     ):
+        # As pyGPlates says of the same threshold, which it is given below.
+        if distance_threshold_radians is not None and math.isnan(
+            distance_threshold_radians
+        ):
+            raise ValueError("Distance threshold must not be NaN.")
+
         self.obstacle_grid = obstacle_grid
         self.grid = obstacle_grid.grid
         self.distance_threshold_radians = distance_threshold_radians
@@ -1486,7 +1504,11 @@ class DistanceGrid(object):
 
     def shortest_distances(self, target_points):
         """The shortest distance of each of many target points: what `shortest_distance`
-        returns for each, to the last bit, but for all of them at once, which is much faster.
+        returns for each, but for all of them at once, which is much faster.
+
+        The distances are the same as `shortest_distance` returns to within the rounding of
+        the last bit of a number -- and exactly the same on a computer where NumPy rounds an
+        inverse cosine as the C library that pyGPlates uses does.
 
         Parameters
         ----------
@@ -1727,8 +1749,10 @@ class DistanceGrid(object):
             graph,
             directed=True,
             indices=num_nodes,
+            # No node is within a negative threshold of a source, so there is nowhere to
+            # start from and zero does as well (SciPy does not take a negative limit).
             limit=(
-                distance_threshold_radians
+                max(distance_threshold_radians, 0.0)
                 if distance_threshold_radians is not None
                 else np.inf
             ),

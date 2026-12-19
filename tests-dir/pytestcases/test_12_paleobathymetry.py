@@ -1642,6 +1642,54 @@ def test_task_memory_is_measured_where_it_is_built(
     assert math.isfinite(held) and math.isfinite(step)
 
 
+def test_measured_task_memory_allows_for_building_the_routing_grids(
+    monkeypatch,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+):
+    """Building a routing grid's obstacle and distance grids takes more memory for a while
+    than they hold afterwards, which a measurement taken afterwards does not see: a share of
+    what they hold is added for it."""
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.utils import compute_resources
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    coastlines, _, cobs = gplately_muller_static_geometries
+    setup = {
+        "rotation_model": rotation_model,
+        "proximity_features": list(cobs),
+        "topological_features": list(topology_features),
+        "continent_obstacle_features": None,
+        "plate_boundary_obstacle_feature_types": [],
+        "shortest_path_grid_subdivision_depth": 3,
+        "distance_threshold_radians": None,
+        "time_increment": 1,
+        "max_reconstruction_time": None,
+        "point_spacing": 5.0,
+    }
+    # Each time the process's memory is read it has grown by 100 bytes.
+    readings = iter(range(100, 10_000, 100))
+    monkeypatch.setattr(
+        compute_resources, "process_memory_bytes", lambda: next(readings)
+    )
+    at_start, after_setup, _, _ = distance_grids_module._measure_task_memory(
+        setup, synthetic_age_grid_filename, 0.0
+    )
+    assert (at_start, after_setup) == (100, 200)
+
+    # Routing: memory is read before the grids are built and after (100 bytes more), and
+    # again for the whole set-up, to which the share of those 100 bytes is added.
+    setup["continent_obstacle_features"] = list(coastlines)
+    readings = iter(range(100, 10_000, 100))
+    at_start, after_setup, _, _ = distance_grids_module._measure_task_memory(
+        setup, synthetic_age_grid_filename, 0.0
+    )
+    share = distance_grids_module._ROUTING_GRID_BUILD_SHARE
+    assert 0.3 < share < 1
+    assert (at_start, after_setup) == (100, 400 + int(share * 100))
+
+
 def test_worker_processes_are_given_absolute_age_grid_paths(
     monkeypatch,
     tmp_path,
@@ -5271,14 +5319,20 @@ def _awkward_obstacles(rng, grid):
             around(pygplates.PointOnSphere(80, 30), 1.45, 14, least=1.0)
         )
     )
-    # Lines, short and long (one with an arc of nearly 150 degrees), and one that repeats a
-    # point (an arc of no length).
+    # Lines, short and long (with arcs of nearly 150 degrees, and of all but 180 degrees),
+    # and one that repeats a point (an arc of no length).
     for _ in range(8):
         ring = around(random_point(), rng.choice([0.05, 0.3, 0.8]), 6)
         obstacles.append(pygplates.PolylineOnSphere(ring[: int(rng.integers(2, 6))]))
     start = random_point()
     obstacles.append(
         pygplates.PolylineOnSphere([start, towards(start, random_point(), 2.6)])
+    )
+    start = random_point()
+    obstacles.append(
+        pygplates.PolylineOnSphere(
+            [start, towards(start, random_point(), math.pi - 3e-6)]
+        )
     )
     ring = around(random_point(), 0.2, 3)
     obstacles.append(pygplates.PolylineOnSphere([ring[0], ring[1], ring[1], ring[2]]))
@@ -5391,6 +5445,73 @@ def test_obstacle_grid_is_what_pygplates_finds_node_by_node(
     )
     assert 0 < num_open < num_between_nodes_outside
     assert sum(left_to_pygplates) > 10
+
+
+def test_an_obstacle_arc_of_all_but_180_degrees_blocks_the_edges_it_crosses():
+    """Such an arc is divided into pieces to find the edges near it, and where its pieces
+    are is hard to work out accurately: the cosine of its length hardly changes with its
+    length. On a grid as fine as the default, getting that a little wrong missed edges.
+    """
+    grid = shortest_path.Grid(subdivision_depth=6)
+    start = np.array([pygplates.PointOnSphere(20, 30).to_xyz()])
+    direction = np.cross(start, [pygplates.PointOnSphere(-50, 100).to_xyz()])
+    direction /= np.linalg.norm(direction)
+    end = _points_along(start, direction, math.pi - 3e-6)
+    obstacles = [
+        pygplates.PolylineOnSphere(
+            [pygplates.PointOnSphere(*start[0].tolist()), tuple(end[0].tolist())]
+        )
+    ]
+    node_is_outside, neighbours = _obstacle_grid_node_by_node(grid, obstacles)
+    obstacle_grid = grid.create_obstacle_grid(obstacles)
+    assert [
+        obstacle_grid.get_neighbour_grid_nodes(node_index)
+        for node_index in range(len(grid.node_points))
+    ] == neighbours
+    # The arc blocks several edges at each of the couple of hundred nodes along it.
+    num_blocked = sum(
+        len(grid.get_neighbour_grid_nodes(node_index)) - len(neighbours[node_index])
+        for node_index in range(len(grid.node_points))
+    )
+    assert num_blocked > 1000
+
+
+def test_a_node_a_hair_outside_a_polygon_is_inside_it_if_pygplates_says_so():
+    """pyGPlates counts a point within about 1.4e-6 radians of a polygon's outline as inside
+    the polygon, from either side. A node that far beyond the vertex of a polygon furthest
+    from its middle is outside the circle around the polygon, where nodes are looked for.
+    """
+    grid = shortest_path.Grid(subdivision_depth=3)
+    node_index = 300
+    node = np.array([grid.node_points[node_index].to_xyz()])
+    # A triangle beside the node, with its sharpest corner 1.2e-6 radians short of the node.
+    middle = _points_along(
+        node, _right_angle_directions(np.random.default_rng(11), node), 0.05
+    )
+    towards_node = np.cross(np.cross(middle, node), middle)
+    towards_node /= np.linalg.norm(towards_node)
+    sideways = np.cross(middle, towards_node)
+    corners = [
+        _points_along(middle, direction, distance)
+        for direction, distance in (
+            (towards_node, 0.05 - 1.2e-6),
+            (-0.5 * towards_node + 0.866 * sideways, 0.02),
+            (-0.5 * towards_node - 0.866 * sideways, 0.02),
+        )
+    ]
+    polygon = pygplates.PolygonOnSphere(
+        [tuple(corner[0].tolist()) for corner in corners]
+    )
+    # The node is beyond the corner, yet in the polygon.
+    assert np.linalg.norm(node - corners[0]) == pytest.approx(1.2e-6, rel=0.01)
+    assert np.linalg.norm(node - middle) > np.linalg.norm(corners[0] - middle) + 1e-6
+    assert polygon.is_point_in_polygon(grid.node_points[node_index])
+
+    obstacle_grid = grid.create_obstacle_grid([polygon])
+    assert not obstacle_grid.node_is_outside_obstacle_polygons[node_index]
+    assert sum(obstacle_grid.node_is_outside_obstacle_polygons) == (
+        len(grid.node_points) - 1
+    )
 
 
 def test_obstacle_grid_without_obstacles_blocks_nothing():
@@ -5536,6 +5657,26 @@ def test_distance_threshold_keeps_every_node_within_it_and_no_other():
             obstacle_grid.create_distance_grid(sources, threshold)._node_distances,
             np.where(node_distances <= threshold, node_distances, np.inf),
         )
+
+
+def test_a_distance_threshold_that_nothing_is_within_gives_no_distances():
+    """A threshold of nothing, or less, is no error: no target has a distance. Not a number
+    is refused, as pyGPlates refuses it."""
+    grid = shortest_path.Grid(subdivision_depth=3)
+    obstacle_grid = grid.create_obstacle_grid(
+        [pygplates.PolygonOnSphere([(20, -10), (20, 10), (-20, 10), (-20, -10)])]
+    )
+    # One source is on a node, which is no distance from it.
+    sources = [pygplates.PointOnSphere(0.0, -30.0), grid.node_points[100]]
+    targets = [pygplates.PointOnSphere(0.0, -31.0), pygplates.PointOnSphere(0.0, 30.0)]
+    for threshold in (-1.0, 0.0):
+        distance_grid = obstacle_grid.create_distance_grid(sources, threshold)
+        assert distance_grid.shortest_distance(targets[0]) is None
+        assert np.isnan(distance_grid.shortest_distances(targets)).all()
+    assert distance_grid.shortest_distance(grid.node_points[100]) == 0.0
+
+    with pytest.raises(ValueError, match="must not be NaN"):
+        obstacle_grid.create_distance_grid(sources, math.nan)
 
 
 def _routing_target_points(rng, grid, count):
