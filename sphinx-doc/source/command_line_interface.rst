@@ -181,6 +181,7 @@ subducted.
 
 The grids are at 0.1 degrees (``-r/--grid-spacing``), as in the original workflow; Step 2
 computes distances at 0.5 degrees (``--internal-grid-spacing``) and filters them up to that.
+Both spacings must divide 180 degrees into a whole number of intervals.
 
 Distances are measured to passive continental margins. Unless ``--proximity-features`` gives
 them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that

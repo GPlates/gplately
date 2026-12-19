@@ -116,6 +116,88 @@ def test_the_vendored_age_depth_table_ships_with_its_attribution():
     assert "Richards" in text and "no licence" in text.lower()
 
 
+def test_the_vendored_age_depth_table_is_the_one_published():
+    """The table's rows, and what Step 1 reads from it at its ends.
+
+    The comparison with the original workflow reads this same table, so it cannot notice the
+    table itself changing: a truncated or re-sampled copy would still pass it.
+    """
+    from importlib.resources import files
+
+    table = np.loadtxt(str(files("gplately") / "data" / "RHCW18_age_depth.dat"))
+    assert table.shape == (3001, 2)
+    ages, depths = table[:, 0], table[:, 1]
+    assert np.all(np.diff(ages) > 0)
+    assert ages[0] == 0.0 and depths[0] == 0.2500000006347747e4
+    assert ages[-1] == 0.3000010466711368e3 and depths[-1] == 0.6266478132468194e4
+
+    # Below sea level, as basement depths are, and held at the last row past its age.
+    depth = age_to_basement_depth(
+        np.array([0.0, ages[-1], 400.0, 1000.0]), model="rhcw18"
+    )
+    np.testing.assert_array_equal(
+        depth, [-depths[0], -depths[-1], -depths[-1], -depths[-1]]
+    )
+
+
+def test_every_data_file_is_packaged():
+    """Each file in gplately/data matches the patterns that put it into wheels and sdists.
+
+    The tests read the data from the source tree, even in CI, where 'python -m pytest' run
+    from the repository imports it rather than the installed package. So a pattern that
+    stopped matching (the RHCW18 table, say, or the default passive margins) would go
+    unnoticed until a user's installed GPlately could not find the file.
+    """
+    import fnmatch
+
+    try:
+        import tomllib
+    except ImportError:  # Python 3.10
+        import tomli as tomllib
+
+    package_directory = pathlib.Path(gplately.__file__).parent
+    repository = package_directory.parent
+    if not (repository / "pyproject.toml").is_file():
+        pytest.skip("gplately is not imported from its source tree")
+
+    with open(repository / "pyproject.toml", "rb") as pyproject:
+        package_data = tomllib.load(pyproject)["tool"]["setuptools"]["package-data"]
+    manifest_lines = [
+        line.split() for line in (repository / "MANIFEST.in").read_text().splitlines()
+    ]
+    manifest_patterns = [
+        pattern
+        for words in manifest_lines
+        if words and words[0] == "include"
+        for pattern in words[1:]
+    ]
+    # Other commands (recursive-include, graft, exclude, ...) are not read here, so this
+    # would not see what they do to the data files.
+    assert not [
+        words
+        for words in manifest_lines
+        if words
+        and words[0] != "include"
+        and any("gplately/data" in word for word in words[1:])
+    ], "update this test for how MANIFEST.in now selects the data files"
+
+    data_files = sorted(
+        path.relative_to(package_directory).as_posix()
+        for path in (package_directory / "data").iterdir()
+        if path.is_file()
+    )
+    assert "data/RHCW18_age_depth.dat" in data_files
+    assert "data/Global_EarthByte_GPlates_PresentDay_COBs.gpmlz" in data_files
+    for data_file in data_files:
+        assert any(
+            fnmatch.fnmatch(data_file, pattern) for pattern in package_data["gplately"]
+        ), f"{data_file} is not in pyproject.toml's package-data"
+        assert any(
+            fnmatch.fnmatch(f"gplately/{data_file}", pattern)
+            for pattern in manifest_patterns
+        ), f"{data_file} is not in MANIFEST.in"
+
+
 def test_age_to_basement_depth_unknown_model():
     with pytest.raises(ValueError):
         age_to_basement_depth(np.array([10.0]), model="not-a-model")
@@ -610,9 +692,45 @@ def test_generate_input_points_grid():
     assert lon_flat.size == lat_flat.size == lon_1d.size * lat_1d.size
 
 
-def test_generate_input_points_grid_invalid_spacing():
-    with pytest.raises(ValueError):
-        generate_input_points_grid(0.0)
+@pytest.mark.parametrize("spacing", [0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 1.5, 10.0, 180.0])
+def test_generate_input_points_grid_spacing_is_exact(spacing):
+    """The points are the spacing asked for apart, from edge to edge of the globe."""
+    lon_1d, lat_1d, _, _ = generate_input_points_grid(spacing)
+    for coordinates, extent in ((lon_1d, 360.0), (lat_1d, 180.0)):
+        assert coordinates[0] == -extent / 2 and coordinates[-1] == extent / 2
+        assert coordinates.size == round(extent / spacing) + 1
+        np.testing.assert_allclose(np.diff(coordinates), spacing, rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "spacing, message",
+    [
+        (0.0, "must be positive"),
+        (-1.0, "must be positive"),
+        (float("nan"), "must be positive"),
+        (float("inf"), "must be positive"),
+        (True, "must be positive"),
+        # The original workflow stretched these: 0.7 to 0.700389 degrees, in grids whose
+        # filenames still said 0.7.
+        (0.7, "must divide 180 degrees"),
+        (0.1501, "must divide 180 degrees"),
+        (200.0, "must divide 180 degrees"),
+    ],
+)
+def test_generate_input_points_grid_invalid_spacing(spacing, message):
+    with pytest.raises(ValueError, match=f"grid_spacing_degrees {message}"):
+        generate_input_points_grid(spacing)
+
+
+def test_arc_minute_spacings_are_taken_at_seven_significant_figures():
+    """A spacing within a millionth of dividing 180 degrees is taken to, as its whole
+    number of intervals. (The grids themselves would be too big for a test.)"""
+    from gplately.grids._utils import intervals_in_180_degrees
+
+    assert intervals_in_180_degrees("spacing", 0.0833333) == 180 * 12  # 5 arc-minutes
+    assert intervals_in_180_degrees("spacing", 0.01666667) == 180 * 60  # 1 arc-minute
+    with pytest.raises(ValueError, match="7 significant figures"):
+        intervals_in_180_degrees("spacing", 0.0166667)
 
 
 def test_generate_distance_grids(
@@ -864,8 +982,10 @@ def test_an_internal_spacing_no_coarser_than_the_output_computes_directly(
         ({"internal_grid_spacing": 0.0}, "internal_grid_spacing"),
         ({"internal_grid_spacing": -0.5}, "internal_grid_spacing"),
         ({"internal_grid_spacing": float("nan")}, "internal_grid_spacing"),
+        ({"internal_grid_spacing": 0.7}, "internal_grid_spacing must divide 180"),
         ({"grid_spacing": 0.0}, "grid_spacing must be positive"),
         ({"grid_spacing": float("nan")}, "grid_spacing must be positive"),
+        ({"grid_spacing": 0.7}, "^grid_spacing must divide 180"),
     ],
 )
 def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message):
@@ -889,6 +1009,28 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
         ),
         (distance_grids_cmd.add_parser, ["generate-distance-grids", "out", "-r", "-1"]),
         (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "-r", "0.7"],
+        ),
+        (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "--internal-grid-spacing", "0.7"],
+        ),
+        (paleobathymetry_cmd.add_parser, ["paleobathymetry", "out", "-r", "0.7"]),
+        # Which would write sediment thickness grids at the stretched spacing of distance
+        # grids named 0.7d.
+        (
+            sediment_grids_cmd.add_parser,
+            [
+                "generate-sediment-grids",
+                "out",
+                "--distance-grids-dir",
+                "d",
+                "-r",
+                "0.7",
+            ],
+        ),
+        (
             sediment_grids_cmd.add_parser,
             [
                 "generate-sediment-grids",
@@ -901,11 +1043,14 @@ def test_spacings_are_checked_before_anything_is_loaded(spacing_kwargs, message)
         ),
     ],
 )
-def test_cli_rejects_a_spacing_that_is_not_positive_as_it_parses(add_parser, argv):
-    """Before the plate model and its age grids are downloaded, not after."""
+def test_cli_rejects_a_bad_spacing_as_it_parses(add_parser, argv, capsys):
+    """Not positive, or not dividing 180 degrees: refused before the plate model and its age
+    grids are downloaded, not after."""
     parser = _build_subparser(add_parser)
     with pytest.raises(SystemExit):
         parser.parse_args(argv)
+    if argv[-1] == "0.7":
+        assert "the spacing must divide 180 degrees" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -1376,6 +1521,51 @@ def test_age_grids_processed_together_equal_age_grids_processed_alone(
         assert np.isfinite(alone).any()
 
 
+@pytest.mark.parametrize(
+    "max_reconstruction_time, times",
+    [(3.0, [0.0, 1.0, 2.0, 3.0]), (2.5, [0.0, 1.0, 2.0])],
+)
+def test_the_oldest_time_reconstructed_is_max_reconstruction_time_itself(
+    monkeypatch,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+    synthetic_age_grid_filename,
+    max_reconstruction_time,
+    times,
+):
+    """As the original, which stops at the first time *past* it (ocean_basin_proximity.py's
+    'time > max_topological_reconstruction_time', EarthByte/predicting-sediment-thickness
+    fa80c8d). The synthetic age grid's oceans are up to 45 Myr old, so they would go on.
+    """
+    from gplately.grids import distance_grids as distance_grids_module
+
+    times_measured = []
+    resolve = distance_grids_module._resolve_proximity_geometries
+
+    def recording_resolve(setup, time):
+        times_measured.append(time)
+        return resolve(setup, time)
+
+    monkeypatch.setattr(
+        distance_grids_module, "_resolve_proximity_geometries", recording_resolve
+    )
+    kwargs = _distance_grids_kwargs(
+        gplately_muller_reconstruction_files,
+        gplately_muller_static_geometries,
+        nprocs=1,
+    )
+    # (No routing, which this does not need, to keep it quick.)
+    kwargs.update(
+        max_reconstruction_time=max_reconstruction_time,
+        continent_obstacle_features=None,
+    )
+    generate_distance_grids(
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)], **kwargs
+    )
+    # (Distinct, since measuring a task's memory, if the plan needs it, resolves the first.)
+    assert sorted(set(times_measured)) == times
+
+
 def test_distances_computed_in_worker_processes_equal_those_computed_here(
     monkeypatch,
     gplately_muller_reconstruction_files,
@@ -1719,6 +1909,44 @@ def test_memory_is_measured_only_when_it_might_limit_the_plan(monkeypatch):
     ]
 
 
+def test_a_deeper_routing_grid_is_counted_in_the_estimate(monkeypatch):
+    """Each extra depth takes four times the memory, which a fixed estimate would miss: at
+    depth 9 about 6 GB, more than the whole of the generous estimate for depth 6."""
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.utils import compute_resources
+
+    def routing(depth):
+        return {
+            "continent_obstacle_features": [],
+            "shortest_path_grid_subdivision_depth": depth,
+        }
+
+    generous = distance_grids_module._generous_task_fixed_bytes
+    default = distance_grids_module._GENEROUS_TASK_FIXED_BYTES
+    assert generous({}) == generous(routing(6)) == generous(routing(2)) == default
+    # Not routing, the depth is not used.
+    assert generous({"shortest_path_grid_subdivision_depth": 9}) == default
+    assert generous(routing(7)) > default
+    assert generous(routing(9)) - default > 6e9
+
+    measured = []
+
+    def fake_measure(setup, filename, time):
+        measured.append(setup["shortest_path_grid_subdivision_depth"])
+        return (1e9, 1.4e9, 120.0, 650.0)
+
+    monkeypatch.setattr(distance_grids_module, "_measure_task_memory", fake_measure)
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
+    # In 8 GB, the generous estimate fits at depth 6, so nothing is measured; at depth 9 it
+    # does not, so a task is measured.
+    for depth in (6, 9):
+        distance_grids_module._choose_distance_tasks(
+            routing(depth), counts, 1, 8.0, num_points=260_000, num_output_points=0
+        )
+    assert measured == [9]
+
+
 def test_step_2_warns_when_even_one_age_grid_on_one_process_may_not_fit(
     monkeypatch, gplately_caplog
 ):
@@ -1968,6 +2196,14 @@ def test_generate_distance_grids_output_directory(
     )
 
     assert (output_dir / "mean_distance_10.0d_0.0.nc").is_file()
+    # On the points of every other grid the workflow writes (see
+    # test_grids_are_registered_as_the_original_workflows_were).
+    lon_1d, lat_1d, _, _ = generate_input_points_grid(10.0)
+    _, lon, lat = gplately.read_netcdf_grid(
+        str(output_dir / "mean_distance_10.0d_0.0.nc"), return_grids=True
+    )
+    np.testing.assert_array_equal(lon, lon_1d)
+    np.testing.assert_array_equal(lat, lat_1d)
 
 
 def test_generate_sediment_thickness_grids(
@@ -2010,6 +2246,59 @@ def test_generate_sediment_thickness_grids_missing_time_raises():
             [("does-not-matter.nc", 0.0)],
             distance_grids={},  # no entry for time 0.0
         )
+
+
+# =============================================================================
+# Grid registration
+# =============================================================================
+
+
+def test_grids_are_registered_as_the_original_workflows_were(
+    tmp_path, synthetic_age_grid_filename
+):
+    """Gridline-registered, from -180 to 180 and from -90 to 90 degrees, each value at its
+    point, as the original workflows' GMT xyz2grd output was. GMT no longer writes them, so
+    this is what keeps the port's grids where theirs were.
+    """
+    lon_1d, lat_1d, _, _ = generate_input_points_grid(10.0)
+    # Not symmetric in either direction, so a flip or a transpose cannot go unnoticed.
+    ramp = 100.0 * np.arange(lat_1d.size)[:, np.newaxis] + np.arange(lon_1d.size)
+
+    path = str(tmp_path / "ramp.nc")
+    gplately.write_netcdf_grid(path, ramp)
+    with netCDF4.Dataset(path) as cdf:
+        np.testing.assert_array_equal(cdf["lon"][:], lon_1d)
+        np.testing.assert_array_equal(cdf["lat"][:], lat_1d)
+        assert cdf["z"].dimensions == ("lat", "lon")
+        np.testing.assert_array_equal(cdf["z"][:], ramp)
+
+    grid, lon, lat = gplately.read_netcdf_grid(path, return_grids=True)
+    np.testing.assert_array_equal(lon, lon_1d)
+    np.testing.assert_array_equal(lat, lat_1d)
+    # Each value is sampled back at its own point, poles and the antimeridian included.
+    rows, columns = np.meshgrid(
+        [0, 1, lat_1d.size // 2, lat_1d.size - 1], [0, 7, lon_1d.size - 1]
+    )
+    np.testing.assert_allclose(
+        gplately.grids.sample_grid(lon_1d[columns], lat_1d[rows], grid),
+        ramp[rows, columns],
+        rtol=1e-12,
+    )
+
+    # And the grids the workflow writes are on those points.
+    simple_paleobathymetry(
+        rotation_model=None,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        grid_spacing=10.0,
+        distance_grids=_flat_distance_grids([0.0]),
+        output_directory=str(tmp_path / "output"),
+    )
+    written = sorted((tmp_path / "output").rglob("*.nc"))
+    assert len(written) == 2  # Steps 3 and 4 (Step 2's were given)
+    for filename in written:
+        _, lon, lat = gplately.read_netcdf_grid(str(filename), return_grids=True)
+        np.testing.assert_array_equal(lon, lon_1d)
+        np.testing.assert_array_equal(lat, lat_1d)
 
 
 # =============================================================================
@@ -2707,6 +2996,13 @@ def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
     ):
         with pytest.raises(ValueError):
             _merge_with_fake_pybacktrack(**{"grid_spacing_degrees": 0.5, **bad})
+    # pyBacktrack would stretch it, as Steps 1-4 refuse to.
+    with pytest.raises(
+        ValueError, match="grid_spacing_degrees must divide 180 degrees"
+    ):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=0.7, youngest_time=0.0, oldest_time=10.0
+        )
     # 0.5 and 1 Ma would both be written to paleobathymetry_1Ma.nc (whole Ma, by default).
     with pytest.raises(ValueError, match="paleobathymetry_"):
         _merge_with_fake_pybacktrack(
@@ -3628,6 +3924,285 @@ def test_passive_margin_polylines_merges_across_closed_ring_seam():
     assert len(list(margins[0].get_points())) == len(lons) - 1
 
 
+_RING_LONGITUDES = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "subduction_zones",
+    [[], [pygplates.PolylineOnSphere([(60.0, 0.0), (60.0, 10.0)])]],
+)
+def test_a_closed_ring_with_no_active_arc_is_one_closed_margin(subduction_zones):
+    ring = pygplates.PolylineOnSphere([(0.0, lon) for lon in _RING_LONGITUDES])
+
+    [margin] = passive_margin_polylines(
+        ring, subduction_zones, max_distance_radians=np.radians(1.1)
+    )
+
+    # Every point, so still closed.
+    assert list(margin.get_points()) == list(ring.get_points())
+
+
+def test_a_closed_ring_whose_closing_arc_is_active_is_not_rotated():
+    """Its passive stretch already starts and ends at the ring's start, as the originals'
+    would: one margin, in the ring's own order."""
+    ring = pygplates.PolylineOnSphere([(0.0, lon) for lon in _RING_LONGITUDES])
+    # Near the midpoint of the (315, 0) arc only.
+    subduction_zone = pygplates.PolylineOnSphere([(0.5, 330.0), (0.5, 345.0)])
+
+    [margin] = passive_margin_polylines(
+        ring, [subduction_zone], max_distance_radians=np.radians(1.1)
+    )
+
+    assert [
+        round(lon % 360.0, 6) for _, lon in (p.to_lat_lon() for p in margin)
+    ] == _RING_LONGITUDES[:-1]
+
+
+def _square_continent(centre_lon, half_side):
+    """A continental polygon from -half_side to half_side degrees of latitude, and the same
+    either side of `centre_lon`, with a point every degree along its sides."""
+    edge = np.linspace(-half_side, half_side, int(2 * half_side) + 1)
+    polygon = pygplates.PolygonOnSphere(
+        [(-half_side, centre_lon + offset) for offset in edge]
+        + [(lat, centre_lon + half_side) for lat in edge[1:]]
+        + [(half_side, centre_lon + offset) for offset in edge[::-1][1:]]
+        + [(lat, centre_lon - half_side) for lat in edge[::-1][1:-1]]
+    )
+    feature = pygplates.Feature()
+    feature.set_geometry(polygon)
+    feature.set_reconstruction_plate_id(0)
+    return feature
+
+
+def test_a_margin_across_a_real_contours_start_is_one_polyline():
+    """Contours are closed rings (their first point is their last), which is what makes
+    passive_margin_polylines join a passive stretch running across a contour's start."""
+    contouring = gplately.ContinentContouring(
+        pygplates.RotationModel([]), [_square_continent(10.0, 10.0)], 1.0
+    )
+    [continent] = contouring.get_contoured_continents(0.0)
+    [contour] = continent.get_contours()
+    points = list(contour.get_points())
+    assert points[0] == points[-1]
+
+    # A subduction zone a degree off the middle of the contour's side farthest from its
+    # start, so the passive stretch runs right across the start. (The contour runs half a
+    # contouring grid spacing outside the square, from -10.5 to 10.5 degrees of latitude and
+    # -0.5 to 20.5 of longitude.)
+    middles_and_subduction_zones = [
+        ((-10.5, 10.0), [(-11.5, 7.0), (-11.5, 13.0)]),  # south
+        ((10.5, 10.0), [(11.5, 7.0), (11.5, 13.0)]),  # north
+        ((0.0, -0.5), [(-3.0, -1.5), (3.0, -1.5)]),  # west
+        ((0.0, 20.5), [(-3.0, 21.5), (3.0, 21.5)]),  # east
+    ]
+    _, subduction_zone_points = max(
+        middles_and_subduction_zones,
+        key=lambda middle_and_line: pygplates.GeometryOnSphere.distance(
+            points[0], pygplates.PointOnSphere(*middle_and_line[0])
+        ),
+    )
+    subduction_zone = pygplates.PolylineOnSphere(subduction_zone_points)
+    max_distance_radians = np.radians(1.5)
+
+    margins = passive_margin_polylines(contour, [subduction_zone], max_distance_radians)
+
+    assert len(margins) == 1
+    # Where the originals give two, split at the start.
+    original_margins = _original_passive_margin_polylines(
+        contour, [subduction_zone], max_distance_radians
+    )
+    assert len(original_margins) == 2
+    assert _arcs(margins) == _arcs(original_margins)
+
+
+def _original_find_passive_margin_geometries_on_contour(
+    passive_margin_geometries,
+    subduction_zone_lines,
+    contoured_continent_segments,
+    max_distance_of_subduction_zone_from_active_margin_radians,
+):
+    """create_passive_margins.py's _find_passive_margin_geometries_on_contour()
+    (EarthByte/continent-contouring 47bf3df), transcribed. Its module-level
+    max_distance_of_subduction_zone_from_active_margin_radians is passed in."""
+    passive_margin_adjacent_points = []
+    for contoured_continent_segment in contoured_continent_segments:
+        contoured_continent_line_segment = pygplates.PolylineOnSphere(
+            (
+                contoured_continent_segment.get_start_point(),
+                contoured_continent_segment.get_end_point(),
+            )
+        )
+        is_active_margin = False
+        for subduction_zone_line in subduction_zone_lines:
+            if (
+                pygplates.GeometryOnSphere.distance(
+                    contoured_continent_line_segment,
+                    subduction_zone_line,
+                    max_distance_of_subduction_zone_from_active_margin_radians,
+                )
+                is not None
+            ):
+                is_active_margin = True
+                break
+        is_passive_margin = not is_active_margin
+        if is_passive_margin:
+            if not passive_margin_adjacent_points:
+                passive_margin_adjacent_points.append(
+                    contoured_continent_line_segment[0]
+                )
+            passive_margin_adjacent_points.append(contoured_continent_line_segment[1])
+        else:
+            if passive_margin_adjacent_points:
+                passive_margin_geometries.append(
+                    pygplates.PolylineOnSphere(passive_margin_adjacent_points)
+                )
+                del passive_margin_adjacent_points[:]
+    if passive_margin_adjacent_points:
+        passive_margin_geometries.append(
+            pygplates.PolylineOnSphere(passive_margin_adjacent_points)
+        )
+
+
+def _original_passive_margin_polylines(
+    contour_polyline, subduction_lines, max_distance_radians
+):
+    """simple_paleobathymetry's _passive_margin_polylines() (generate_continent_contours.py at
+    EarthByte/simple_paleobathymetry 32789a0), transcribed (it is passed pygplates)."""
+    points = list(contour_polyline.get_points())
+    if len(points) < 2:
+        return []
+
+    def _near_subduction(p0, p1):
+        if not subduction_lines:
+            return False
+        seg = pygplates.PolylineOnSphere([p0, p1])
+        for sub in subduction_lines:
+            if (
+                pygplates.GeometryOnSphere.distance(seg, sub, max_distance_radians)
+                is not None
+            ):
+                return True
+        return False
+
+    margins = []
+    run = [points[0]]
+    for i in range(1, len(points)):
+        if _near_subduction(points[i - 1], points[i]):
+            if len(run) >= 2:
+                margins.append(pygplates.PolylineOnSphere(run))
+            run = [points[i]]
+        else:
+            run.append(points[i])
+    if len(run) >= 2:
+        margins.append(pygplates.PolylineOnSphere(run))
+    return margins
+
+
+def _original_subduction_zone_lines(topology_features, rotation_model, time):
+    """The subduction zone lines create_passive_margins.py's find_passive_margins() tests
+    contours against (EarthByte/continent-contouring 47bf3df), transcribed."""
+    resolved_topologies = []
+    shared_boundary_sections = []
+    pygplates.resolve_topologies(
+        topology_features,
+        rotation_model,
+        resolved_topologies,
+        time,
+        shared_boundary_sections,
+    )
+    subduction_zone_lines = []
+    for shared_boundary_section in shared_boundary_sections:
+        if (
+            shared_boundary_section.get_feature().get_feature_type()
+            == pygplates.FeatureType.gpml_subduction_zone
+        ):
+            subduction_zone_lines.extend(
+                shared_sub_segment.get_resolved_geometry()
+                for shared_sub_segment in shared_boundary_section.get_shared_sub_segments()
+            )
+    return subduction_zone_lines
+
+
+def _arcs(polylines):
+    """Each great circle arc of `polylines`, as a (start, end) pair, counted."""
+    from collections import Counter
+
+    arcs = Counter()
+    for polyline in polylines:
+        points = [point.to_xyz() for point in polyline.get_points()]
+        arcs.update(zip(points[:-1], points[1:]))
+    return arcs
+
+
+def test_passive_margins_match_both_originals(
+    gplately_muller_reconstruction_files, gplately_muller_static_geometries
+):
+    """The arcs both originals call passive margin, and no others.
+
+    Compared as arcs, since the polylines they make up can differ: passive_margin_polylines
+    joins a passive stretch running across a contour's start, which the originals split in
+    two. So there can only be fewer of them here. The topologies are resolved as the
+    originals resolve them, and 500 km (generate_passive_margins' default, and theirs)
+    converted to radians as they convert it.
+    """
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    _, continental_polygons, _ = gplately_muller_static_geometries
+    times = [0.0, 50.0, 100.0]
+    result = generate_passive_margins(
+        rotation_model=rotation_model,
+        continent_polygon_features=continental_polygons,
+        topological_features=topology_features,
+        times=times,
+        point_spacing_degrees=2.0,
+        nprocs=1,
+    )
+    max_distance_radians = 500.0 / pygplates.Earth.mean_radius_in_kms
+
+    joined_somewhere = False
+    for time in times:
+
+        def geometries_at(key):
+            return [
+                geometry
+                for feature in result[key]
+                if feature.is_valid_at_time(time)
+                for geometry in feature.get_geometries()
+            ]
+
+        contours = geometries_at("continent_contour_features")
+        margins = geometries_at("passive_margin_features")
+        subduction_zone_lines = _original_subduction_zone_lines(
+            topology_features, rotation_model, time
+        )
+        create_passive_margins = []
+        for contour in contours:
+            _original_find_passive_margin_geometries_on_contour(
+                create_passive_margins,
+                subduction_zone_lines,
+                contour.get_segments(),
+                max_distance_radians,
+            )
+        simple_paleobathymetry_margins = [
+            margin
+            for contour in contours
+            for margin in _original_passive_margin_polylines(
+                contour, subduction_zone_lines, max_distance_radians
+            )
+        ]
+
+        assert contours and margins
+        assert (
+            _arcs(margins)
+            == _arcs(create_passive_margins)
+            == _arcs(simple_paleobathymetry_margins)
+        )
+        assert len(simple_paleobathymetry_margins) == len(create_passive_margins)
+        assert len(margins) <= len(create_passive_margins)
+        joined_somewhere |= len(margins) < len(create_passive_margins)
+    # So the partitions really were compared.
+    assert joined_somewhere
+
+
 def test_generate_passive_margins(
     gplately_muller_reconstruction_files, gplately_muller_static_geometries
 ):
@@ -3737,6 +4312,89 @@ def test_passive_margin_thresholds_can_be_functions(
     )
     assert _feature_points(unbuffered["continent_contour_features"]) != _feature_points(
         numbers["continent_contour_features"]
+    )
+
+
+def test_contouring_options_reach_the_engine_in_its_units():
+    """Areas over the Earth's radius squared, distances over its radius.
+
+    A misplaced square is a factor of 6,371 out, which keeps every continent, or none, rather
+    than failing.
+    """
+    from gplately.grids.continent_contouring import _contourer_kwargs
+
+    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+    options = dict(
+        point_spacing_degrees=0.5,
+        area_threshold_square_kms=4e6,
+        buffer_and_gap_distance_kms=100.0,
+        polygon_buffer_and_gap_distance_kms=None,
+        exclusion_area_threshold_square_kms=8e5,
+        separation_distance_threshold_radians=0.01,
+    )
+    assert _contourer_kwargs(**options) == pytest.approx(
+        {
+            "continent_contouring_point_spacing_degrees": 0.5,
+            "continent_contouring_area_threshold_steradians": 4e6 / earth_radius_km**2,
+            "continent_contouring_buffer_and_gap_distance_radians": 100.0
+            / earth_radius_km,
+            "continent_exclusion_area_threshold_steradians": 8e5 / earth_radius_km**2,
+            "continent_separation_distance_threshold_radians": 0.01,
+        },
+        rel=1e-15,
+    )
+    options.update(
+        buffer_and_gap_distance_kms=None, polygon_buffer_and_gap_distance_kms=50.0
+    )
+    assert _contourer_kwargs(**options)[
+        "continent_polygon_buffer_and_gap_distance_radians"
+    ] == pytest.approx(50.0 / earth_radius_km, rel=1e-15)
+
+
+def test_an_area_threshold_in_square_kms_keeps_what_steradians_keep():
+    """4 million square kilometres, between a continent of about 3 million and one of about 5
+    million (as contoured), keeps the larger: as the engine does with 4 million over the
+    Earth's radius squared steradians."""
+    # Of about 2.8 and 4.9 million square kilometres (contoured half a degree outside them).
+    features = [_square_continent(0.0, 7.5), _square_continent(90.0, 10.0)]
+    common = dict(
+        continent_polygon_features=features,
+        times=[0.0],
+        point_spacing_degrees=1.0,
+        nprocs=1,
+    )
+    contour_features = gplately.generate_continent_contours(
+        pygplates.RotationModel([]), area_threshold_square_kms=4e6, **common
+    )["continent_contour_features"]
+    [contour] = [
+        geometry
+        for feature in contour_features
+        for geometry in feature.get_geometries()
+    ]
+    assert min(lon for _, lon in (point.to_lat_lon() for point in contour)) > 70.0
+
+    earth_radius_km = pygplates.Earth.mean_radius_in_kms
+    engine = gplately.ContinentContouring(
+        pygplates.RotationModel([]),
+        features,
+        1.0,
+        continent_contouring_area_threshold_steradians=4e6 / earth_radius_km**2,
+        continent_exclusion_area_threshold_steradians=8e5 / earth_radius_km**2,
+    )
+    [continent] = engine.get_contoured_continents(0.0)
+    [engine_contour] = continent.get_contours()
+    assert [point.to_xyz() for point in contour] == [
+        point.to_xyz() for point in engine_contour
+    ]
+
+    # Both, without the threshold.
+    assert (
+        len(
+            gplately.generate_continent_contours(
+                pygplates.RotationModel([]), area_threshold_square_kms=0.0, **common
+            )["continent_contour_features"]
+        )
+        == 2
     )
 
 
@@ -4303,6 +4961,65 @@ def test_target_unreachable_when_completely_enclosed():
     assert routed_distance is None
 
 
+@pytest.mark.parametrize("subdivision_depth", [1, 2])
+def test_the_coarsest_routing_grids_still_route(subdivision_depth):
+    """Depth was hardwired at 6 in the original. Now that it is a parameter, the coarsest
+    grids must still route around an obstacle, if roughly."""
+    grid = shortest_path.Grid(subdivision_depth=subdivision_depth)
+    obstacle = pygplates.PolygonOnSphere([(20, -10), (20, 10), (-20, 10), (-20, -10)])
+    source = pygplates.PointOnSphere(0.0, -30.0)
+    distance_grid = grid.create_obstacle_grid([obstacle]).create_distance_grid([source])
+
+    target = pygplates.PointOnSphere(0.0, 30.0)
+    routed_distance = distance_grid.shortest_distance(target)
+    assert routed_distance is not None
+    assert routed_distance > pygplates.GeometryOnSphere.distance(source, target)
+
+
+@pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True])
+def test_a_routing_grid_of_depth_0_is_refused(subdivision_depth):
+    """A 90 degree grid, whose neighbouring nodes can be antipodal: it used to fail only when
+    pyGPlates was asked for an arc between two of them. And only whole numbers: 6.0 failed in
+    a bit shift, and True made a grid of depth 1."""
+    with pytest.raises(ValueError, match="whole number, at least 1"):
+        shortest_path.Grid(subdivision_depth=subdivision_depth)
+
+
+@pytest.mark.parametrize("subdivision_depth", [0, -1, 6.0, True, "6"])
+def test_routing_grid_depth_is_checked_before_anything_is_loaded(subdivision_depth):
+    # The filenames do not exist, so loading anything would fail differently.
+    with pytest.raises(
+        ValueError,
+        match="shortest_path_grid_subdivision_depth must be a whole number, at least 1",
+    ):
+        generate_distance_grids(
+            rotation_model="unused.rot",
+            proximity_features="unused.gpml",
+            topological_features="unused.gpml",
+            age_grid_filenames_and_times=[("unused.nc", 0.0)],
+            shortest_path_grid_subdivision_depth=subdivision_depth,
+        )
+
+
+@pytest.mark.parametrize(
+    "add_parser, argv",
+    [
+        (
+            distance_grids_cmd.add_parser,
+            ["generate-distance-grids", "out", "--shortest-path-grid-depth", "0"],
+        ),
+        (
+            paleobathymetry_cmd.add_parser,
+            ["paleobathymetry", "out", "--shortest-path-grid-depth", "1.5"],
+        ),
+    ],
+)
+def test_cli_rejects_a_bad_routing_grid_depth_as_it_parses(add_parser, argv):
+    parser = _build_subparser(add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(argv)
+
+
 # =============================================================================
 # gplately.commands.{paleobathymetry,distance_grids,sediment_grids,passive_margins} -- CLI
 # argument-parsing for 'paleobathymetry'/'pb', 'generate-distance-grids'/'gdg',
@@ -4345,6 +5062,66 @@ def test_gplately_command_registers_the_subcommand(
         gplately_main()
     assert exit_info.value.code == 0
     assert f"gplately {name}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "min_time, max_time, time_step, times",
+    [
+        # As the original workflows' range(min_time, max_time + 1, time_step).
+        (0.0, 100.0, 1.0, [float(time) for time in range(0, 101, 1)]),
+        (0.0, 10.0, 3.0, [0.0, 3.0, 6.0, 9.0]),
+        (4.0, 4.0, 1.0, [4.0]),
+        # Never past max_time, where a step does not divide the range.
+        (0.0, 1.0, 0.6, [0.0, 0.6]),
+        # max_time kept, though 0.3 / 0.1 is 2.9999999999999996.
+        (0.0, 0.3, 0.1, [0.0, 0.1, 0.2, 0.3]),
+        (0.5, 2.0, 0.5, [0.5, 1.0, 1.5, 2.0]),
+        (0.0, 1.0, 0.1, [i / 10 for i in range(11)]),
+    ],
+)
+def test_cli_times_are_those_range_gives(min_time, max_time, time_step, times):
+    given = common_args_cmd._time_range(min_time, max_time, time_step)
+    # Exactly, not approximately: 0.3 and not 0.30000000000000004, which an age-grid
+    # template's {time} would print.
+    assert given == times
+    assert [f"{time}" for time in given] == [f"{time}" for time in times]
+
+
+def test_cli_time_step_must_be_positive():
+    with pytest.raises(ValueError, match="time_step must be positive"):
+        common_args_cmd._time_range(0.0, 1.0, 0.0)
+
+
+def test_cli_refuses_a_range_with_no_times():
+    """-e is the youngest time and -s the oldest, so they are easily swapped: that used to
+    write nothing and say the grids were written."""
+    with pytest.raises(
+        ValueError, match="no times from --min-time 100 to --max-time 0"
+    ):
+        common_args_cmd._time_range(100.0, 0.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "add_parser, name",
+    [
+        (paleobathymetry_cmd.add_parser, "paleobathymetry"),
+        (passive_margins_cmd.add_parser, "generate-passive-margins"),
+    ],
+)
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--time-step", "0"],
+        ["--time-step", "-1"],
+        ["--time-step", "nan"],
+        ["--max-time", "inf"],
+        ["--min-time", "nan"],
+    ],
+)
+def test_cli_rejects_bad_times_as_it_parses(add_parser, name, flags):
+    parser = _build_subparser(add_parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args([name, "out", *flags])
 
 
 def test_paleobathymetry_parser_defaults():
@@ -5594,6 +6371,14 @@ def test_step_2_arguments_go_with_computing_step_2(synthetic_age_grid_filename):
     with pytest.raises(TypeError, match="topological_features is needed"):
         simple_paleobathymetry(
             rotation_model="rotations.rot", age_grid_filenames_and_times=pairs
+        )
+    # A spacing Step 2 would refuse, refused before the grids are read.
+    with pytest.raises(ValueError, match="grid_spacing must divide 180 degrees"):
+        simple_paleobathymetry(
+            rotation_model=None,
+            age_grid_filenames_and_times=pairs,
+            grid_spacing=0.7,
+            distance_grids={0.0: "does-not-exist.nc"},
         )
     # None of the age grids' times: an error, not a run that does nothing.
     with pytest.raises(ValueError, match="distance_grids has none of the age grids"):

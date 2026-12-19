@@ -51,6 +51,7 @@ segments, or the ``passive_margin_features`` from
 import contextlib
 import logging
 import math
+import numbers
 import os
 from importlib.resources import files
 
@@ -65,6 +66,7 @@ from ._utils import (
     time_index_at_or_after,
     distance_grid_filename,
     format_spacing_in_filename,
+    intervals_in_180_degrees,
     resolve_decimal_places_in_time,
 )
 from ..lib import shortest_path
@@ -97,22 +99,26 @@ def generate_input_points_grid(grid_spacing_degrees):
     Parameters
     ----------
     grid_spacing_degrees : float
-        Spacing between points, in degrees. Must be positive.
+        Spacing between points, in degrees. Must be positive, and divide 180 degrees into a
+        whole number of intervals.
 
     Returns
     -------
     lon_1d, lat_1d : numpy.ndarray
-        1-D coordinate arrays, from -180 to 180 (inclusive of both endpoints when they are an
-        integer multiple of the spacing away from the start) and -90 to 90 respectively.
+        1-D coordinate arrays, from -180 to 180 and from -90 to 90, both endpoints included.
     lon_flat, lat_flat : numpy.ndarray
         The corresponding flattened (lon, lat) coordinates of every point in the grid, in
         row-major (lat-major) order matching a ``(lat, lon)``-shaped 2-D grid.
-    """
-    if grid_spacing_degrees <= 0:
-        raise ValueError("grid_spacing_degrees must be positive.")
 
-    num_lon = int(math.floor(360.0 / grid_spacing_degrees)) + 1
-    num_lat = int(math.floor(180.0 / grid_spacing_degrees)) + 1
+    Raises
+    ------
+    ValueError
+        If `grid_spacing_degrees` is not positive, or does not divide 180 degrees.
+    """
+    intervals = intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
+
+    num_lon = 2 * intervals + 1
+    num_lat = intervals + 1
     lon_1d = np.linspace(-180.0, 180.0, num_lon)
     lat_1d = np.linspace(-90.0, 90.0, num_lat)
 
@@ -232,6 +238,12 @@ _MIN_AGE_GRIDS_PER_TASK = 10
 _GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
 _GENEROUS_HELD_BYTES_PER_POINT = 200
 _GENEROUS_STEP_BYTES_PER_POINT = 1000
+
+# A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the
+# default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes
+# four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB
+# at 8.
+_ROUTING_GRID_BYTES_AT_DEPTH_6 = int(1e8)
 
 # Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier
 # and the measured increase comes out near zero.
@@ -555,6 +567,7 @@ def _checked_step_2_arguments(
     decimal_places_in_time,
     nprocs,
     max_memory_usage_in_gb,
+    shortest_path_grid_subdivision_depth,
 ):
     """Step 2's cheap checks, for `_distance_grids` and for a caller with work to do first.
 
@@ -568,15 +581,20 @@ def _checked_step_2_arguments(
         (os.path.abspath(os.fspath(filename)), time)
         for filename, time in age_grid_filenames_and_times
     ]
-    if not (math.isfinite(grid_spacing) and grid_spacing > 0):
-        raise ValueError(f"grid_spacing must be positive, not {grid_spacing!r}.")
-    if internal_grid_spacing is not None and not (
-        math.isfinite(internal_grid_spacing) and internal_grid_spacing > 0
+    intervals_in_180_degrees("grid_spacing", grid_spacing)
+    if internal_grid_spacing is not None:
+        intervals_in_180_degrees("internal_grid_spacing", internal_grid_spacing)
+    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
+    # Depth 0 fails only once a worker builds its grid, after everything has been loaded.
+    if not (
+        isinstance(shortest_path_grid_subdivision_depth, numbers.Integral)
+        and not isinstance(shortest_path_grid_subdivision_depth, bool)
+        and shortest_path_grid_subdivision_depth >= 1
     ):
         raise ValueError(
-            f"internal_grid_spacing must be positive or None, not {internal_grid_spacing!r}."
+            "shortest_path_grid_subdivision_depth must be a whole number, at least 1, not "
+            f"{shortest_path_grid_subdivision_depth!r}."
         )
-    upscale = internal_grid_spacing is not None and internal_grid_spacing > grid_spacing
     from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 
     max_workers = resolve_nprocs(nprocs)
@@ -1127,6 +1145,17 @@ def _plan_distance_tasks(
         return _DistanceTaskPlan(batch_size, 1, process_bytes, budget_bytes)
 
 
+def _generous_task_fixed_bytes(setup):
+    """The generous estimate of a task's fixed cost: _GENEROUS_TASK_FIXED_BYTES, and when it
+    routes around obstacles on a grid deeper than the default, that grid's extra too."""
+    depth = setup.get("shortest_path_grid_subdivision_depth", 6)
+    if setup.get("continent_obstacle_features") is None or depth <= 6:
+        return _GENEROUS_TASK_FIXED_BYTES
+    return _GENEROUS_TASK_FIXED_BYTES + int(
+        1.5 * _ROUTING_GRID_BYTES_AT_DEPTH_6 * (4 ** (depth - 6) - 1)
+    )
+
+
 def _choose_distance_tasks(
     setup,
     age_grid_point_counts,
@@ -1164,7 +1193,7 @@ def _choose_distance_tasks(
         point_counts,
         max_workers,
         budget_bytes,
-        _GENEROUS_TASK_FIXED_BYTES,
+        _generous_task_fixed_bytes(setup),
         _GENEROUS_HELD_BYTES_PER_POINT,
         _GENEROUS_STEP_BYTES_PER_POINT,
         result_bytes_per_age_grid,
@@ -1339,7 +1368,9 @@ def generate_distance_grids(
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
         non-ocean and excluded.
     grid_spacing : float, default: 0.1
-        Spacing (degrees) of the returned (and written) mean-distance grids.
+        Spacing (degrees) of the returned (and written) mean-distance grids. It must
+        divide 180 degrees into a whole number of intervals, as must
+        `internal_grid_spacing`.
     internal_grid_spacing : float or None, default: 0.5
         Spacing (degrees) that distances are computed at, when it is coarser than
         `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the
@@ -1450,7 +1481,8 @@ def generate_distance_grids(
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
         ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
-        Higher values are more accurate but slower.
+        At least 1. Higher values are more accurate, but each extra depth takes about four
+        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/mean_distance_<grid_spacing>d_<time>.nc``.
@@ -1499,8 +1531,10 @@ def generate_distance_grids(
     Raises
     ------
     ValueError
-        If `grid_spacing` is not positive, if `internal_grid_spacing` is neither ``None``
-        nor positive, if `return_grids` is false without `output_directory`, if
+        If `grid_spacing`, or `internal_grid_spacing` (unless ``None``), is not positive or
+        does not divide 180 degrees into a whole number of intervals, if
+        `shortest_path_grid_subdivision_depth` is not a whole number of at least 1, if
+        `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
         be written to the same file, if `proximity_features` is empty or contains
@@ -1631,6 +1665,7 @@ def _distance_grids(
         decimal_places_in_time=decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
     )
 
     rotation_model = pygplates.RotationModel(
