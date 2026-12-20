@@ -539,10 +539,10 @@ def _contour_for_step_2(
 
 
 def _percentage(share):
-    """`share` (a fraction) as a percentage, to about two significant figures: "0.13%",
-    "37%", "100%"."""
+    """`share` (a fraction) as a percentage: "0.142%", "1.04%", "37%", "100%" (to three
+    significant figures below 10%, so that a share just over 1% does not read as 1%)."""
     percent = 100 * share
-    return f"{percent:.0f}%" if percent >= 10 else f"{percent:.2g}%"
+    return f"{percent:.0f}%" if percent >= 10 else f"{percent:.3g}%"
 
 
 def _times_text(times):
@@ -648,8 +648,9 @@ class _Step2Extent(object):
     oldest time reconstructed); `age_grid_point_counts`: ``(filename, time, num_ocean_points)``
     for the rest, by time; `oldest_formation_time`: when the oldest of their points formed
     (None if they have none); `max_reconstruction_time`: the oldest time reconstructed (None
-    if back to the points' formation), within the topologies; `num_points_formed_before`:
-    how many of their points formed before the default proximity features' oldest time.
+    if back to the points' formation), within the topologies; `points_formed_before`: for
+    each of the rest (by ``(filename, time)``), how many of its points formed before the
+    default proximity features' oldest time.
     """
 
     def __init__(
@@ -658,13 +659,13 @@ class _Step2Extent(object):
         age_grid_point_counts,
         oldest_formation_time,
         max_reconstruction_time,
-        num_points_formed_before=0,
+        points_formed_before=None,
     ):
         self.skipped = skipped
         self.age_grid_point_counts = age_grid_point_counts
         self.oldest_formation_time = oldest_formation_time
         self.max_reconstruction_time = max_reconstruction_time
-        self.num_points_formed_before = num_points_formed_before
+        self.points_formed_before = points_formed_before or {}
 
     def time_range(self):
         """``(youngest, oldest)``: the times Step 2 reconstructs from and to, or None."""
@@ -780,10 +781,10 @@ def _step_2_extent_of(
         age_grid_point_counts,
         oldest_formation_time,
         max_reconstruction_time,
-        sum(
-            points_formed_before[(filename, time)]
+        {
+            (filename, time): points_formed_before[(filename, time)]
             for filename, time, _ in age_grid_point_counts
-        ),
+        },
     )
 
 
@@ -1795,40 +1796,52 @@ def _distance_grids(
     )
     skipped = list(extent.skipped)
     age_grid_point_counts = extent.age_grid_point_counts
-    oldest_formation_time = extent.oldest_formation_time
     max_reconstruction_time = extent.max_reconstruction_time
 
-    # The bundled passive margins are present-day, Mesozoic-Cenozoic ones.
-    reconstructed_to = oldest_formation_time
-    if max_reconstruction_time is not None and reconstructed_to is not None:
-        reconstructed_to = min(reconstructed_to, max_reconstruction_time)
-    if (
-        using_default_proximity_features
-        and reconstructed_to is not None
-        and reconstructed_to > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
+    # The bundled passive margins are present-day, Mesozoic-Cenozoic ones. Points that formed
+    # before them are reconstructed past them unless the reconstruction stops first. Each age
+    # grid's share is judged on its own: one age grid of old crust among many young ones is
+    # still measured to margins that did not exist.
+    if using_default_proximity_features and (
+        max_reconstruction_time is None
+        or max_reconstruction_time > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
     ):
-        num_points = sum(count for _, _, count in age_grid_point_counts)
-        share = extent.num_points_formed_before / num_points if num_points else 0.0
-        if share > _DEFAULT_PROXIMITY_FEATURES_WARNING_SHARE:
+        old_shares = [
+            (time, extent.points_formed_before.get((filename, time), 0) / count)
+            for filename, time, count in age_grid_point_counts
+        ]
+        mostly_old = [
+            (time, share)
+            for time, share in old_shares
+            if share > _DEFAULT_PROXIMITY_FEATURES_WARNING_SHARE
+        ]
+        if mostly_old:
+            oldest_time, largest_share = max(mostly_old, key=lambda entry: entry[1])
             logger.warning(
-                "Step 2: ocean points are reconstructed back to %g Ma, and %s of them formed "
-                "before about %g Ma, but the default proximity features, present-day passive "
-                "margins, do not capture passive margins from before then (before Pangea's "
-                "breakup). Give proximity features that do: contour continents "
-                "(continent_polygon_features, or --contour-continents on the command line), "
-                "or give passive margins from gplately.generate_passive_margins().",
-                reconstructed_to,
-                _percentage(share),
+                "Step 2: in %d of the %d age grids (%s Ma), more than %s of the ocean points "
+                "formed before about %g Ma (as many as %s, at %g Ma), but the default "
+                "proximity features, present-day passive margins, do not capture passive "
+                "margins from before then (before Pangea's breakup). Give proximity features "
+                "that do: contour continents (continent_polygon_features, or "
+                "--contour-continents on the command line), or give passive margins from "
+                "gplately.generate_passive_margins().",
+                len(mostly_old),
+                len(old_shares),
+                _times_text([time for time, _ in mostly_old]),
+                _percentage(_DEFAULT_PROXIMITY_FEATURES_WARNING_SHARE),
                 _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
+                _percentage(largest_share),
+                oldest_time,
             )
-        else:
+        elif any(share > 0 for _, share in old_shares):
+            num_points = sum(count for _, _, count in age_grid_point_counts)
             logger.info(
-                "Step 2: %s of the ocean points formed before about %g Ma (and are "
-                "reconstructed back to %g Ma), earlier than the default proximity features "
-                "capture passive margins; too few to matter much.",
-                _percentage(share),
+                "Step 2: %s of the ocean points formed before about %g Ma (at most %s in any "
+                "one age grid), earlier than the default proximity features capture passive "
+                "margins; too few to matter much.",
+                _percentage(sum(extent.points_formed_before.values()) / num_points),
                 _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
-                reconstructed_to,
+                _percentage(max(share for _, share in old_shares)),
             )
 
     # Everything a task needs, in a form that pickles (for worker processes).
