@@ -340,7 +340,7 @@ def merge_pybacktrack_paleobathymetry(
     grid_spacing_degrees,
     oldest_time,
     youngest_time=0.0,
-    time_increment=1,
+    time_step=1,
     age_depth_model="gdh1",
     anchor_plate_id=0,
     use_all_cpus=-2,
@@ -389,12 +389,12 @@ def merge_pybacktrack_paleobathymetry(
     oldest_time, youngest_time : float
         Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no
         default: the times have to be known to split them between calls.)
-    time_increment : float, default: 1
-        The increment (Myr) that pyBacktrack generates its output at, between `youngest_time`
-        and `oldest_time`. This is the *output* time step -- the spacing of the times Steps
-        1-4 produced grids for -- and not the increment Step 2 stepped its reconstruction by
-        (:func:`gplately.generate_passive_margin_distance_grids`'s `time_increment`), which is a different
-        quantity and is usually finer.
+    time_step : float, default: 1
+        The spacing (Myr) of the times, from `youngest_time` to `oldest_time`: the times Steps
+        1-4 produced grids for, which pyBacktrack generates again from this (its
+        ``time_increment``). Not the increment Step 2 reconstructs by
+        (:func:`gplately.generate_passive_margin_distance_grids`'s `time_increment`), which is
+        usually finer.
     age_depth_model : str, default: "gdh1"
         Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias
         :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`
@@ -446,7 +446,7 @@ def merge_pybacktrack_paleobathymetry(
         bool or an integer.
     ValueError
         If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not
-        positive or does not divide 180 degrees; `time_increment` is not positive; a time is
+        positive or does not divide 180 degrees; `time_step` is not positive; a time is
         negative, or `oldest_time` is younger than
         `youngest_time`; two of the times would have the same filename at
         `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.
@@ -493,12 +493,11 @@ def merge_pybacktrack_paleobathymetry(
         raise ValueError(
             f"oldest_time ({oldest_time}) is younger than youngest_time ({youngest_time})"
         )
-    if not time_increment > 0:
-        raise ValueError("time_increment should be positive")
+    if not time_step > 0:
+        raise ValueError("time_step should be positive")
     # The times pyBacktrack generates from these (in its reconstruct_paleo_bathymetry_grids).
     times = [
-        float(time)
-        for time in np.arange(youngest_time, oldest_time + 1e-6, time_increment)
+        float(time) for time in np.arange(youngest_time, oldest_time + 1e-6, time_step)
     ]
     # Each time's grid is written to, and merged with, a file named by the time to
     # `decimal_places_in_time`: times that round to the same name would overwrite each
@@ -546,7 +545,7 @@ def merge_pybacktrack_paleobathymetry(
             # pyBacktrack regenerates the chunk's times from these, as above.
             oldest_time=chunk[-1],
             youngest_time=chunk[0],
-            time_increment=time_increment,
+            time_increment=time_step,
             age_grid_filename=present_day_age_grid_filename,
             rotation_filenames=rotation_filenames,
             static_polygon_filename=static_polygon_filename,

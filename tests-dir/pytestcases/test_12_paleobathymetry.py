@@ -2815,7 +2815,7 @@ def test_pybacktrack_gets_the_output_step_not_the_reconstruction_increment(
         max_memory_usage_in_gb=10_000,
     )
 
-    assert captured["time_increment"] == 10.0
+    assert captured["time_step"] == 10.0
     assert captured["oldest_time"] == 20.0
     assert captured["youngest_time"] == 0.0
     # The same memory limit as Steps 1-4 ...
@@ -2990,7 +2990,7 @@ def test_pybacktrack_is_called_on_consecutive_chunks_of_the_times(monkeypatch):
         youngest_time=0.0,
         # Not a whole number of steps: the times are pyBacktrack's, up to 40 Ma.
         oldest_time=45.0,
-        time_increment=10.0,
+        time_step=10.0,
         use_all_cpus=4,
     )
     assert planned == [([0.0, 10.0, 20.0, 30.0, 40.0], 4)]
@@ -3036,7 +3036,7 @@ def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
     for bad in (
         dict(youngest_time=-1.0, oldest_time=10.0),
         dict(youngest_time=20.0, oldest_time=10.0),
-        dict(youngest_time=0.0, oldest_time=10.0, time_increment=0),
+        dict(youngest_time=0.0, oldest_time=10.0, time_step=0),
         dict(youngest_time=0.0, oldest_time=10.0, grid_spacing_degrees=0),
         dict(youngest_time=0.0, oldest_time=10.0, max_memory_usage_in_gb=0),
     ):
@@ -3055,7 +3055,7 @@ def test_merge_pybacktrack_paleobathymetry_refuses_what_pybacktrack_cannot_do(
             grid_spacing_degrees=0.5,
             youngest_time=0.0,
             oldest_time=10.0,
-            time_increment=0.5,
+            time_step=0.5,
         )
     assert pybacktrack.calls == []
 
@@ -3662,7 +3662,7 @@ def test_merge_pybacktrack_paleobathymetry(
         grid_spacing_degrees=10.0,
         oldest_time=1,
         youngest_time=0,
-        time_increment=1,
+        time_step=1,
         age_depth_model="gdh1",
     )
 

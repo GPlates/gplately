@@ -378,7 +378,7 @@ def generate_paleobathymetry_grids(
     # Every Step 5 prerequisite is checked here rather than at the Step 5 call at the end
     # of this function, so that a request Step 5 cannot satisfy is rejected before Steps
     # 1-4 spend hours producing grids it will not be able to merge.
-    pybacktrack_time_increment = None
+    pybacktrack_time_step = None
     if pybacktrack:
         if not output_directory:
             raise ValueError(
@@ -438,7 +438,7 @@ def generate_paleobathymetry_grids(
 
         # pyBacktrack generates output at one increment between two times, rather than at a
         # list of times, so the times it is asked for must be describable that way.
-        pybacktrack_time_increment = uniform_time_step(
+        pybacktrack_time_step = uniform_time_step(
             [time for _, time in age_grid_filenames_and_times]
         )
 
@@ -592,12 +592,11 @@ def generate_paleobathymetry_grids(
                 grid_spacing_degrees=grid_spacing,
                 oldest_time=times[-1],
                 youngest_time=times[0],
-                # pyBacktrack's time_increment is the increment its *output* is generated at,
-                # between youngest_time and oldest_time -- not the increment Step 2 steps the
-                # reconstruction by. Passing the latter makes pyBacktrack generate a different
-                # set of times than Steps 1-4 did, and then look for Step 4 grids at times that
-                # were never written.
-                time_increment=pybacktrack_time_increment,
+                # The spacing of the times Steps 1-4 produced grids for -- not the increment
+                # Step 2 reconstructs by. Passing the latter makes pyBacktrack generate a
+                # different set of times than Steps 1-4 did, and then look for Step 4 grids at
+                # times that were never written.
+                time_step=pybacktrack_time_step,
                 age_depth_model=age_depth_model,
                 richards_table_filename=richards_table_filename,
                 anchor_plate_id=anchor_plate_id,
