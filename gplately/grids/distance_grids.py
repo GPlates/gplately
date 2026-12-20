@@ -58,7 +58,7 @@ from importlib.resources import files
 import numpy as np
 import pygplates
 
-from ._grids import read_netcdf_grid, sample_grid, write_netcdf_grid
+from ._grids import _sample_age_grid, read_netcdf_grid, sample_grid, write_netcdf_grid
 from ._utils import (
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
@@ -764,20 +764,7 @@ def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
     age_grid, grid_lon, grid_lat = read_netcdf_grid(
         age_grid_filename, return_grids=True
     )
-    ages = sample_grid(
-        lon_flat,
-        lat_flat,
-        age_grid,
-        method="linear",
-        # First/last coordinates, not min/max: a descending latitude axis must keep its
-        # sign, since that is how sample_grid() knows the row order of the grid.
-        extent=(
-            float(grid_lon[0]),
-            float(grid_lon[-1]),
-            float(grid_lat[0]),
-            float(grid_lat[-1]),
-        ),
-    )
+    ages = _sample_age_grid(lon_flat, lat_flat, age_grid, grid_lon, grid_lat)
     flat_indices = np.flatnonzero(np.isfinite(ages))
     return flat_indices, ages[flat_indices]
 

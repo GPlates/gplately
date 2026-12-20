@@ -856,6 +856,48 @@ def _original_upscale(
     return upscaled_lon_lat_scalars
 
 
+def test_ages_beside_a_coastline_come_from_the_nearest_node(tmp_path):
+    """Linear sampling alone gives no age beside a node with none, losing the ocean along every
+    coastline -- even at the age grid's own nodes, once rounding moves a point off its node. So
+    there the nearest node's age is taken: a point has an age wherever its nearest node does,
+    and elsewhere the linear interpolation as before. Steps 1-4 all sample this way."""
+    from gplately.grids._grids import _sample_age_grid, sample_grid, write_netcdf_grid
+    from gplately.grids.distance_grids import _age_grid_ocean_points
+
+    grid_lon = np.linspace(-180.0, 180.0, 37)
+    grid_lat = np.linspace(-90.0, 90.0, 19)
+    lon_2d, lat_2d = np.meshgrid(grid_lon, grid_lat)
+    age = 100.0 + 0.1 * lon_2d + 0.2 * lat_2d
+    is_continent = (lon_2d >= 0) & (lon_2d <= 40) & (lat_2d >= 0) & (lat_2d <= 30)
+    age[is_continent] = np.nan
+
+    # The age grid's own nodes, each a little off its node, as rounding leaves them.
+    off_lon, off_lat = lon_2d + 1e-9, lat_2d - 1e-9
+    linear = sample_grid(off_lon, off_lat, age, method="linear", extent="global")
+    assert np.isfinite(linear).sum() < (~is_continent).sum()
+    ages = _sample_age_grid(off_lon, off_lat, age, grid_lon, grid_lat)
+    np.testing.assert_array_equal(np.isfinite(ages), ~is_continent)
+    np.testing.assert_allclose(ages[~is_continent], age[~is_continent], rtol=1e-9)
+
+    # Between nodes: the linear interpolation in open ocean; beside the coast, the nearest
+    # node's age if that is ocean, and none if it is continent.
+    points_lon = np.array([-95.0, -6.0, 4.0])
+    points_lat = np.array([-45.0, 10.0, 10.0])
+    ages = _sample_age_grid(points_lon, points_lat, age, grid_lon, grid_lat)
+    assert ages[0] == pytest.approx(100.0 + 0.1 * -95.0 + 0.2 * -45.0)
+    assert ages[1] == pytest.approx(100.0 + 0.1 * -10.0 + 0.2 * 10.0)
+    assert np.isnan(ages[2])
+
+    # Step 2 picks its ocean points the same way.
+    age_grid_filename = str(tmp_path / "ages.nc")
+    write_netcdf_grid(age_grid_filename, age, extent=(-180, 180, -90, 90))
+    flat_indices, flat_ages = _age_grid_ocean_points(
+        age_grid_filename, off_lon.ravel(), off_lat.ravel()
+    )
+    np.testing.assert_array_equal(flat_indices, np.flatnonzero(~is_continent.ravel()))
+    np.testing.assert_allclose(flat_ages, age.ravel()[flat_indices], rtol=1e-6)
+
+
 def test_upscaling_matches_the_original_filter():
     rng = np.random.default_rng(460)
     # A 2 degree output grid puts some output points exactly 1.2 internal spacings (12

@@ -33,7 +33,7 @@ import os
 
 import numpy as np
 
-from ._grids import read_netcdf_grid, sample_grid, write_netcdf_grid
+from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -153,25 +153,13 @@ def generate_sediment_thickness_grids(
 
 
 def _sample_ages_on_grid(age_grid_filename, lon, lat):
-    """Sample an age grid (linearly) at every node of the grid with 1-D axes `lon`, `lat`."""
+    """Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or
+    at the nearest node beside a coastline: see `_sample_age_grid()`)."""
     age_grid, grid_lon, grid_lat = read_netcdf_grid(
         age_grid_filename, return_grids=True
     )
     lon_2d, lat_2d = np.meshgrid(lon, lat)
-    return sample_grid(
-        lon_2d,
-        lat_2d,
-        age_grid,
-        method="linear",
-        # First/last coordinates, not min/max: a descending latitude axis must keep its
-        # sign, since that is how sample_grid() knows the row order of the grid.
-        extent=(
-            float(grid_lon[0]),
-            float(grid_lon[-1]),
-            float(grid_lat[0]),
-            float(grid_lat[-1]),
-        ),
-    )
+    return _sample_age_grid(lon_2d, lat_2d, age_grid, grid_lon, grid_lat)
 
 
 def _sediment_thickness_filename(time, decimal_places_in_time):
