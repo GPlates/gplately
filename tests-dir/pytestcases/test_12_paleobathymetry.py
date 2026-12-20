@@ -3671,10 +3671,9 @@ def test_generate_paleobathymetry_grids_sediment_thickness_kwargs_can_override_m
     gplately_muller_static_geometries,
     synthetic_age_grid_filename,
 ):
-    # generate_paleobathymetry_grids() always passes clamp_distance_km through to
-    # generate_sediment_thickness_grids() as max_distance_km; a caller-supplied
-    # sediment_thickness_kwargs["max_distance_km"] (a documented override) must not collide
-    # with that and raise "got multiple values for keyword argument".
+    # Step 3's distance limit is its own (max_distance_km, 3000 km unless
+    # sediment_thickness_kwargs gives another), apart from clamp_distance_km, which clamps
+    # Step 2's distance grids: giving both is not a clash.
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     _, _, cobs = gplately_muller_static_geometries
 
@@ -7376,6 +7375,245 @@ def test_one_process_is_planned_with_what_a_task_adds_to_this_one(
         {}, counts, 4, 6.0, num_points=260_000, num_output_points=0
     )
     assert plan.num_workers > 1 and plan.task_bytes > 1.75e9
+
+
+# -- The driver: Step 3's distance limit, and what it is given ----------------------
+
+
+def _driver_with_distances(monkeypatch, distance_km, seen=None):
+    """generate_paleobathymetry_grids() with Step 2 replaced by a grid of `distance_km`."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        if seen is not None:
+            seen.update(kwargs)
+        return [], (
+            (filename, time, lon, lat, np.full((lat.size, lon.size), distance_km), None)
+            for filename, time in age_grid_filenames_and_times
+        )
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fake_distance_grids)
+
+
+def test_clamp_distance_km_does_not_set_step_3s_distance_limit(
+    monkeypatch, synthetic_age_grid_filename
+):
+    """The sediment-thickness relationship was fitted over distances up to 3000 km, and Step
+    3 clamps to that itself. Step 2's clamp also set it, so that with no clamp, or a larger
+    one, Step 3 evaluated its polynomial beyond its range."""
+    seen = {}
+    _driver_with_distances(monkeypatch, 3600.0, seen)
+
+    def run(**kwargs):
+        return generate_paleobathymetry_grids(
+            "rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            grid_spacing=10.0,
+            **kwargs,
+        )[0.0][2]
+
+    default = run()
+    assert seen["clamp_distance_km"] == 3000.0
+    for clamp_distance_km in (None, 5000.0, 1000.0):
+        np.testing.assert_array_equal(run(clamp_distance_km=clamp_distance_km), default)
+        # (Passed on to Step 2, whose grids it clamps.)
+        assert seen["clamp_distance_km"] == clamp_distance_km
+    # Step 3's limit is set through its own arguments.
+    further = run(sediment_thickness_kwargs={"max_distance_km": 5000.0})
+    ocean = np.isfinite(default)
+    assert ocean.any() and np.all(further[ocean] < default[ocean])
+    assert np.max(default[ocean] - further[ocean]) > 1.0
+
+
+@pytest.mark.parametrize(
+    "sediment_thickness_kwargs, error",
+    [
+        # (predicting-sediment-thickness's name for mean_distance_km.)
+        ({"mean_distance": 1835.0}, TypeError),
+        ({"polynomial_coefficients": (1.0,) * 9}, IndexError),
+    ],
+)
+def test_sediment_thickness_kwargs_are_checked_before_step_2_runs(
+    monkeypatch, synthetic_age_grid_filename, sediment_thickness_kwargs, error
+):
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with pytest.raises(error):
+        generate_paleobathymetry_grids(
+            "rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            sediment_thickness_kwargs=sediment_thickness_kwargs,
+        )
+
+
+@pytest.mark.parametrize(
+    "nprocs, error", [(0, ValueError), (2.5, TypeError), ("2", TypeError)]
+)
+def test_nprocs_is_checked_when_step_2_does_not_run(
+    monkeypatch, synthetic_age_grid_filename, nprocs, error
+):
+    """Given distance grids, Step 5 was the first to look at it: after Steps 1, 3 and 4 (and
+    it took 0 for one process)."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("the distance grids were taken up")
+
+    monkeypatch.setattr(paleobathymetry_module, "_given_distance_grids", fail_if_called)
+    with pytest.raises(error, match="nprocs"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids=_flat_distance_grids([0.0]),
+            grid_spacing=10.0,
+            nprocs=nprocs,
+        )
+
+
+def _distance_grid_on(lon, lat):
+    return lon, lat, np.full((len(lat), len(lon)), 500.0)
+
+
+@pytest.mark.parametrize(
+    "lon, lat",
+    [
+        # North-up, as GDAL writes grids.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(90.0, -90.0, 19)),
+        # Regional.
+        (np.linspace(0.0, 90.0, 10), np.linspace(0.0, 40.0, 5)),
+        # Pixel-registered.
+        (np.linspace(-175.0, 175.0, 36), np.linspace(-85.0, 85.0, 18)),
+        # On longitudes of 0 to 360.
+        (np.linspace(0.0, 360.0, 37), np.linspace(-90.0, 90.0, 19)),
+    ],
+)
+def test_a_distance_grid_that_is_not_on_step_2s_grid_is_refused(
+    synthetic_age_grid_filename, tmp_path, lon, lat
+):
+    """The grids made from it are written as the global grid Step 2 produces, whatever its
+    own coordinates: a north-up one upside down, a regional one stretched over the globe.
+    """
+    with pytest.raises(ValueError, match="not on the global grid Step 2 produces"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids={0.0: _distance_grid_on(lon, lat)},
+            grid_spacing=10.0,
+            output_directory=str(tmp_path),
+        )
+    with pytest.raises(ValueError, match="not on the global grid Step 2 produces"):
+        generate_sediment_thickness_grids(
+            [(synthetic_age_grid_filename, 0.0)],
+            {0.0: _distance_grid_on(lon, lat)},
+            output_directory=str(tmp_path),
+        )
+    assert list(tmp_path.iterdir()) in ([], [tmp_path / "SedimentThickness"])
+
+
+def test_a_north_up_distance_grid_file_is_refused(
+    synthetic_age_grid_filename, tmp_path
+):
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(90.0, -90.0, 19)
+    distance_filename = _write_age_grid_verbatim(
+        tmp_path / "distance.nc", lon, lat, np.full((19, 37), 500.0)
+    )
+    with pytest.raises(ValueError, match="latitudes from 90 to -90"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids={0.0: distance_filename},
+            grid_spacing=10.0,
+        )
+
+
+# -- Masked arrays ------------------------------------------------------------------
+
+
+def test_masked_values_are_no_value_to_the_formulas():
+    """np.asarray() returns what lies under a mask (a fill value such as -9999 or 9.97e36),
+    which was taken for an age, a distance or a depth."""
+    masked = np.ma.masked_array([50.0, -9999.0, 9.96921e36], mask=[False, True, True])
+    plain = np.array([50.0, np.nan, np.nan])
+
+    for model in AGE_DEPTH_MODELS:
+        depth = age_to_basement_depth(masked, model=model)
+        assert not np.ma.isMaskedArray(depth)
+        np.testing.assert_array_equal(depth, age_to_basement_depth(plain, model=model))
+    for age, distance in ((masked, np.full(3, 500.0)), (np.full(3, 50.0), masked)):
+        thickness = dutkiewicz_2017_sediment_thickness(age, distance)
+        assert not np.ma.isMaskedArray(thickness)
+        np.testing.assert_array_equal(np.isnan(thickness), [False, True, True])
+    np.testing.assert_array_equal(
+        np.isnan(sediment_isostatic_correction(masked)), [False, True, True]
+    )
+    for basement, sediment in (
+        (masked, np.full(3, 100.0)),
+        (-np.full(3, 4000.0), masked),
+    ):
+        np.testing.assert_array_equal(
+            np.isnan(add_sediment_to_basement_depth(basement, sediment)),
+            [False, True, True],
+        )
+    # Integer masked arrays too, and nothing masked.
+    np.testing.assert_array_equal(
+        np.isnan(
+            age_to_basement_depth(np.ma.masked_array([50, 60], mask=[True, False]))
+        ),
+        [True, False],
+    )
+    np.testing.assert_array_equal(
+        age_to_basement_depth(np.ma.masked_array([50.0, 60.0])),
+        age_to_basement_depth([50.0, 60.0]),
+    )
+
+
+@pytest.mark.parametrize("fill_value", [-9999.0, None])
+def test_a_distance_grid_files_missing_values_give_no_sediment(
+    synthetic_age_grid_filename, tmp_path, fill_value
+):
+    """A distance grid whose missing values are a fill value, not NaN (as any file written
+    with ``significant_digits`` has them), is read as a masked array: the fill value was
+    taken for a distance, giving 7.8e218 m of sediment for -9999, or 120 m for the netCDF
+    default."""
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    distance = np.full((19, 37), 500.0)
+    no_distance = np.zeros((19, 37), dtype=bool)
+    no_distance[5:8, 10:20] = True
+    distance_filename = str(tmp_path / "distance.nc")
+    with netCDF4.Dataset(distance_filename, "w") as cdf:
+        cdf.createDimension("lon", lon.size)
+        cdf.createDimension("lat", lat.size)
+        cdf.createVariable("lon", "f8", ("lon",))[:] = lon
+        cdf.createVariable("lat", "f8", ("lat",))[:] = lat
+        z = cdf.createVariable("z", "f8", ("lat", "lon"), fill_value=fill_value)
+        z[:, :] = np.ma.masked_array(distance, mask=no_distance)
+
+    age = gplately.read_netcdf_grid(synthetic_age_grid_filename)
+    expected = np.isfinite(np.ma.filled(age, np.nan)) & ~no_distance
+    _, _, thickness = generate_sediment_thickness_grids(
+        [(synthetic_age_grid_filename, 0.0)], {0.0: distance_filename}
+    )[0.0]
+    np.testing.assert_array_equal(np.isfinite(thickness), expected)
+    assert thickness[expected].max() < 1000.0
+    _, _, depth = generate_paleobathymetry_grids(
+        None,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        distance_grids={0.0: distance_filename},
+        grid_spacing=10.0,
+    )[0.0]
+    np.testing.assert_array_equal(np.isfinite(depth), expected)
+    assert depth[expected].min() > -7000.0
 
 
 # =============================================================================

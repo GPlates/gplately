@@ -28,9 +28,13 @@ docstring gives its references. Paleobathymetry is computed as::
 * :func:`dutkiewicz_2017_sediment_thickness` -- seafloor age + distance to the nearest
   passive continental margin -> predicted compacted sediment thickness (Dutkiewicz et al.,
   2017; Step 3).
-* :func:`sediment_isostatic_correction` / :func:`paleobathymetry` -- combine basement depth
-  and sediment thickness into paleobathymetry, correcting for sediment loading (Sykes, 1996;
-  Step 4).
+* :func:`sediment_isostatic_correction` / :func:`add_sediment_to_basement_depth` -- combine
+  basement depth and sediment thickness into paleobathymetry, correcting for sediment loading
+  (Sykes, 1996; Step 4).
+
+Each takes arrays (or numbers) and returns arrays. A masked array's masked values are taken as
+NaN (no value), as :func:`gplately.read_netcdf_grid` returns a grid's missing cells, rather
+than as whatever fill value lies under the mask.
 
 The workflow that builds the grids these are applied to is
 :func:`gplately.generate_paleobathymetry_grids`.
@@ -84,6 +88,17 @@ _DEFAULT_RICHARDS_TABLE_FILENAME = str(
 _richards_table_cache = {}
 
 
+def _float_array(values):
+    """`values` as a float64 array, with NaN where a masked array is masked.
+
+    ``np.asarray()`` alone returns what lies under a mask: a netCDF fill value such as
+    9.97e36 or -9999, which the formulas would take for an age or a distance.
+    """
+    if np.ma.isMaskedArray(values):
+        return np.ma.filled(np.ma.asarray(values, dtype="float64"), np.nan)
+    return np.asarray(values, dtype="float64")
+
+
 def _load_richards_table(richards_table_filename=None):
     path = str(richards_table_filename or _DEFAULT_RICHARDS_TABLE_FILENAME)
     if path not in _richards_table_cache:
@@ -103,7 +118,8 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
     Parameters
     ----------
     age : array_like
-        Seafloor age in Ma. NaN (no age, e.g. continental crust) stays NaN in the output.
+        Seafloor age in Ma. NaN (no age, e.g. continental crust), or masked in a masked
+        array, stays NaN in the output.
     model : str, default: "gdh1"
         One of ``"gdh1"`` (Stein & Stein, 1992), ``"rhcw18"`` (Richards, Hoggard, Cowton &
         White, 2018), ``"parsons_sclater"`` (Parsons & Sclater, 1977) or ``"crosby09"``
@@ -133,7 +149,7 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
       thermal structure of oceanic lithosphere with revised global inventories of basement
       depths and heat flow measurements. *JGR: Solid Earth*, 123, 9136-9161.
     """
-    age = np.asarray(age, dtype="float64")
+    age = _float_array(age)
     depth = np.full(age.shape, np.nan, dtype="float64")
     valid = ~np.isnan(age)
 
@@ -146,8 +162,7 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
 
     if key == "gdh1":
         # Stein & Stein use the square-root formula for t < 20 Ma, and the exponential one from
-        # 20 Ma on (pyBacktrack does the same). simple_paleobathymetry, which this was ported
-        # from, put 20 Ma itself on the square-root side, where the two are 0.41 m apart.
+        # 20 Ma on (pyBacktrack does the same). The two are 0.41 m apart at 20 Ma itself.
         neg = valid & (age < 0)
         young = valid & (age >= 0) & (age < 20)
         old = valid & (age >= 20)
@@ -301,7 +316,8 @@ def dutkiewicz_2017_sediment_thickness(
     Returns
     -------
     numpy.ndarray
-        Predicted compacted sediment thickness in metres (positive). NaN in, NaN out.
+        Predicted compacted sediment thickness in metres (positive). NaN (or masked) in, NaN
+        out.
 
     References
     ----------
@@ -309,8 +325,8 @@ def dutkiewicz_2017_sediment_thickness(
     Predicting sediment thickness on vanished ocean crust since 200 Ma. *Geochemistry,
     Geophysics, Geosystems*, 18, 4586-4603.
     """
-    age = np.asarray(age, dtype="float64")
-    distance_km = np.asarray(distance_to_margin_km, dtype="float64")
+    age = _float_array(age)
+    distance_km = _float_array(distance_to_margin_km)
 
     if max_age is not None:
         age = np.where(age > max_age, max_age, age)
@@ -354,14 +370,14 @@ def sediment_isostatic_correction(sediment_thickness_m):
     -------
     numpy.ndarray
         Isostatic correction in metres (positive; clamped to >= 0), NaN where
-        ``sediment_thickness_m`` is NaN.
+        ``sediment_thickness_m`` is NaN (or masked).
 
     References
     ----------
     Sykes, T.J.S. (1996). A correction for sediment load upon the ocean floor: uniform versus
     varying sediment density estimations. *Marine Geology*, 133, 35-49.
     """
-    h_km = np.asarray(sediment_thickness_m, dtype="float64") / 1000.0
+    h_km = _float_array(sediment_thickness_m) / 1000.0
     correction_m = (0.43422 * h_km - 0.010395 * h_km * h_km) * 1000.0
     # np.clip (unlike `np.where(correction_m >= 0, ...)`) propagates NaN rather than silently
     # turning masked (non-ocean) NaN cells into 0.
@@ -374,9 +390,9 @@ def add_sediment_to_basement_depth(basement_depth_m, sediment_thickness_m):
     ``paleobathymetry = basement_depth + sediment_thickness - isostatic_correction`` (see
     :func:`sediment_isostatic_correction`). This describes oceanic crust only -- crust whose
     age is defined in the seafloor-age grid that ``basement_depth_m`` was derived from (see
-    :func:`age_to_basement_depth`); it does not cover submerged continental crust or crust that
-    has since subducted (Step 5, :func:`gplately.merge_pybacktrack_paleobathymetry`, adds
-    those).
+    :func:`age_to_basement_depth`), which at a past time includes ocean floor that has since
+    been subducted; it does not cover submerged continental crust (Step 5,
+    :func:`gplately.merge_pybacktrack_paleobathymetry`, adds that).
 
     Parameters
     ----------
@@ -391,9 +407,9 @@ def add_sediment_to_basement_depth(basement_depth_m, sediment_thickness_m):
     -------
     numpy.ndarray
         Paleobathymetry (depth of the sediment-covered ocean floor) in metres, negative
-        downwards.
+        downwards, NaN where either input is NaN (or masked).
     """
-    basement_depth_m = np.asarray(basement_depth_m, dtype="float64")
-    sediment_thickness_m = np.asarray(sediment_thickness_m, dtype="float64")
+    basement_depth_m = _float_array(basement_depth_m)
+    sediment_thickness_m = _float_array(sediment_thickness_m)
     correction_m = sediment_isostatic_correction(sediment_thickness_m)
     return basement_depth_m + sediment_thickness_m - correction_m
