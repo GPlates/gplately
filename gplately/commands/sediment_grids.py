@@ -25,7 +25,11 @@ from ..grids._utils import (
     resolve_decimal_places_in_time,
 )
 from ..grids.sediment_thickness import generate_sediment_thickness_grids
-from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
+from ._common_args import (
+    _add_age_grid_arguments,
+    _decimal_places_advice_as_the_flag,
+    _resolve_age_grid_filenames_and_times,
+)
 
 _logger = logging.getLogger("gplately")
 
@@ -78,13 +82,14 @@ def _run_generate_sediment_grids(args):
 
     # Given filenames, the library reads one distance grid at a time (at 0.1 degrees each is
     # about 52 MB), after checking the output names.
-    generate_sediment_thickness_grids(
-        age_grid_filenames_and_times,
-        distance_paths,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-        return_grids=False,
-    )
+    with _decimal_places_advice_as_the_flag():
+        generate_sediment_thickness_grids(
+            age_grid_filenames_and_times,
+            distance_paths,
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            return_grids=False,
+        )
     _logger.info(f"Sediment thickness grids written to {args.output_dir}")
 
 

@@ -24,7 +24,10 @@ import it.
 """
 
 import argparse
+import contextlib
 import math
+import re
+import string
 
 from plate_model_manager import PlateModelManager
 
@@ -82,6 +85,22 @@ def _nonzero_int(value):
     return number
 
 
+@contextlib.contextmanager
+def _decimal_places_advice_as_the_flag():
+    """Around a call into the library: its advice to "pass decimal_places_in_time=1" (when
+    two times would be written to the same file) is given as the command's flag."""
+    try:
+        yield
+    except ValueError as error:
+        message = str(error)
+        as_flag = re.sub(
+            r"\bdecimal_places_in_time=(\d+)", r"--decimal-places-in-time \1", message
+        )
+        if as_flag == message:
+            raise
+        raise ValueError(as_flag) from None
+
+
 def _add_parallel_arguments(cmd):
     """-j/--n-jobs, as for 'gplately agegrid', and --max-memory-gb."""
     cmd.add_argument(
@@ -135,19 +154,103 @@ def _time_range(min_time, max_time, time_step):
 def _resolve_age_grid_filenames_and_times(args):
     times = _time_range(args.min_time, args.max_time, args.time_step)
     plate_model = _plate_model(args)
-    if plate_model:
+    # The template first: with -m/--model too, the age grids are the template's (as
+    # --rotations and --topologies take the place of the model's), and the model need not
+    # have any.
+    if args.age_grid_template:
+        age_grid_filenames_and_times = [
+            (_age_grid_from_template(args.age_grid_template, t), float(t))
+            for t in times
+        ]
+        filenames = {}
+        for filename, t in age_grid_filenames_and_times:
+            if filenames.setdefault(filename, t) != t:
+                raise Exception(
+                    f"--age-grid-template {args.age_grid_template!r} names the same age "
+                    f"grid ({filename}) for {filenames[filename]:g} Ma and {t:g} Ma: it "
+                    "needs '{time}', with enough decimal places for the times (as "
+                    "'{time:.1f}' has)."
+                )
+    elif plate_model:
+        _check_model_names_age_grids_at(plate_model, args.model_name, times)
         age_grid_filenames_and_times = [
             (plate_model.get_age_grid(t), float(t)) for t in times
-        ]
-    elif args.age_grid_template:
-        age_grid_filenames_and_times = [
-            (args.age_grid_template.format(time=t), float(t)) for t in times
         ]
     else:
         raise Exception(
             "No age grid source given: use -m/--model or --age-grid-template."
         )
     return age_grid_filenames_and_times, plate_model
+
+
+def _age_grid_from_template(age_grid_template, time):
+    """--age-grid-template's filename for `time`.
+
+    A whole time is given to the template as an integer, so that '{time}' is '5' (not
+    '5.0') and '{time:d}' and '{time:03d}' work; '{time:.0f}' and '{time:.1f}' format an
+    integer as they do a float.
+    """
+    if time == int(time):
+        time = int(time)
+    try:
+        return age_grid_template.format(time=time)
+    except (IndexError, KeyError):
+        raise Exception(
+            f"--age-grid-template {age_grid_template!r} must have '{{time}}' where the "
+            "time (Ma) goes, and no other '{...}' field (double a brace that is part of "
+            "the filename)."
+        ) from None
+    except ValueError as error:
+        raise Exception(
+            f"--age-grid-template {age_grid_template!r} cannot name the age grid for "
+            f"{time} Ma ({error}): for times that are not whole numbers use a format such "
+            "as '{time:.1f}'."
+        ) from None
+
+
+def _check_model_names_age_grids_at(plate_model, model_name, times):
+    """Refuse times that -m/--model's age grids cannot be named for.
+
+    A plate model's age grids are named by time with a fixed number of decimal places, often
+    none ('...AgeGrid-{:.0f}.nc'), which gives 0.5 Ma the grid for 0 Ma and 1.5 Ma the one
+    for 2 Ma. Only times that are not whole numbers can be misnamed; for those, the format
+    is read from the model (and if it cannot be, they are refused).
+    """
+    fractional_times = [time for time in times if time != int(time)]
+    if not fractional_times:
+        return
+    advice = (
+        "Use whole-number times (--min-time, --max-time, --time-step), or age grids of "
+        "your own for those times, with --age-grid-template."
+    )
+    try:
+        # (Not part of the Plate Model Manager's documented interface: hence the fallback.)
+        url_format = plate_model.model["TimeDepRasters"][
+            plate_model._resolve_raster_name("AgeGrids", None, None)
+        ]
+        format_specs = [
+            format_spec
+            for _, field_name, format_spec, _ in string.Formatter().parse(url_format)
+            if field_name is not None
+        ]
+        named_as = [
+            [float(format(time, format_spec)) for format_spec in format_specs]
+            for time in fractional_times
+        ]
+    except Exception:
+        raise Exception(
+            f"-m/--model {model_name}: cannot tell whether its age grids are named for "
+            f"times that are not whole numbers ({fractional_times[0]:g} Ma), and a model's "
+            f"age grids are usually at whole numbers of Myr. {advice}"
+        ) from None
+    for time, names in zip(fractional_times, named_as):
+        for name in names:
+            if not math.isclose(name, time, rel_tol=1e-9, abs_tol=1e-9):
+                raise Exception(
+                    f"-m/--model {model_name} has no age grid for {time:g} Ma: its age "
+                    f"grids are named for times as {url_format.rsplit('/', 1)[-1]!r}, so "
+                    f"the one for {name:g} Ma would be used instead. {advice}"
+                )
 
 
 def _plate_model(args):
@@ -249,8 +352,10 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         metavar="age_grid_template",
         dest="age_grid_template",
         default=None,
-        help="alternative to -m/--model: a filename template for local age grids, "
-        "using '{time}' for the reconstruction age in Ma, e.g. 'agegrids/age_{time:.0f}Ma.nc'",
+        help="a filename template for local age grids, instead of -m/--model's (which "
+        "can still supply the other files), using '{time}' for the reconstruction age in "
+        "Ma, e.g. 'agegrids/age_{time}Ma.nc' (a whole time is written as '5'), or "
+        "'{time:.1f}' for times that are not whole numbers",
     )
     _add_time_arguments(
         cmd,

@@ -17,6 +17,7 @@
 
 import argparse
 import logging
+import math
 
 from ..grids.distance_grids import generate_passive_margin_distance_grids
 from ._contouring_args import (
@@ -29,12 +30,33 @@ from ._contouring_args import (
 from ._common_args import (
     _add_age_grid_arguments,
     _add_parallel_arguments,
+    _decimal_places_advice_as_the_flag,
     _grid_spacing,
     _positive_int,
     _resolve_age_grid_filenames_and_times,
 )
 
 _logger = logging.getLogger("gplately")
+
+
+def _clamp_distance_km(value):
+    """argparse type for --clamp-distance-km: a positive distance, or 'none' (None) for no
+    clamp. Not 0, which would clamp every distance to 0."""
+    if value.strip().lower() in ("none", "inf", "infinity"):
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"must be a positive number, or 'none' for no clamp, not {value!r}"
+        )
+    if math.isinf(number) and number > 0:
+        return None
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError(
+            f"must be positive, not {value!r}: use 'none' for no clamp"
+        )
+    return number
 
 
 def _resolve_rotation_topology_proximity_files(args, plate_model, contouring=False):
@@ -193,8 +215,13 @@ def _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs=None):
         # back rather than refusing to run at all, and say so -- the distances will differ.
         _logger.warning(
             "Routing around continents is on by default, but no continent/coastline files "
-            "are available (no --continent-obstacles, and -m/--model has no Coastlines "
-            "layer). Falling back to straight-line great-circle distances, which will differ "
+            "are available (no --continent-obstacles, and "
+            + (
+                "-m/--model's plate model has no Coastlines layer"
+                if plate_model
+                else "no -m/--model to take a Coastlines layer from"
+            )
+            + "). Falling back to straight-line great-circle distances, which will differ "
             "from routed ones. Pass --no-route-around-continents to "
             "silence this."
         )
@@ -222,26 +249,28 @@ def _run_generate_distance_grids(args):
         args, plate_model, contouring_kwargs
     )
 
-    generate_passive_margin_distance_grids(
-        rotation_model=rotation_files,
-        proximity_features=proximity_files,
-        topological_features=topology_files,
-        age_grid_filenames_and_times=age_grid_filenames_and_times,
-        grid_spacing=args.grid_spacing,
-        internal_grid_spacing=args.internal_grid_spacing,
-        time_increment=args.time_increment,
-        max_reconstruction_time=_max_reconstruction_time(args, plate_model),
-        anchor_plate_id=args.anchor_plate_id or 0,
-        clamp_distance_km=args.clamp_distance_km,
-        proximity_feature_types=args.proximity_feature_types,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
-        return_grids=False,
-        nprocs=args.nprocs,
-        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
-        **distance_grid_kwargs,
-    )
+    max_reconstruction_time = _max_reconstruction_time(args, plate_model)
+    with _decimal_places_advice_as_the_flag():
+        generate_passive_margin_distance_grids(
+            rotation_model=rotation_files,
+            proximity_features=proximity_files,
+            topological_features=topology_files,
+            age_grid_filenames_and_times=age_grid_filenames_and_times,
+            grid_spacing=args.grid_spacing,
+            internal_grid_spacing=args.internal_grid_spacing,
+            time_increment=args.time_increment,
+            max_reconstruction_time=max_reconstruction_time,
+            anchor_plate_id=args.anchor_plate_id or 0,
+            clamp_distance_km=args.clamp_distance_km,
+            proximity_feature_types=args.proximity_feature_types,
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+            return_grids=False,
+            nprocs=args.nprocs,
+            max_memory_usage_in_gb=args.max_memory_usage_in_gb,
+            **distance_grid_kwargs,
+        )
     _logger.info(f"Distance grids written to {args.output_dir}")
 
 
@@ -280,7 +309,10 @@ def _add_distance_arguments(cmd):
         "with Zahirovic et al. 2022), which suit most EarthByte Mesozoic-Cenozoic plate "
         "models up to 2022. Not taken from -m/--model's plate model, whose COBs layer "
         "traces the whole continent-ocean boundary including active margins. Use "
-        "'gplately generate-passive-margins' to produce passive margins",
+        "'gplately generate-passive-margins' to produce passive margins: each is valid for "
+        "its own time step, so make them at every --time-increment back to the oldest time "
+        "ocean points are reconstructed to, which is far past --max-time (a time step with "
+        "none is warned of). --contour-continents does that as part of this run",
     )
     cmd.add_argument(
         "--proximity-feature-types",
@@ -321,10 +353,12 @@ def _add_distance_arguments(cmd):
     cmd.add_argument(
         "--clamp-distance-km",
         metavar="clamp_distance_km",
-        type=float,
+        type=_clamp_distance_km,
         default=3000.0,
         dest="clamp_distance_km",
-        help="clamp mean distances above this (km); default: 3000",
+        help="clamp mean distances above this (km), in the distance grids; default: 3000, "
+        "or 'none' for no clamp. (Sediment thickness is predicted for distances up to "
+        "3000 km whatever this is.)",
     )
     cmd.add_argument(
         "--route-around-continents",

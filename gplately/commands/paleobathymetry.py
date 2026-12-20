@@ -24,7 +24,12 @@ import pygplates
 
 from ..grids.paleobathymetry import generate_paleobathymetry_grids
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
-from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
+from ._common_args import (
+    _add_age_grid_arguments,
+    _age_grid_from_template,
+    _decimal_places_advice_as_the_flag,
+    _resolve_age_grid_filenames_and_times,
+)
 from ._contouring_args import _contouring_options_given
 from .distance_grids import (
     _add_distance_arguments,
@@ -95,20 +100,35 @@ def _run_paleobathymetry_in(args, scratch_dir):
         )
     if args.pybacktrack:
         static_polygon_filename = args.static_polygons or (
-            plate_model.get_layer("StaticPolygons") if plate_model else None
-        )
-        present_day_age_grid_filename = args.present_day_age_grid or (
-            plate_model.get_age_grid(0) if plate_model else None
+            # (None if the model has no such layer, for the message below.)
+            plate_model.get_layer("StaticPolygons", return_none_if_not_exist=True)
+            if plate_model
+            else None
         )
         if not static_polygon_filename:
             raise Exception(
                 "--pybacktrack requires --static-polygons (unless -m/--model's plate "
                 "model provides a StaticPolygons layer)."
             )
+        # The age grid at 0 Ma, from where the others come from: the template's, if there
+        # is one (with -m/--model too).
+        present_day_age_grid_filename = args.present_day_age_grid
+        if not present_day_age_grid_filename and args.age_grid_template:
+            present_day_age_grid_filename = _age_grid_from_template(
+                args.age_grid_template, 0
+            )
+            if not os.path.isfile(present_day_age_grid_filename):
+                raise Exception(
+                    "--pybacktrack needs the seafloor-age grid at 0 Ma, and "
+                    f"--age-grid-template's ({present_day_age_grid_filename}) does not "
+                    "exist: give it with --present-day-age-grid."
+                )
+        elif not present_day_age_grid_filename and plate_model:
+            present_day_age_grid_filename = plate_model.get_age_grid(0)
         if not present_day_age_grid_filename:
             raise Exception(
-                "--pybacktrack requires --present-day-age-grid (unless -m/--model is used, "
-                "which fetches the age grid at 0 Ma automatically)."
+                "--pybacktrack requires --present-day-age-grid (unless -m/--model or "
+                "--age-grid-template is used, whose age grid at 0 Ma is taken)."
             )
         if isinstance(static_polygon_filename, (list, tuple)):
             if len(static_polygon_filename) > 1:
@@ -134,24 +154,25 @@ def _run_paleobathymetry_in(args, scratch_dir):
             present_day_age_grid_filename=present_day_age_grid_filename,
         )
 
-    generate_paleobathymetry_grids(
-        rotation_model=rotation_files,
-        age_grid_filenames_and_times=age_grid_filenames_and_times,
-        age_depth_model=args.age_depth_model,
-        grid_spacing=args.grid_spacing,
-        internal_grid_spacing=args.internal_grid_spacing,
-        time_increment=args.time_increment,
-        anchor_plate_id=args.anchor_plate_id or 0,
-        clamp_distance_km=args.clamp_distance_km,
-        richards_table_filename=args.richards_table,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-        # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
-        return_grids=False,
-        nprocs=args.nprocs,
-        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
-        **kwargs,
-    )
+    with _decimal_places_advice_as_the_flag():
+        generate_paleobathymetry_grids(
+            rotation_model=rotation_files,
+            age_grid_filenames_and_times=age_grid_filenames_and_times,
+            age_depth_model=args.age_depth_model,
+            grid_spacing=args.grid_spacing,
+            internal_grid_spacing=args.internal_grid_spacing,
+            time_increment=args.time_increment,
+            anchor_plate_id=args.anchor_plate_id or 0,
+            clamp_distance_km=args.clamp_distance_km,
+            richards_table_filename=args.richards_table,
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            # Written, so not kept: at 0.1 degrees each grid is about 52 MB.
+            return_grids=False,
+            nprocs=args.nprocs,
+            max_memory_usage_in_gb=args.max_memory_usage_in_gb,
+            **kwargs,
+        )
     _logger.info(f"Paleobathymetry grids written to {args.output_dir}")
 
 
@@ -164,7 +185,15 @@ def _refuse_step_2_options(args):
             ("--proximity-feature-types", args.proximity_feature_types),
             ("--topologies", args.topology_filenames),
             ("--continent-obstacles", args.continent_obstacle_filenames),
-            ("--route-around-continents", args.route_around_continents),
+            (
+                # As it was given.
+                (
+                    "--route-around-continents"
+                    if args.route_around_continents
+                    else "--no-route-around-continents"
+                ),
+                args.route_around_continents,
+            ),
             ("--max-reconstruction-time", args.max_reconstruction_time),
             ("--contour-continents", args.contour_continents or None),
             ("--continents-to-contour", args.continents_to_contour_filenames),
@@ -190,9 +219,10 @@ def add_parser(parser):
             "Reconstruct paleobathymetry of ocean crust from a seafloor-age grid: age -> "
             "basement depth (Step 1), distance to the nearest passive continental margin "
             "(Step 2), predicted sediment thickness (Step 3), and isostatically-compensated "
-            "paleobathymetry (Step 4). Optionally (--pybacktrack) also merge in pyBacktrack's "
-            "present-day paleobathymetry (Step 5) to also cover submerged continental crust "
-            "and crust that has since subducted. See "
+            "paleobathymetry (Step 4), wherever each time's age grid has ocean floor (that "
+            "since subducted included). Optionally (--pybacktrack) also merge these with "
+            "pyBacktrack's paleobathymetry of the crust that exists today (Step 5), which "
+            "adds submerged continental crust. See "
             "gplately.generate_paleobathymetry_grids() for the Python API. Step 2 "
             "routes distances around continents by default; pass "
             "--no-route-around-continents for straight-line great-circle "
@@ -213,7 +243,8 @@ def add_parser(parser):
         help="reuse Step 2's distance grids from an earlier run (the Distances folder of "
         "an earlier 'paleobathymetry' run, or a 'generate-distance-grids' output directory) "
         "rather than computing them again; Steps 1, 3 and 4 (and 5) run as usual. They "
-        "must be at --grid-spacing",
+        "must be at --grid-spacing, and are used as they are (--clamp-distance-km is "
+        "Step 2's, and not applied to them)",
     )
     cmd.add_argument(
         "--age-depth-model",
@@ -237,8 +268,9 @@ def add_parser(parser):
         "--pybacktrack",
         action="store_true",
         dest="pybacktrack",
-        help="also run Step 5: merge in pyBacktrack's present-day paleobathymetry, to also "
-        "cover submerged continental crust and crust that has since subducted. Requires the "
+        help="also run Step 5: merge Steps 1-4's grids with pyBacktrack's paleobathymetry "
+        "of the crust that exists today, which adds submerged continental crust (and "
+        "replaces their values on ocean floor that survives to the present day). Requires the "
         "optional 'pybacktrack' package, 1.5 or later (pip install 'pybacktrack>=1.5', or "
         "gplately[paleobathymetry]). Uses the processes -j/--n-jobs allows, in chunks of "
         "times sized to --max-memory-gb.",
@@ -257,7 +289,7 @@ def add_parser(parser):
         default=None,
         dest="present_day_age_grid",
         help="the seafloor-age grid at 0 Ma, for --pybacktrack (regardless of -e/-s, since "
-        "pyBacktrack backtracks from the present day); default: fetched automatically "
-        "when -m/--model is used",
+        "pyBacktrack backtracks from the present day); default: --age-grid-template's at "
+        "0 Ma, or else -m/--model's, fetched automatically",
     )
     cmd.set_defaults(func=_run_paleobathymetry)

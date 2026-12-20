@@ -3522,7 +3522,8 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
         output_dir=str(tmp_path),
         decimal_places_in_time=None,
     )
-    with pytest.raises(ValueError, match="decimal_places_in_time"):
+    # (The library's advice, "pass decimal_places_in_time=1", in the command line's terms.)
+    with pytest.raises(ValueError, match="pass --decimal-places-in-time 1 "):
         sediment_grids_cmd._run_generate_sediment_grids(args)
 
 
@@ -7362,6 +7363,21 @@ def test_a_clamp_that_is_not_positive_is_refused(clamp_distance_km):
         )
 
 
+def test_cli_clamp_distance_is_positive_or_none():
+    for add_parser, name in (
+        (distance_grids_cmd.add_parser, "generate-distance-grids"),
+        (paleobathymetry_cmd.add_parser, "paleobathymetry"),
+    ):
+        parser = _build_subparser(add_parser)
+        assert parser.parse_args([name, "out"]).clamp_distance_km == 3000.0
+        for value, clamp in (("2500", 2500.0), ("none", None), ("inf", None)):
+            args = parser.parse_args([name, "out", "--clamp-distance-km", value])
+            assert args.clamp_distance_km == clamp
+        for value in ("0", "-5", "nan", "off"):
+            with pytest.raises(SystemExit):
+                parser.parse_args([name, "out", "--clamp-distance-km", value])
+
+
 def test_one_process_is_planned_with_what_a_task_adds_to_this_one(
     monkeypatch, gplately_caplog
 ):
@@ -8014,6 +8030,253 @@ def test_a_misspelt_pybacktrack_argument_is_reported_before_steps_1_to_4(
                 pybacktrack_kwargs={"sea_level_model": "Haq87_SealevelCurve"},
             )
         )
+
+
+# -- The commands' age grids --------------------------------------------------------
+
+
+class _PlateModelWithAgeGrids:
+    """A plate model whose age grids are named for times as `age_grid_format`."""
+
+    def __init__(self, age_grid_format="https://example.org/AgeGrid-{:.0f}.nc"):
+        self.model = {"TimeDepRasters": {"AgeGrids": age_grid_format}}
+        self.requested = []
+
+    def _resolve_raster_name(self, raster_name, reference_frame, generated_from):
+        return raster_name
+
+    def get_age_grid(self, time):
+        self.requested.append(time)
+        return self.model["TimeDepRasters"]["AgeGrids"].format(time).rsplit("/", 1)[-1]
+
+    def get_rotation_model(self):
+        return ["rotations.rot"]
+
+    def get_layer(self, name, return_none_if_not_exist=False):
+        return None if name == "StaticPolygons" else [f"{name.lower()}.gpml"]
+
+    def get_big_time(self):
+        return 250
+
+
+def _resolve_age_grids(monkeypatch, argv, plate_model=None):
+    monkeypatch.setattr(common_args_cmd, "_plate_model", lambda args: plate_model)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
+    args = parser.parse_args(["generate-distance-grids", "outdir", *argv])
+    return common_args_cmd._resolve_age_grid_filenames_and_times(args)[0]
+
+
+def test_an_age_grid_template_takes_the_place_of_the_models_age_grids(monkeypatch):
+    """With both, the template was ignored without a word (and a model with no age grids of
+    its own could not be combined with local ones at all)."""
+    plate_model = _PlateModelWithAgeGrids()
+    age_grids = _resolve_age_grids(
+        monkeypatch,
+        ["-m", "a-model", "--age-grid-template", "mine/age_{time}Ma.nc", "-s", "2"],
+        plate_model,
+    )
+    assert age_grids == [
+        ("mine/age_0Ma.nc", 0.0),
+        ("mine/age_1Ma.nc", 1.0),
+        ("mine/age_2Ma.nc", 2.0),
+    ]
+    assert plate_model.requested == []
+    # Without one, the model's.
+    assert _resolve_age_grids(
+        monkeypatch, ["-m", "a-model", "-s", "1"], plate_model
+    ) == [
+        ("AgeGrid-0.nc", 0.0),
+        ("AgeGrid-1.nc", 1.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "template, names",
+    [
+        # A whole time is given as an integer: these were "age_5.0Ma.nc", and a crash.
+        ("age_{time}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:d}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:03d}Ma.nc", ["age_005Ma.nc", "age_010Ma.nc"]),
+        # As before.
+        ("age_{time:.0f}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:.1f}Ma.nc", ["age_5.0Ma.nc", "age_10.0Ma.nc"]),
+        ("age_{{{time}}}Ma.nc", ["age_{5}Ma.nc", "age_{10}Ma.nc"]),
+    ],
+)
+def test_an_age_grid_template_is_given_whole_times_as_integers(
+    monkeypatch, template, names
+):
+    age_grids = _resolve_age_grids(
+        monkeypatch,
+        ["--age-grid-template", template, "-e", "5", "-s", "10", "--time-step", "5"],
+    )
+    assert age_grids == [(names[0], 5.0), (names[1], 10.0)]
+
+
+def test_an_age_grid_template_that_cannot_name_the_times_is_refused(monkeypatch):
+    fractional = ["-s", "1", "--time-step", "0.5", "--time-increment", "0.5"]
+    assert _resolve_age_grids(
+        monkeypatch, ["--age-grid-template", "age_{time:.1f}.nc", *fractional]
+    ) == [("age_0.0.nc", 0.0), ("age_0.5.nc", 0.5), ("age_1.0.nc", 1.0)]
+    assert [
+        name
+        for name, _ in _resolve_age_grids(
+            monkeypatch, ["--age-grid-template", "age_{time}.nc", *fractional]
+        )
+    ] == ["age_0.nc", "age_0.5.nc", "age_1.nc"]
+    for template, message in (
+        ("age_{time:d}.nc", "cannot name the age grid for 0.5 Ma"),
+        # 0 and 0.5 Ma would both be "age_0.nc".
+        (
+            "age_{time:.0f}.nc",
+            "names the same age grid \\(age_0.nc\\) for 0 Ma and 0.5",
+        ),
+        ("age.nc", "names the same age grid"),
+        ("age_{t}.nc", "must have '{time}'"),
+        ("age_{}.nc", "must have '{time}'"),
+    ):
+        with pytest.raises(Exception, match=message):
+            _resolve_age_grids(
+                monkeypatch, ["--age-grid-template", template, *fractional]
+            )
+    # One time needs no time in the name.
+    assert _resolve_age_grids(
+        monkeypatch, ["--age-grid-template", "age.nc", "-s", "0"]
+    ) == [("age.nc", 0.0)]
+
+
+def test_times_a_models_age_grids_cannot_be_named_for_are_refused(monkeypatch):
+    """Most models name their age grids to no decimal places: 0.5 Ma was given the grid for
+    0 Ma, and 1.5 Ma the one for 2 Ma."""
+    fractional = ["-m", "a-model", "-s", "2", "--time-step", "0.5"]
+    plate_model = _PlateModelWithAgeGrids()
+    with pytest.raises(
+        Exception,
+        match="a-model has no age grid for 0.5 Ma: .*'AgeGrid-{:.0f}.nc'.* 0 Ma would",
+    ):
+        _resolve_age_grids(monkeypatch, fractional, plate_model)
+    assert plate_model.requested == []
+    # A model whose names have the decimal places does.
+    plate_model = _PlateModelWithAgeGrids("https://example.org/AgeGrid-{:.1f}.nc")
+    assert [
+        name for name, _ in _resolve_age_grids(monkeypatch, fractional, plate_model)
+    ] == [f"AgeGrid-{time:.1f}.nc" for time in (0.0, 0.5, 1.0, 1.5, 2.0)]
+    with pytest.raises(Exception, match="has no age grid for 0.25 Ma"):
+        _resolve_age_grids(
+            monkeypatch,
+            ["-m", "a-model", "-s", "1", "--time-step", "0.25"],
+            plate_model,
+        )
+
+    # If how it names them cannot be told, times that are not whole are refused.
+    class PlateModel:
+        def get_age_grid(self, time):
+            return f"AgeGrid-{time:.0f}.nc"
+
+    with pytest.raises(Exception, match="cannot tell whether its age grids are named"):
+        _resolve_age_grids(monkeypatch, fractional, PlateModel())
+    # Whole times are as before, whatever the model.
+    assert _resolve_age_grids(
+        monkeypatch, ["-m", "a-model", "-s", "1"], PlateModel()
+    ) == [
+        ("AgeGrid-0.nc", 0.0),
+        ("AgeGrid-1.nc", 1.0),
+    ]
+
+
+def _run_pb(monkeypatch, argv, plate_model=None):
+    """What 'paleobathymetry' passes generate_paleobathymetry_grids() for `argv`."""
+    monkeypatch.setattr(common_args_cmd, "_plate_model", lambda args: plate_model)
+    passed = {}
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "generate_paleobathymetry_grids",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    parser = _build_subparser(paleobathymetry_cmd.add_parser)
+    paleobathymetry_cmd._run_paleobathymetry(
+        parser.parse_args(["paleobathymetry", "outdir", *argv])
+    )
+    return passed
+
+
+def test_pb_takes_step_5s_present_day_age_grid_from_the_template(monkeypatch, tmp_path):
+    """With a template, --present-day-age-grid was required (and with -m/--model too, the
+    model's was used, though the other age grids were not its own)."""
+    template = str(tmp_path / "age_{time}Ma.nc")
+    local_files = [
+        "--age-grid-template",
+        template,
+        "--static-polygons",
+        "static_polygons.gpml",
+        "--pybacktrack",
+        "-e",
+        "5",
+        "-s",
+        "6",
+    ]
+    files = ["--rotations", "rotations.rot", "--topologies", "topologies.gpml"]
+    plate_model = _PlateModelWithAgeGrids()
+
+    # It has to be there.
+    with pytest.raises(Exception, match="age_0Ma.nc\\) does not\\s+exist"):
+        _run_pb(monkeypatch, local_files + files)
+    (tmp_path / "age_0Ma.nc").write_text("")
+    for argv, model in (
+        (local_files + files, None),
+        (local_files + ["-m", "x"], plate_model),
+    ):
+        passed = _run_pb(monkeypatch, argv, model)
+        assert passed["present_day_age_grid_filename"] == str(tmp_path / "age_0Ma.nc")
+        assert [name for name, _ in passed["age_grid_filenames_and_times"]] == [
+            str(tmp_path / "age_5Ma.nc"),
+            str(tmp_path / "age_6Ma.nc"),
+        ]
+    assert plate_model.requested == []
+    # --present-day-age-grid still has the last word.
+    passed = _run_pb(
+        monkeypatch, local_files + files + ["--present-day-age-grid", "now.nc"]
+    )
+    assert passed["present_day_age_grid_filename"] == "now.nc"
+    # And without a template, the model's.
+    passed = _run_pb(
+        monkeypatch,
+        ["-m", "x", "--pybacktrack", "--static-polygons", "static_polygons.gpml"],
+        plate_model,
+    )
+    assert passed["present_day_age_grid_filename"] == "AgeGrid-0.nc"
+
+
+def test_pb_says_what_step_5_needs_of_a_model_without_static_polygons(monkeypatch):
+    """The model's own error for a missing layer came first."""
+
+    class PlateModel(_PlateModelWithAgeGrids):
+        def get_layer(self, name, return_none_if_not_exist=False):
+            if name == "StaticPolygons" and not return_none_if_not_exist:
+                raise LookupError("LayerNotFoundInModel")
+            return super().get_layer(name)
+
+    with pytest.raises(Exception, match="--pybacktrack requires --static-polygons"):
+        _run_pb(monkeypatch, ["-m", "x", "--pybacktrack"], PlateModel())
+
+
+def test_pb_names_the_routing_flag_it_refuses_as_it_was_given(monkeypatch, tmp_path):
+    for flag in ("--no-route-around-continents", "--route-around-continents"):
+        with pytest.raises(Exception, match=f"^{flag} is for computing Step 2"):
+            _run_pb(monkeypatch, ["--distance-grids-dir", str(tmp_path), flag])
+
+
+def test_the_fallback_to_straight_lines_says_where_coastlines_could_come_from(
+    gplately_caplog,
+):
+    """It said the model has no Coastlines layer when there was no model."""
+    parser = _build_subparser(distance_grids_cmd.add_parser)
+    args = parser.parse_args(["generate-distance-grids", "outdir"])
+    assert distance_grids_cmd._resolve_distance_grid_kwargs(args, None) == {}
+    assert "no -m/--model to take a Coastlines layer from" in gplately_caplog.text
+    gplately_caplog.clear()
+    assert _distance_grid_kwargs([], {}) == {}
+    assert "-m/--model's plate model has no Coastlines layer" in gplately_caplog.text
 
 
 # =============================================================================
