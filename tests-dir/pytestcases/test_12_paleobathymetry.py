@@ -2638,7 +2638,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
     monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         passive_margins_cmd,
-        "generate_passive_margins",
+        "_generate_passive_margins",
         lambda **kwargs: captured.update(kwargs),
     )
 
@@ -2650,6 +2650,14 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
 
     assert captured["continent_polygon_features"] == expected_continent_files
     assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
+    # Written, not kept to be returned: the command returns nothing.
+    assert captured["keep_continent_masks"] is False
+    assert captured["contouring_options"] == {
+        "point_spacing_degrees": 0.25,
+        "area_threshold_square_kms": 0.0,
+        "exclusion_area_threshold_square_kms": 800000.0,
+        "max_distance_of_subduction_from_active_margin_kms": 500.0,
+    }
 
 
 def test_an_all_nan_age_grid_produces_no_output(
@@ -4594,8 +4602,11 @@ def test_threshold_functions_are_converted_keeping_their_arguments():
         _in_engine_units("area_kms", lambda time, continent: 1.0, 2.0)
     with pytest.raises(TypeError, match="1 to 3"):
         _in_engine_units("distance_kms", lambda a, b, c, d: 1.0, 2.0, max_arguments=3)
-    for bad in (-1.0, float("nan")):
-        with pytest.raises(ValueError, match="must not be negative"):
+    with pytest.raises(ValueError, match="must not be negative, not -1.0"):
+        _in_engine_units("distance_kms", -1.0, 2.0)
+    # (Not "must not be negative", which neither is.)
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="distance_kms must be a finite number"):
             _in_engine_units("distance_kms", bad, 2.0)
     for bad in (True, "100"):
         with pytest.raises(TypeError, match="must be a number"):
@@ -6588,7 +6599,7 @@ def test_generate_continent_contours_command(monkeypatch):
     monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         continent_contours_cmd,
-        "generate_continent_contours",
+        "_generate_continent_contours",
         lambda **kwargs: passed.update(kwargs),
     )
     args = parser.parse_args(
@@ -6616,11 +6627,14 @@ def test_generate_continent_contours_command(monkeypatch):
     ]
     assert passed["times"] == [0.0, 10.0, 20.0]
     assert passed["time_step"] == 10.0
-    assert passed["point_spacing_degrees"] == 1.0
-    assert passed["buffer_and_gap_distance_kms"].pre_pangea_time == 300.0
+    options = passed["contouring_options"]
+    assert options["point_spacing_degrees"] == 1.0
+    assert options["buffer_and_gap_distance_kms"].pre_pangea_time == 300.0
     assert passed["anchor_plate_id"] == 701
     assert passed["output_directory"] == "outdir"
     assert "topological_features" not in passed
+    # Each continent mask is written and let go, not kept to be returned.
+    assert passed["keep_continent_masks"] is False
 
     # A bad value is reported before anything is fetched, in terms of the flags.
     monkeypatch.setattr(continent_contours_cmd, "_plate_model", None)
@@ -8030,6 +8044,126 @@ def test_a_misspelt_pybacktrack_argument_is_reported_before_steps_1_to_4(
                 pybacktrack_kwargs={"sea_level_model": "Haq87_SealevelCurve"},
             )
         )
+
+
+# -- Contouring -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("time_step", [0.0, -1.0, 1e-4, float("nan"), None])
+def test_a_time_step_that_is_not_positive_is_refused_before_contouring(time_step):
+    """Each feature is valid for its time step: zero or less was an error with no message,
+    from pyGPlates, once the first times had been contoured."""
+    from gplately import generate_continent_contours
+
+    for function, kwargs in (
+        (generate_passive_margins, {"topological_features": "does-not-exist.gpml"}),
+        (generate_continent_contours, {}),
+    ):
+        with pytest.raises(ValueError, match="time_step must be positive"):
+            function(
+                "does-not-exist.rot",
+                continent_polygon_features="does-not-exist.gpml",
+                times=[0.0, 1.0],
+                time_step=time_step,
+                **kwargs,
+            )
+
+
+def test_continent_masks_can_be_written_without_being_kept(
+    monkeypatch,
+    tmp_path,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+):
+    """The commands return nothing, so they keep no mask once it is written (6.5 MB a time
+    at 0.1 degrees), and reserve no memory for them."""
+    from gplately.grids import continent_contouring as continent_contouring_module
+    from gplately.utils import compute_resources
+
+    rotation_model, _, _ = gplately_muller_reconstruction_files
+    _, continents, _ = gplately_muller_static_geometries
+    reserved = []
+    memory_limit_and_budget_bytes = compute_resources.memory_limit_and_budget_bytes
+
+    def record_reserve(max_memory_usage_in_gb=None, reserve_bytes=0):
+        reserved.append(reserve_bytes)
+        return memory_limit_and_budget_bytes(max_memory_usage_in_gb, reserve_bytes)
+
+    monkeypatch.setattr(
+        compute_resources, "memory_limit_and_budget_bytes", record_reserve
+    )
+    common = dict(
+        continent_polygon_features=continents,
+        times=[0.0, 10.0],
+        contouring_options={"point_spacing_degrees": 5.0},
+        anchor_plate_id=0,
+        time_step=10.0,
+        decimal_places_in_time=None,
+        nprocs=1,
+        max_memory_usage_in_gb=None,
+    )
+    kept = continent_contouring_module._generate_continent_contours(
+        rotation_model, output_directory=str(tmp_path / "kept"), **common
+    )
+    written = continent_contouring_module._generate_continent_contours(
+        rotation_model,
+        output_directory=str(tmp_path / "written"),
+        keep_continent_masks=False,
+        **common,
+    )
+    assert sorted(kept["continent_masks"]) == [0.0, 10.0]
+    assert written["continent_masks"] == {}
+    assert reserved == [73 * 37 * 2, 0]
+    for name in ("continent_mask_0.nc", "continent_mask_10.nc"):
+        np.testing.assert_array_equal(
+            gplately.read_netcdf_grid(str(tmp_path / "written" / name)),
+            gplately.read_netcdf_grid(str(tmp_path / "kept" / name)),
+        )
+    assert len(written["continent_contour_features"]) == len(
+        kept["continent_contour_features"]
+    )
+
+
+def test_a_threshold_that_is_not_a_finite_number_is_said_to_be_that():
+    """Not "must not be negative, not nan"."""
+    from gplately import continent_contouring_buffer_and_gap_ramp
+    from gplately.grids.passive_margins import _checked_contouring_options
+
+    for options in (
+        {"area_threshold_square_kms": float("nan")},
+        {"max_distance_of_subduction_from_active_margin_kms": float("inf")},
+    ):
+        with pytest.raises(ValueError, match="must be a finite number, not (nan|inf)"):
+            _checked_contouring_options(options)
+    with pytest.raises(ValueError, match="pre_pangea_time must be a finite number"):
+        continent_contouring_buffer_and_gap_ramp(pre_pangea_time=float("nan"))
+    with pytest.raises(ValueError, match="must not be negative, not -1.0"):
+        _checked_contouring_options(
+            {"max_distance_of_subduction_from_active_margin_kms": -1.0}
+        )
+
+
+def test_gcont_gives_the_librarys_advice_as_its_flag(tmp_path, muller_2019_model):
+    from gplately.commands import continent_contours as continent_contours_cmd
+
+    parser = _build_subparser(continent_contours_cmd.add_parser)
+    args = parser.parse_args(
+        [
+            "gcont",
+            str(tmp_path),
+            "--rotations",
+            *muller_2019_model.get_rotation_model(),
+            "--continents-to-contour",
+            *muller_2019_model.get_layer("ContinentalPolygons"),
+            "-s",
+            "1",
+            "--time-step",
+            "0.5",
+        ]
+    )
+    with pytest.raises(ValueError, match="pass --decimal-places-in-time 1 ") as error:
+        args.func(args)
+    assert "decimal_places_in_time=" not in str(error.value)
 
 
 # -- The commands' age grids --------------------------------------------------------

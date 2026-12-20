@@ -32,6 +32,7 @@ import inspect
 import itertools
 import logging
 import math
+import numbers
 import os
 
 import numpy as np
@@ -149,7 +150,7 @@ def generate_continent_contours(
         Used only to set each contour feature's valid-time window (``time +/- 0.5 *
         time_step``), so a feature is only "visible" at its own reconstruction time when
         loaded back into GPlates. Should match the spacing of `times`, if they're evenly
-        spaced.
+        spaced. Must be positive.
     output_directory : str, optional
         If given, writes ``continent_contour_features.gpmlz`` (the contours of all `times`),
         plus one ``continent_mask_<time>.nc`` per time (a global grid, 1.0 where continental
@@ -172,7 +173,8 @@ def generate_continent_contours(
         The most memory (GB) to use, counting this process's as well as the contouring
         processes' (as for :func:`gplately.generate_passive_margin_distance_grids`).
         Defaults to 75% of the memory this process may use. A contouring process is reckoned
-        at about 1 GB plus 250 bytes per point of the contouring grid, which is generous. If
+        at about 1 GB plus 250 bytes per point of the contouring grid (1.3 GB at the default
+        spacing), which is generous: one was measured at about 0.6 GB there. If
         even one does not fit, a warning is logged and contouring goes ahead on one. Every
         time's continent mask is kept, to be returned, and counted against the limit: about
         1 MB per time at the default spacing, and 6.5 MB at 0.1 degrees.
@@ -198,14 +200,59 @@ def generate_continent_contours(
             buffer_and_gap_distance_kms=gplately.continent_contouring_buffer_and_gap_ramp(),
         )
     """
+    return _generate_continent_contours(
+        rotation_model,
+        continent_polygon_features=continent_polygon_features,
+        times=times,
+        contouring_options={
+            "point_spacing_degrees": point_spacing_degrees,
+            "area_threshold_square_kms": area_threshold_square_kms,
+            "buffer_and_gap_distance_kms": buffer_and_gap_distance_kms,
+            "polygon_buffer_and_gap_distance_kms": polygon_buffer_and_gap_distance_kms,
+            "exclusion_area_threshold_square_kms": exclusion_area_threshold_square_kms,
+            "separation_distance_threshold_radians": separation_distance_threshold_radians,
+        },
+        anchor_plate_id=anchor_plate_id,
+        time_step=time_step,
+        output_directory=output_directory,
+        decimal_places_in_time=decimal_places_in_time,
+        nprocs=nprocs,
+        max_memory_usage_in_gb=max_memory_usage_in_gb,
+    )
+
+
+def _generate_continent_contours(
+    rotation_model,
+    *,
+    continent_polygon_features,
+    times,
+    contouring_options,
+    anchor_plate_id,
+    time_step,
+    output_directory,
+    decimal_places_in_time,
+    nprocs,
+    max_memory_usage_in_gb,
+    keep_continent_masks=True,
+):
+    """generate_continent_contours(), with its contouring options as a dict
+    (``_CONTOUR_OPTIONS``, any not given their defaults), and for a caller that only wants
+    the files written (``keep_continent_masks=False``), without keeping every time's
+    continent mask to return."""
     # Checked (and converted for the engine) before anything is loaded.
+    _check_time_step(time_step)
+    unknown = sorted(set(contouring_options) - set(_CONTOUR_OPTIONS))
+    if unknown:
+        raise TypeError(
+            f"{', '.join(unknown)}: not among the contouring options, which are "
+            f"{', '.join(_CONTOUR_OPTIONS)}."
+        )
+    parameters = inspect.signature(generate_continent_contours).parameters
     contourer_kwargs = _contourer_kwargs(
-        point_spacing_degrees=point_spacing_degrees,
-        area_threshold_square_kms=area_threshold_square_kms,
-        buffer_and_gap_distance_kms=buffer_and_gap_distance_kms,
-        polygon_buffer_and_gap_distance_kms=polygon_buffer_and_gap_distance_kms,
-        exclusion_area_threshold_square_kms=exclusion_area_threshold_square_kms,
-        separation_distance_threshold_radians=separation_distance_threshold_radians,
+        **{
+            name: contouring_options.get(name, parameters[name].default)
+            for name in _CONTOUR_OPTIONS
+        }
     )
     contour_features, continent_masks, _ = _contour_through_time(
         pygplates.RotationModel(
@@ -214,18 +261,39 @@ def generate_continent_contours(
         pygplates.FeaturesFunctionArgument(continent_polygon_features).get_features(),
         times,
         contourer_kwargs=contourer_kwargs,
-        point_spacing_degrees=point_spacing_degrees,
+        point_spacing_degrees=contourer_kwargs[
+            "continent_contouring_point_spacing_degrees"
+        ],
         anchor_plate_id=anchor_plate_id,
         time_step=time_step,
         output_directory=output_directory,
         decimal_places_in_time=decimal_places_in_time,
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
+        keep_continent_masks=keep_continent_masks,
     )
     return {
         "continent_contour_features": contour_features,
         "continent_masks": continent_masks,
     }
+
+
+def _check_time_step(time_step):
+    """Raise ValueError unless `time_step` gives a feature a valid time: the feature of a
+    time is valid from half a step older (less `_VALID_TIME_EPSILON`) to half a step younger,
+    which a step of zero or less would turn round (an error with no message, from pyGPlates,
+    once the contouring is done), and one below the epsilon would leave not valid at its own
+    time."""
+    if not (
+        isinstance(time_step, numbers.Real)
+        and not isinstance(time_step, (bool, np.bool_))
+        and math.isfinite(time_step)
+        and time_step > 2 * _VALID_TIME_EPSILON
+    ):
+        raise ValueError(
+            f"time_step must be positive (more than {2 * _VALID_TIME_EPSILON:g} Myr), not "
+            f"{time_step!r}: it is the spacing of the times, whatever their order."
+        )
 
 
 def continent_contouring_buffer_and_gap_ramp(
@@ -265,7 +333,9 @@ def continent_contouring_buffer_and_gap_ramp(
             small_continent_area_threshold_square_kms,
         ),
     ):
-        if not (math.isfinite(value) and value >= 0):
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number, not {value!r}.")
+        if value < 0:
             raise ValueError(f"{name} must not be negative, not {value!r}.")
     if not pre_pangea_time > post_pangea_time:
         raise ValueError(
@@ -478,7 +548,13 @@ def _non_negative_number(name, value, time=None):
             if time is None
             else f"{what} returned {value!r}, not a number."
         )
-    if not (math.isfinite(number) and number >= 0):
+    if not math.isfinite(number):
+        raise ValueError(
+            f"{name} must be a finite number, not {value!r}."
+            if time is None
+            else f"{what} returned {value!r}, which is not a finite number."
+        )
+    if number < 0:
         raise ValueError(
             f"{name} must not be negative, not {value!r}."
             if time is None
@@ -521,6 +597,7 @@ def _contour_through_time(
     use=None,
     use_setup=None,
     continent_masks=True,
+    keep_continent_masks=True,
 ):
     """Contour `continent_feature_list` at each of `times`, on processes within the memory
     limit.
@@ -530,7 +607,8 @@ def _contour_through_time(
     `_contourer_kwargs`. Given `output_directory`, writes each time's continent mask, and
     ``continent_contour_features.gpmlz``. Without `continent_masks`, the masks are neither
     kept (nor counted against the memory limit) nor written, for a caller with no use for
-    them.
+    them; without `keep_continent_masks`, they are written but not kept (nor counted), for
+    one that only wants the files.
 
     `use(use_setup, time, contours)`, if given, is called on each time's contours where they
     are contoured (perhaps in another process, so it is a module-level function, and
@@ -538,7 +616,7 @@ def _contour_through_time(
 
     Returns ``(contour_features, continent_masks, used)``: a pygplates.FeatureCollection of
     the contours, each valid for its own time step; each time's continental-crust mask (none
-    without `continent_masks`); and
+    without `continent_masks` or `keep_continent_masks`); and
     ``[(time, what use returned), ...]``, in order of time (empty without `use`).
     """
     from ..utils.compute_resources import (
@@ -550,6 +628,8 @@ def _contour_through_time(
 
     max_workers = resolve_nprocs(nprocs)
     check_max_memory_usage_in_gb(max_memory_usage_in_gb)
+    _check_time_step(time_step)
+    keep_continent_masks = bool(continent_masks and keep_continent_masks)
     # Materialised because the filename check below walks it before the main loop does.
     times = [float(time) for time in times]
     decimal_places_in_time = resolve_decimal_places_in_time(
@@ -579,7 +659,7 @@ def _contour_through_time(
     # Less the continent masks this process keeps, to return: one byte per point per time.
     limit_bytes, budget_bytes = memory_limit_and_budget_bytes(
         max_memory_usage_in_gb,
-        reserve_bytes=grid_points * len(times) if continent_masks else 0,
+        reserve_bytes=grid_points * len(times) if keep_continent_masks else 0,
     )
     process_bytes = _CONTOUR_PROCESS_BYTES + _CONTOUR_BYTES_PER_GRID_POINT * grid_points
     processes_that_fit = int(budget_bytes // process_bytes)
@@ -616,7 +696,8 @@ def _contour_through_time(
                 used.append((time, use_result))
             if not continent_masks:
                 continue
-            masks[time] = continent_mask
+            if keep_continent_masks:
+                masks[time] = continent_mask
             if output_directory:
                 mask_path = os.path.join(
                     output_directory,
@@ -631,7 +712,8 @@ def _contour_through_time(
             add(_contour_chunk(setup, chunk))
     else:
         # Workers of this call's own, stopped when it is done (or fails). In order of time.
-        # (Every result is kept, so there is nothing to gain by limiting how many wait.)
+        # (The contours of every result are kept, so there is little to gain by limiting
+        # how many wait.)
         with worker_processes(num_workers) as executor:
             for chunk_result in executor.map(
                 _contour_chunk, itertools.repeat(setup, len(chunks)), chunks

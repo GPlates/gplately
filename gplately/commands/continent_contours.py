@@ -18,13 +18,17 @@
 import argparse
 import logging
 
-from ..grids.continent_contouring import generate_continent_contours
+from ..grids.continent_contouring import _generate_continent_contours
 from ._contouring_args import (
     _add_contouring_command_arguments,
     _contouring_kwargs,
     _resolve_continent_files,
 )
-from ._common_args import _plate_model, _time_range
+from ._common_args import (
+    _decimal_places_advice_as_the_flag,
+    _plate_model,
+    _time_range,
+)
 
 _logger = logging.getLogger("gplately")
 
@@ -43,18 +47,22 @@ def _run_generate_continent_contours(args):
         raise Exception("No rotation files found: use -m/--model, or --rotations.")
     _logger.info(f"Using rotation files: {rotation_files}")
 
-    generate_continent_contours(
-        rotation_model=rotation_files,
-        continent_polygon_features=continent_files,
-        times=times,
-        anchor_plate_id=args.anchor_plate_id or 0,
-        time_step=args.time_step,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-        nprocs=args.nprocs,
-        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
-        **contouring_kwargs,
-    )
+    # gplately.generate_continent_contours(), but each continent mask is written and let
+    # go, where that keeps every one to return (6.5 MB a time at 0.1 degrees).
+    with _decimal_places_advice_as_the_flag():
+        _generate_continent_contours(
+            rotation_model=rotation_files,
+            continent_polygon_features=continent_files,
+            times=times,
+            contouring_options=contouring_kwargs,
+            anchor_plate_id=args.anchor_plate_id or 0,
+            time_step=args.time_step,
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            nprocs=args.nprocs,
+            max_memory_usage_in_gb=args.max_memory_usage_in_gb,
+            keep_continent_masks=False,
+        )
     _logger.info(f"Continent contours and masks written to {args.output_dir}")
 
 

@@ -55,6 +55,7 @@ import pygplates
 
 from .continent_contouring import (
     _CONTOUR_OPTIONS,
+    _check_time_step,
     _contour_through_time,
     _contourer_kwargs,
     _snapshot,
@@ -220,7 +221,16 @@ def generate_passive_margins(
         The topological plate boundary / network features, used to resolve subduction zones
         (which mark active margins) at each time.
     times : sequence of float
-        Reconstruction times (Ma) to contour.
+        Reconstruction times (Ma) to contour. Each time's passive margins are valid for its
+        own time step only (see `time_step`). So as the proximity features of
+        :func:`gplately.generate_passive_margin_distance_grids` (Step 2 of the
+        paleobathymetry workflow), they are needed at every time step it takes: every one
+        of its `time_increment` from its youngest age grid's time back to the oldest time
+        it reconstructs ocean points to, which is far past the oldest age grid's time (the
+        age of the oldest ocean floor in the age grids, or its `max_reconstruction_time`),
+        with `time_step` equal to that increment. At a time step with none, Step 2 has
+        nothing to measure to, and warns. Its `continent_polygon_features` contours at
+        those time steps itself.
     point_spacing_degrees : float, default: 0.25
         Grid spacing (degrees) of the point grid used to contour/aggregate the continental
         polygons into continents.
@@ -258,7 +268,8 @@ def generate_passive_margins(
         Used only to set each output feature's valid-time window (``time +/- 0.5 *
         time_step``), so a feature is only "visible" at its own reconstruction time when
         loaded back into GPlates. Should match the spacing of `times`, if they're evenly
-        spaced.
+        spaced: with a smaller one, the times between have no features (see `times`). Must
+        be positive.
     output_directory : str, optional
         If given, writes ``continent_contour_features.gpmlz``,
         ``passive_margin_features.gpmlz`` and ``subduction_zone_features.gpmlz`` (the
@@ -285,8 +296,9 @@ def generate_passive_margins(
         The most memory (GB) to use, counting this process's as well as the contouring
         processes' (as for :func:`gplately.generate_passive_margin_distance_grids`).
         Defaults to 75% of the memory this process may use. A contouring process is reckoned
-        at about 1 GB plus 250 bytes per point of the contouring grid, which is generous:
-        about 0.6 GB at the default spacing. If even one does not fit, a warning is logged
+        at about 1 GB plus 250 bytes per point of the contouring grid (1.3 GB at the default
+        spacing), which is generous: one was measured at about 0.6 GB there. If even one
+        does not fit, a warning is logged
         and contouring goes ahead on one. Every time's continent mask is kept, to be
         returned, and counted against the limit: about 1 MB per time at the default spacing,
         and 6.5 MB at 0.1 degrees.
@@ -375,12 +387,15 @@ def _generate_passive_margins(
     nprocs,
     max_memory_usage_in_gb,
     continent_masks=True,
+    keep_continent_masks=True,
 ):
     """generate_passive_margins(), with its contouring options as a dict
     (``_CONTOURING_OPTIONS``, any not given their defaults: Step 2's `contouring_kwargs`), and
     without the continent masks for a caller with no use for them (``continent_masks=False``:
-    then neither kept, returned nor written)."""
+    then neither kept, returned nor written), or without keeping them to return, for one that
+    only wants the files written (``keep_continent_masks=False``)."""
     # Checked (and converted for the engine) before anything is loaded.
+    _check_time_step(time_step)
     contourer_kwargs, max_distance_of_subduction_from_active_margin_kms = (
         _checked_contouring_options(contouring_options)
     )
@@ -410,6 +425,7 @@ def _generate_passive_margins(
         nprocs=nprocs,
         max_memory_usage_in_gb=max_memory_usage_in_gb,
         continent_masks=continent_masks,
+        keep_continent_masks=keep_continent_masks,
         use=_passive_margins_at,
         use_setup={
             "rotation_model": rotation_model,
@@ -462,10 +478,12 @@ def _generate_passive_margins(
 def _check_max_distance_of_subduction(
     max_distance_of_subduction_from_active_margin_kms,
 ):
-    if not (
-        math.isfinite(max_distance_of_subduction_from_active_margin_kms)
-        and max_distance_of_subduction_from_active_margin_kms >= 0
-    ):
+    if not math.isfinite(max_distance_of_subduction_from_active_margin_kms):
+        raise ValueError(
+            "max_distance_of_subduction_from_active_margin_kms must be a finite number, "
+            f"not {max_distance_of_subduction_from_active_margin_kms!r}."
+        )
+    if max_distance_of_subduction_from_active_margin_kms < 0:
         raise ValueError(
             "max_distance_of_subduction_from_active_margin_kms must not be negative, not "
             f"{max_distance_of_subduction_from_active_margin_kms!r}."
