@@ -89,6 +89,34 @@ everything that is close:
 
 A quad tree of the grid's nodes (for fast spatial queries) serves the targets that are not
 points, and is built only if there is one.
+
+Keeping the results the same
+----------------------------
+The arrays are there for speed only: every distance should be what pyGPlates would work out by
+itself, node by node and edge by edge (the distance grids were compared, to the last bit, with
+those of the module before it worked on arrays). A change should keep these rules:
+
+- *pyGPlates decides whatever it might decide differently.* Two arcs closer than
+  ``_CROSSING_MARGIN`` are put to pyGPlates (seven times its own 1.4e-6 radians, within which
+  it calls geometries touching). Whether a node is inside a polygon is asked of pyGPlates for
+  every node in the polygon's bounding circle, widened by more than that tolerance (for every
+  node, if the polygon is wider than ``_WIDE_POLYGON_COSINE`` allows). A target point that
+  ``_UNSURE_DISTANCE`` or ``_UNSURE_GRID_POSITION`` puts in doubt goes to
+  ``shortest_distance()``, which asks pyGPlates.
+- *Lengths come from pyGPlates*: each edge's, and each source's distance from the nodes next to
+  it. Dijkstra's sums of them do not depend on the order in which nodes are visited.
+- *The one distance worked out here* is a target point's from its nearest nodes, with NumPy's
+  ``arccos`` (in ``shortest_distances()``). It is pyGPlates's where NumPy rounds an inverse
+  cosine as the C library does, and can differ in its last bit where it does not.
+
+``tests-dir/pytestcases/test_12_paleobathymetry.py`` pins these against pyGPlates and
+straightforward reference code, among them
+``test_arcs_are_classified_as_crossing_or_apart_only_when_pygplates_agrees``,
+``test_obstacle_grid_is_what_pygplates_finds_node_by_node``,
+``test_distance_grid_is_dijkstra_from_the_nodes_next_to_each_source``,
+``test_shortest_distances_of_many_points_are_those_of_each_point`` and
+``test_routed_distances_around_a_wall_are_the_known_ones`` (whose values are from before the
+module worked on arrays).
 """
 
 import math
