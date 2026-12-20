@@ -106,8 +106,8 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
     model : str, default: "gdh1"
         One of ``"gdh1"`` (Stein & Stein, 1992), ``"rhcw18"`` (Richards, Hoggard, Cowton &
         White, 2018), ``"parsons_sclater"`` (Parsons & Sclater, 1977) or ``"crosby09"``
-        (Crosby, McKenzie & Sclater, 2009); see :data:`AGE_DEPTH_MODELS`. Common alternative
-        spellings are also accepted.
+        (Crosby & McKenzie, 2009; see also Crosby, McKenzie & Sclater, 2006); see
+        :data:`AGE_DEPTH_MODELS`. Common alternative spellings are also accepted.
     richards_table_filename : str, optional
         Path to the two-column (age Ma, depth m) age-depth lookup table used by the
         ``"rhcw18"`` model. Defaults to the table shipped with GPlately (the RHCW18 preferred
