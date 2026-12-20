@@ -1914,12 +1914,39 @@ def test_several_processes_share_widely_only_when_none_is_left_idle():
 
 
 def test_too_little_memory_runs_fewer_processes_first():
-    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. With
-    # four processes the tasks are chosen again (13 age grids, 0.79 GB, which fits three),
-    # and with three (17 age grids, 0.86 GB) they fit.
+    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. Four
+    # run, on tasks as big as still fit: 10 age grids (0.745 GB), not the 13 chosen for four
+    # processes with memory to spare (0.79 GB, which only three fit).
     plan = _plan([125_000] * 101, max_workers=15, budget_gb=3.0)
-    assert (plan.batch_size, plan.num_workers) == (17, 3)
+    assert (plan.batch_size, plan.num_workers) == (10, 4)
     assert plan.fits
+
+
+def test_too_little_memory_does_not_drop_to_one_process_when_several_fit():
+    """Choosing the tasks again for each smaller number of processes made them bigger each
+    time (two tasks per process), so that fewer and fewer fit: one process, with a very
+    large task, where three fit."""
+    # 251 age grids at 0.5 degrees on 8 processes, with 4 GB to spare (an 8 GB laptop):
+    # 16 per task at 1.2 GB, of which three fit.
+    plan = _plan(
+        [156_000] * 251,
+        max_workers=8,
+        budget_gb=4.0,
+        fixed_gb=0.6,
+        held=200,
+        step=1000,
+        result_bytes_per_age_grid=8 * 721 * 361,
+    )
+    assert plan.fits
+    assert plan.num_workers == 3
+    # Tasks no smaller than those chosen for 8 processes, and each process has one.
+    assert 16 <= plan.batch_size <= 42
+    # With room for only one, it takes them all in one task if that fits ...
+    plan = _plan([125_000] * 8, max_workers=8, budget_gb=1.0)
+    assert (plan.batch_size, plan.num_workers) == (8, 1) and plan.fits
+    # ... and with room for the 15, nothing changes.
+    plan = _plan([125_000] * 101, max_workers=15, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (7, 15)
 
 
 def test_then_smaller_tasks_if_even_one_task_is_too_big():
@@ -7185,6 +7212,170 @@ def test_steps_1_3_and_4_have_no_values_outside_a_regional_age_grid(tmp_path):
     inside = (lon_2d >= 40) & (lon_2d <= 100) & (lat_2d >= -40) & (lat_2d <= 0)
     np.testing.assert_array_equal(np.isfinite(depth), inside)
     assert np.ptp(depth[inside]) < 1e-6
+
+
+# -- Proximity features that are not valid at Step 2's time steps -------------------
+
+
+def _margin_valid(begin_time, end_time):
+    feature = pygplates.Feature()
+    feature.set_geometry(pygplates.PolylineOnSphere([(0.0, -30.0), (40.0, -30.0)]))
+    feature.set_reconstruction_plate_id(0)
+    feature.set_valid_time(begin_time, end_time)
+    return feature
+
+
+def test_time_steps_with_no_valid_feature_are_found():
+    from gplately.grids.distance_grids import _times_without_valid_features
+
+    times = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    always = pygplates.Feature()
+    assert _times_without_valid_features([always], times) == []
+    assert _times_without_valid_features([_margin_valid(2.0, 0.0)], times) == [
+        3.0,
+        4.0,
+        5.0,
+    ]
+    # Each valid for its own time step, as generate_passive_margins() makes them: every 2
+    # Myr with a time step of 1 leaves the steps between with none.
+    margins = [
+        _margin_valid(time + 0.5 - _VALID_TIME_EPSILON, time - 0.5)
+        for time in (0.0, 2.0, 4.0)
+    ]
+    assert _times_without_valid_features(margins, times) == [1.0, 3.0, 5.0]
+    assert _times_without_valid_features(margins + [always], times) == []
+
+
+def test_step_2_warns_of_time_steps_its_proximity_features_are_not_valid_at(
+    gplately_caplog,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+):
+    """Features are reconstructed only where valid, so a time step with none has nothing to
+    measure to, and every ocean point was recorded at the greatest distance there is with no
+    message: passive margins made only at the age grids' times (Step 2 reconstructs far past
+    them), or further apart than Step 2's steps."""
+    from gplately.grids import distance_grids as distance_grids_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+
+    def step_2(proximity_features):
+        gplately_caplog.clear()
+        # Reconstructed from 0 Ma back to 5 Ma: six time steps.
+        _, grids = distance_grids_module._distance_grids(
+            rotation_model,
+            proximity_features=proximity_features,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            grid_spacing=10.0,
+            internal_grid_spacing=None,
+            max_reconstruction_time=5,
+        )
+        grids.close()
+        return [
+            record.getMessage()
+            for record in gplately_caplog.records
+            if record.levelname == "WARNING"
+        ]
+
+    # Margins that stop at 2 Ma.
+    (warning,) = step_2([_margin_valid(2.0, 0.0)])
+    assert (
+        "none of the proximity features given is valid at 3 of its 6 time steps "
+        "(3, 4, 5 Ma)"
+    ) in warning
+    assert "every 1 Myr" in warning and "from 0 Ma back to 5 Ma" in warning
+    # Margins every 2 Myr, each valid for 1 Myr.
+    (warning,) = step_2(
+        [
+            _margin_valid(time + 0.5 - _VALID_TIME_EPSILON, time - 0.5)
+            for time in (0.0, 2.0, 4.0)
+        ]
+    )
+    assert "valid at 3 of its 6 time steps (1, 3, 5 Ma)" in warning
+    # Valid throughout (or with no valid time at all): nothing to say.
+    assert step_2([_margin_valid(5.0, 0.0)]) == []
+    assert step_2([_margin_valid(float("inf"), float("-inf"))]) == []
+    # None valid at any step: nothing to measure to at all, as with no features.
+    with pytest.raises(
+        ValueError, match="None of the proximity features given is valid at any"
+    ):
+        step_2([_margin_valid(100.0, 50.0)])
+
+
+# -- Step 2's own arguments ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("time", [-2.0, float("nan")])
+def test_a_negative_age_grid_time_is_refused(time):
+    with pytest.raises(ValueError, match="age grid's time must not be negative"):
+        generate_passive_margin_distance_grids(
+            "does-not-exist.rot",
+            topological_features="does-not-exist.gpml",
+            age_grid_filenames_and_times=[("does-not-exist.nc", time)],
+        )
+
+
+@pytest.mark.parametrize("clamp_distance_km", [0, 0.0, -1.0, float("nan"), "3000"])
+def test_a_clamp_that_is_not_positive_is_refused(clamp_distance_km):
+    """0 clamped every mean distance to 0: a grid of zeros."""
+    with pytest.raises(ValueError, match="clamp_distance_km must be positive"):
+        generate_passive_margin_distance_grids(
+            "does-not-exist.rot",
+            topological_features="does-not-exist.gpml",
+            age_grid_filenames_and_times=[("does-not-exist.nc", 0.0)],
+            clamp_distance_km=clamp_distance_km,
+        )
+
+
+def test_one_process_is_planned_with_what_a_task_adds_to_this_one(
+    monkeypatch, gplately_caplog
+):
+    """A task's memory is measured in a worker, whose whole memory a task on a worker costs.
+    A plan that ends on one process runs in this one, where the features are loaded already:
+    sized with a worker's cost it took fewer age grids per task, and warned that Step 2 may
+    exceed a limit it fits."""
+    import contextlib
+
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.utils import compute_resources
+
+    class InThisProcess:
+        def submit(self, function, *args):
+            class Result:
+                def result(self):
+                    return function(*args)
+
+            return Result()
+
+    @contextlib.contextmanager
+    def fake_worker_processes(*args):
+        yield InThisProcess()
+
+    # A worker with 1.0 GB before a task is set up and 1.4 GB after: 0.4 GB added.
+    monkeypatch.setattr(
+        distance_grids_module,
+        "_measure_task_memory",
+        lambda setup, filename, time: (1.0e9, 1.4e9, 120.0, 650.0),
+    )
+    monkeypatch.setattr(compute_resources, "worker_processes", fake_worker_processes)
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
+
+    # 1.5 GB: not even one worker (1.75 GB with the safety factor), but this process can.
+    plan, tasks = distance_grids_module._choose_distance_tasks(
+        {}, counts, 4, 1.5, num_points=260_000, num_output_points=0
+    )
+    assert plan.num_workers == 1 and plan.fits
+    assert plan.task_bytes < 1.5e9
+    assert (plan.batch_size, len(tasks)) == (30, 1)
+    assert "may exceed the memory limit" not in gplately_caplog.text
+
+    # With room for workers, a task is still sized with a worker's whole cost.
+    plan, _ = distance_grids_module._choose_distance_tasks(
+        {}, counts, 4, 6.0, num_points=260_000, num_output_points=0
+    )
+    assert plan.num_workers > 1 and plan.task_bytes > 1.75e9
 
 
 # =============================================================================
