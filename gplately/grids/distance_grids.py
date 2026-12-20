@@ -239,11 +239,18 @@ _GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
 _GENEROUS_HELD_BYTES_PER_POINT = 200
 _GENEROUS_STEP_BYTES_PER_POINT = 1000
 
-# A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the
-# default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes
-# four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB
-# at 8.
-_ROUTING_GRID_BYTES_AT_DEPTH_6 = int(1e8)
+# The part of a task's routing grid (shortest_path.Grid, with its obstacle and distance grids)
+# that grows with its subdivision depth, at the default depth of 6: each extra depth takes
+# four times as much of it. Measured with pyGPlates 1.1, routing around Müller et al. (2019)'s
+# coastlines took a task about 90 MB at depth 6 (which the fixed cost above covers), 190 MB
+# at 7, 730 MB at 8 and 2.9 GB at 9: about three quarters of it the grids themselves, and the
+# rest what building them at each time step needs for a while.
+_ROUTING_GRID_GROWING_BYTES_AT_DEPTH_6 = int(5e7)
+
+# Building a routing grid's obstacle and distance grids at a time step takes this much more
+# memory for a while, as a share of what is held once they are built (it measured 0.35 at
+# depths 7 to 9). Measuring a task only sees what is held.
+_ROUTING_GRID_BUILD_SHARE = 0.4
 
 # Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier
 # and the measured increase comes out near zero.
@@ -906,13 +913,12 @@ def _distance_task(setup, age_grids):
                     time,
                 )
                 for reconstruction in active_now:
-                    distances = [
-                        distance_grid.shortest_distance(point)
-                        for point in reconstruction.current_points
-                    ]
-                    # None: unreachable around the obstacles, or beyond the threshold.
+                    distances = distance_grid.shortest_distances(
+                        reconstruction.current_points
+                    )
+                    # NaN: unreachable around the obstacles, or beyond the threshold.
                     reconstruction.add_distances(
-                        [math.pi if d is None else d for d in distances]
+                        np.where(np.isnan(distances), math.pi, distances)
                     )
                 del distance_grid
             else:
@@ -964,7 +970,8 @@ def _measure_task_memory(setup, age_grid_filename, age_grid_time):
     Builds what a task builds for one time step -- the topological model and a snapshot, the
     reconstructed proximity features and, when routing around continents, the obstacle grid
     and its distance grid -- then one age grid's points, then steps them back one time step,
-    measuring the process's memory after each.
+    measuring the process's memory after each. (And adding, for the routing grids, an
+    allowance for what building them needs beyond what they hold.)
 
     Returns ``(memory_at_start, memory_after_setup, held_bytes_per_point,
     step_bytes_per_point)``. In a worker, `memory_after_setup` is a task's whole fixed cost
@@ -983,7 +990,9 @@ def _measure_task_memory(setup, age_grid_filename, age_grid_time):
     topological_model.topological_snapshot(time)
     proximity_geometries = _resolve_proximity_geometries(setup, time)
     distance_grid = None
+    routing_build_bytes = 0
     if setup["continent_obstacle_features"] is not None:
+        memory_before_routing = process_memory_bytes()
         distance_grid = _create_shortest_path_distance_grid(
             setup,
             shortest_path.Grid(setup["shortest_path_grid_subdivision_depth"]),
@@ -991,7 +1000,12 @@ def _measure_task_memory(setup, age_grid_filename, age_grid_time):
             proximity_geometries,
             time,
         )
-    memory_after_setup = process_memory_bytes()
+        # What building the grids needed for a while, which is no longer there to measure.
+        routing_build_bytes = int(
+            _ROUTING_GRID_BUILD_SHARE
+            * max(0, process_memory_bytes() - memory_before_routing)
+        )
+    memory_after_setup = process_memory_bytes() + routing_build_bytes
 
     _, _, lon_flat, lat_flat = generate_input_points_grid(setup["point_spacing"])
     flat_indices, ages = _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat)
@@ -1152,7 +1166,7 @@ def _generous_task_fixed_bytes(setup):
     if setup.get("continent_obstacle_features") is None or depth <= 6:
         return _GENEROUS_TASK_FIXED_BYTES
     return _GENEROUS_TASK_FIXED_BYTES + int(
-        1.5 * _ROUTING_GRID_BYTES_AT_DEPTH_6 * (4 ** (depth - 6) - 1)
+        1.5 * _ROUTING_GRID_GROWING_BYTES_AT_DEPTH_6 * (4 ** (depth - 6) - 1)
     )
 
 
@@ -1481,8 +1495,10 @@ def generate_distance_grids(
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
         ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
-        At least 1. Higher values are more accurate, but each extra depth takes about four
-        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.
+        At least 1. Higher values are more accurate, but take more memory and time: routing
+        around Müller et al. (2019)'s coastlines, about 90 MB per process and 0.3 seconds per
+        time step at 6, 730 MB and 1.6 seconds at 8, and about four times as much for each
+        depth after that.
     output_directory : str, optional
         If given, write each time's grid to
         ``<output_directory>/mean_distance_<grid_spacing>d_<time>.nc``.
