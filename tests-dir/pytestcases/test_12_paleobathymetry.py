@@ -3218,12 +3218,18 @@ def test_pybacktracks_present_day_grid_is_written_by_the_first_call_only(monkeyp
 @pytest.mark.parametrize(
     "output_file_prefix, template",
     [
-        ("out/bathymetry_${time}Ma.nc", "bathymetry_{}Ma.nc"),
-        ("out/bathymetry_$time.nc", "bathymetry_{}.nc"),
+        ("out/bathymetry_${time}Ma.nc", "bathymetry_{0}Ma.nc"),
+        ("out/bathymetry_$time.nc", "bathymetry_{0}.nc"),
         # Not a template to pyBacktrack: "$time" at the end, or followed by more of a name.
-        ("out/bathymetry_$time", "bathymetry_$time_{}.nc"),
-        ("out/bathymetry_$timeMa", "bathymetry_$timeMa_{}.nc"),
-        ("out/bathymetry", "bathymetry_{}.nc"),
+        ("out/bathymetry_$time", "bathymetry_$time_{0}.nc"),
+        ("out/bathymetry_$timeMa", "bathymetry_$timeMa_{0}.nc"),
+        ("out/bathymetry", "bathymetry_{0}.nc"),
+        # The time in a directory, and twice.
+        ("out/${time}Ma/bathymetry.nc", "out/{0}Ma/bathymetry.nc"),
+        ("out/bathymetry_${time}_${time}.nc", "bathymetry_{0}_{0}.nc"),
+        # A brace that is part of the name stays one, in a message.
+        ("out/{{a}}/bathymetry_${time}.nc", "bathymetry_{0}.nc"),
+        ("out/bathymetry_{{a}}", "bathymetry_{{{{a}}}}_{0}.nc"),
     ],
 )
 def test_clashing_times_are_reported_with_pybacktracks_filenames(
@@ -3893,14 +3899,43 @@ def test_crosby09_is_not_pybacktracks_crosby_2007():
     assert abs(ours[0] - built_in[0]) > 25.0  # they differ at the ridge crest too
 
 
-def test_the_age_to_depth_callable_is_memoised():
-    """Called once per ocean point per decompaction step, so repeats should be cheap."""
-    function = ocean_age_to_depth_function("rhcw18")
-    first = function(37.5)
-    info_before = ocean_age_to_depth_function("rhcw18").func.cache_info()
-    assert function(37.5) == first
-    info_after = ocean_age_to_depth_function("rhcw18").func.cache_info()
-    assert info_after.hits > info_before.hits
+@pytest.mark.parametrize("model", AGE_DEPTH_MODELS)
+def test_the_age_to_depth_callable_converts_one_age_without_arrays(model, monkeypatch):
+    """pyBacktrack calls it once per ocean point per decompaction step, each with an age of
+    its own, so it converts one age without the array machinery of age_to_basement_depth()
+    (several times the cost of the conversion) -- to exactly the same value, at every branch
+    of every model, or Step 5's grids would change."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    rng = np.random.default_rng(12)
+    ages = np.concatenate(
+        [
+            rng.uniform(-5.0, 400.0, 5000),
+            # Each model's branches, and a hair either side of them.
+            [0.0, -0.0, -1e-300, 1e-300, 20.0, 70.0, 75.0, 160.0, 1000.0],
+            np.nextafter([20.0, 70.0, 75.0, 160.0], 0.0),
+            np.nextafter([20.0, 70.0, 75.0, 160.0], 1000.0),
+            # The last age of the shipped RHCW18 table.
+            [0.3000010466711368e3],
+        ]
+    )
+    from_arrays = -age_to_basement_depth(ages, model=model)
+    function = ocean_age_to_depth_function(model)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("the array conversion was used for one age")
+
+    # (An alias gives the same function of age.)
+    stein_stein, gdh1 = (
+        ocean_age_to_depth_function(name) for name in ("stein_stein", "gdh1")
+    )
+
+    monkeypatch.setattr(module, "age_to_basement_depth", fail_if_called)
+    one_at_a_time = np.array([function(float(age)) for age in ages])
+    np.testing.assert_array_equal(one_at_a_time, from_arrays)
+    assert all(type(function(float(age))) is float for age in ages[:10])
+    assert np.isnan(function(float("nan")))
+    assert stein_stein(50.0) == gdh1(50.0)
 
 
 def test_missing_pybacktrack_reported_before_steps_1_to_4_run(
@@ -7614,6 +7649,371 @@ def test_a_distance_grid_files_missing_values_give_no_sediment(
     )[0.0]
     np.testing.assert_array_equal(np.isfinite(depth), expected)
     assert depth[expected].min() > -7000.0
+
+
+# -- Step 5 ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "grid_spacing, intervals",
+    [
+        # Arc-minute spacings to 7 significant figures, which round up ...
+        (0.1666667, 1080),
+        (0.04166667, 4320),
+        (0.01666667, 10800),
+        (0.6666667, 270),
+        (5.000001, 36),
+        # ... or down ...
+        (0.0833333, 2160),
+        (0.3333333, 540),
+        # ... and exact ones, which are given as they are.
+        (0.1, 1800),
+        (0.25, 720),
+        (0.5, 360),
+        (10.0, 18),
+    ],
+)
+def test_pybacktrack_is_given_a_spacing_that_keeps_the_north_pole(
+    grid_spacing, intervals
+):
+    """pyBacktrack takes floor(180 / spacing) + 1 latitudes, so a spacing a hair above a
+    whole number of intervals (which Steps 1-4 take as that number) lost it the row at the
+    North Pole and the column at 180: NaN in its merged grids, where Step 4 has values.
+    """
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    spacing = _pybacktrack_grid_spacing(grid_spacing)
+    assert math.floor(180.0 / spacing) == intervals
+    assert math.floor(360.0 / spacing) == 2 * intervals
+    assert spacing == pytest.approx(grid_spacing, rel=1e-6)
+    if intervals * grid_spacing == 180.0:
+        assert spacing == grid_spacing
+    # Every whole number of intervals to an arc-second: the nodes Steps 1-4 have.
+    assert _generate_input_points_grid(grid_spacing)[1].size == intervals + 1
+
+
+def test_every_spacing_given_to_pybacktrack_keeps_its_grid():
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    for intervals in range(1, 21601, 7):
+        spacing = _pybacktrack_grid_spacing(180.0 / intervals)
+        assert math.floor(180.0 / spacing) == intervals
+        assert math.floor(360.0 / spacing) == 2 * intervals
+
+
+def test_step_5_passes_pybacktrack_and_its_memory_plan_that_spacing(monkeypatch):
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    passed = []
+    planned = []
+    plan = module._plan_pybacktrack_calls
+
+    def record_plan(times, grid_spacing, *args, **kwargs):
+        planned.append(grid_spacing)
+        return plan(times, grid_spacing, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(module, "_plan_pybacktrack_calls", record_plan)
+    monkeypatch.setattr(
+        module,
+        "_call_in_worker_process",
+        lambda function, output_file_prefix, processes_sharing_cpus, **kwargs: (
+            passed.append(kwargs["grid_spacing_degrees"])
+        ),
+    )
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=5.000001,
+        youngest_time=0.0,
+        oldest_time=1.0,
+        use_all_cpus=False,
+    )
+    assert passed == planned == [5.0]
+
+
+@requires_pybacktrack
+def test_pybacktracks_grid_at_that_spacing_reaches_the_north_pole():
+    import pybacktrack
+
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    points = pybacktrack.generate_lon_lat_points(_pybacktrack_grid_spacing(5.000001))
+    assert len(points) == 73 * 37
+    assert max(lat for _, lat in points) == pytest.approx(90.0)
+    assert max(lon for lon, _ in points) == pytest.approx(180.0)
+    # As it was given before.
+    assert len(pybacktrack.generate_lon_lat_points(5.000001)) == 72 * 36
+
+
+def _step_5_arguments(tmp_path, synthetic_age_grid_filename, times, **kwargs):
+    return dict(
+        rotation_model="rotations.rot",
+        proximity_features="cobs.gpml",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in times
+        ],
+        output_directory=str(tmp_path),
+        pybacktrack=True,
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename=synthetic_age_grid_filename,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "times, time_increment, decimal_places_in_time, generated",
+    [
+        # The documented case: Step 4 would write _0.5Ma.nc, pyBacktrack look for _0.4Ma.nc.
+        ([0.0, 0.15, 0.3, 0.45], 0.15, 1, "0.44999999999999996"),
+        # Only in a later call, whose times pyBacktrack generates again from its first:
+        # 16.5 (named 16) comes out 16.500000000000004 (named 17) from 5.5.
+        ([round(1.1 * step, 9) for step in range(31)], 1.1, 0, "16.500000000000004"),
+    ],
+)
+def test_times_pybacktrack_would_name_differently_are_refused_before_steps_1_to_4(
+    monkeypatch,
+    synthetic_age_grid_filename,
+    tmp_path,
+    times,
+    time_increment,
+    decimal_places_in_time,
+    generated,
+):
+    """pyBacktrack is given the first and last time of a call and their spacing, and
+    generates the times between again. On a rounding boundary of the decimal places, one can
+    come out with another name: Step 5 then looked for a Step 4 grid that was not there,
+    after Steps 1-4 and the backtracking."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    arguments = _step_5_arguments(
+        tmp_path, synthetic_age_grid_filename, times, time_increment=time_increment
+    )
+    with pytest.raises(ValueError, match="rounding boundary") as error:
+        generate_paleobathymetry_grids(
+            decimal_places_in_time=decimal_places_in_time, **arguments
+        )
+    assert f"would get {generated} Ma" in str(error.value)
+    assert f"decimal_places_in_time={decimal_places_in_time + 1}" in str(error.value)
+    # One more decimal place, and the question does not arise: on to Step 2.
+    with pytest.raises(AssertionError, match="Step 2 ran"):
+        generate_paleobathymetry_grids(
+            decimal_places_in_time=decimal_places_in_time + 1, **arguments
+        )
+
+
+def test_the_check_of_pybacktracks_times_is_the_comparison_of_every_name():
+    """It compares only the names that could differ; so does it miss none."""
+    from gplately.grids.pybacktrack_paleobathymetry import _check_pybacktrack_times
+
+    def every_name_agrees(times, time_step, places):
+        generated = [float(t) for t in np.arange(times[0], times[-1] + 1e-6, time_step)]
+        calls = [(times, generated)] + [
+            (
+                times[first:],
+                [
+                    float(t)
+                    for t in np.arange(
+                        generated[first], generated[-1] + 1e-6, time_step
+                    )
+                ],
+            )
+            for first in range(1, len(times) - 1)
+        ]
+        return all(
+            len(expected) == len(call_times)
+            and all(
+                format_time_in_filename(a, places) == format_time_in_filename(b, places)
+                for a, b in zip(expected, call_times)
+            )
+            for expected, call_times in calls
+        )
+
+    refused = 0
+    for time_step in (0.1, 0.15, 0.25, 0.3, 0.5, 0.7, 1.1, 1.5, 2.5, 0.05, 1, 5):
+        for start in (0, 0.05, 0.5, 3.3, 100):
+            for places in (0, 1, 2):
+                times = [round(start + step * time_step, 9) for step in range(40)]
+                try:
+                    _check_pybacktrack_times(times, time_step, places)
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                    refused += 1
+                assert accepted == every_name_agrees(times, time_step, places), (
+                    time_step,
+                    start,
+                    places,
+                )
+    assert refused > 10
+    # Whole times, the usual case, at any number of them.
+    _check_pybacktrack_times([float(time) for time in range(0, 1001)], 1.0, 0)
+    _check_pybacktrack_times([0.0], 1.0, 0)
+
+
+def test_each_pybacktrack_call_is_checked_for_the_names_of_its_times(monkeypatch):
+    """Called directly, with the times in several calls: refused before the first."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    monkeypatch.setattr(
+        module,
+        "_plan_pybacktrack_calls",
+        lambda times, *args, **kwargs: ([times[:5], times[5:]], 1, True),
+    )
+    with pytest.raises(ValueError, match="rounding boundary"):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            youngest_time=0.0,
+            oldest_time=33.0,
+            time_step=1.1,
+            decimal_places_in_time=0,
+        )
+    assert pybacktrack.calls == []
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=10.0,
+        youngest_time=0.0,
+        oldest_time=33.0,
+        time_step=1.1,
+        decimal_places_in_time=1,
+    )
+    assert [call[:2] for call in pybacktrack.calls] == [
+        (0.0, 4.4),
+        (5.5, pytest.approx(33.0)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "directory", ["runs/{8}", "runs/{name}", "runs/$time", "runs/${time}Ma", "runs/a$b"]
+)
+def test_step_5_is_given_the_output_directory_as_it_is(
+    monkeypatch, synthetic_age_grid_filename, tmp_path, directory
+):
+    """pyBacktrack makes a template of the path and then fills in the time with
+    str.format(): a brace in the output directory was an IndexError or a KeyError from it,
+    after Steps 1-4 and the backtracking (and a "$time" was taken for the time)."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_filename_format
+
+    _driver_with_distances(monkeypatch, 500.0)
+    passed = {}
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(
+        paleobathymetry_module,
+        "merge_pybacktrack_paleobathymetry",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    output_directory = os.path.join(str(tmp_path), *directory.split("/"))
+    generate_paleobathymetry_grids(
+        **_step_5_arguments(
+            tmp_path, synthetic_age_grid_filename, [0.0, 1.0], grid_spacing=10.0
+        )
+        | {"output_directory": output_directory}
+    )
+    assert os.path.isfile(os.path.join(output_directory, "paleobathymetry_1Ma.nc"))
+
+    # As pyBacktrack names its files, and finds Step 4's.
+    def filename(file_prefix):
+        return _pybacktrack_filename_format(file_prefix, "{time:.0f}").format(time=1.0)
+
+    assert filename(passed["merge_paleobathymetry_filename_format"]) == os.path.join(
+        output_directory, "paleobathymetry_1Ma.nc"
+    )
+    assert filename(passed["output_file_prefix"]) == os.path.join(
+        output_directory, "PaleobathymetryPyBacktrack", "paleobathymetry_1Ma.nc"
+    )
+
+
+def test_merge_refuses_a_file_prefix_pybacktrack_could_not_format(monkeypatch):
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    arguments = dict(
+        rotation_filenames="rotations.rot",
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename="age_0Ma.nc",
+        grid_spacing_degrees=10.0,
+        oldest_time=1.0,
+    )
+    for output_file_prefix, merge_format, name in (
+        ("runs/{8}/pb", "pb_${time}Ma.nc", "output_file_prefix"),
+        ("runs/pb_${time}.nc", "runs/{name}/pb_${time}Ma.nc", "merge_paleobathymetry"),
+        ("runs/{/pb_${time}.nc", "pb_${time}Ma.nc", "output_file_prefix"),
+    ):
+        with pytest.raises(ValueError, match=f"^{name}.* has a '{{' or '}}'"):
+            merge_pybacktrack_paleobathymetry(
+                output_file_prefix=output_file_prefix,
+                merge_paleobathymetry_filename_format=merge_format,
+                **arguments,
+            )
+    assert pybacktrack.calls == []
+    # Doubled, a brace is part of the path.
+    merge_pybacktrack_paleobathymetry(
+        output_file_prefix="runs/{{8}}/pb",
+        merge_paleobathymetry_filename_format="runs/{{8}}/pb_${time}Ma.nc",
+        **arguments,
+    )
+    assert len(pybacktrack.calls) == 1
+
+
+def test_the_time_may_be_in_a_directory_of_the_file_prefix_or_there_twice():
+    """Both are templates to pyBacktrack. The first was refused (as every time having the
+    same filename), and the second an IndexError."""
+    from gplately.grids._utils import check_times_are_distinct_in_filenames
+    from gplately.grids.pybacktrack_paleobathymetry import _filename_template
+
+    template = _filename_template("out/${time}Ma/paleobathymetry.nc")
+    check_times_are_distinct_in_filenames([0.0, 1.0], 0, template)
+    with pytest.raises(ValueError, match="'out/0Ma/paleobathymetry.nc'"):
+        check_times_are_distinct_in_filenames([0.0, 0.25], 0, template)
+    template = _filename_template("out/pb_${time}_${time}.nc")
+    check_times_are_distinct_in_filenames([0.0, 1.0], 0, template)
+    with pytest.raises(ValueError, match="'pb_0_0.nc'"):
+        check_times_are_distinct_in_filenames([0.0, 0.25], 0, template)
+
+
+@requires_pybacktrack
+def test_a_misspelt_pybacktrack_argument_is_reported_before_steps_1_to_4(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """It was pyBacktrack's TypeError, when Step 5 started."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with pytest.raises(
+        TypeError,
+        match="no argument named sea_level \\(did you mean sea_level_model\\?\\), zzz",
+    ):
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(
+                tmp_path,
+                synthetic_age_grid_filename,
+                [0.0],
+                pybacktrack_kwargs={"sea_level": "Haq87_SealevelCurve", "zzz": 1},
+            )
+        )
+    # And from merge_pybacktrack_paleobathymetry(), called directly.
+    with pytest.raises(TypeError, match="no argument named sea_level "):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            oldest_time=1.0,
+            sea_level="Haq87_SealevelCurve",
+        )
+    # One of pyBacktrack's own is passed on.
+    with pytest.raises(AssertionError, match="Step 2 ran"):
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(
+                tmp_path,
+                synthetic_age_grid_filename,
+                [0.0],
+                pybacktrack_kwargs={"sea_level_model": "Haq87_SealevelCurve"},
+            )
+        )
 
 
 # =============================================================================

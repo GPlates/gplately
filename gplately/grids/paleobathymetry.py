@@ -27,8 +27,9 @@ seafloor-age grids:
   <https://github.com/GPlates/gplately/issues/445>`__) for each ocean point's lifetime-mean
   distance to the nearest passive continental margin, which Step 3 needs.
 * Step 5 calls :mod:`gplately.grids.pybacktrack_paleobathymetry` (`gplately#447
-  <https://github.com/GPlates/gplately/issues/447>`__) to merge in pyBacktrack's present-day
-  paleobathymetry (requires the optional ``pybacktrack`` package).
+  <https://github.com/GPlates/gplately/issues/447>`__) to merge these grids with
+  pyBacktrack's paleobathymetry of the crust that exists today, which adds submerged
+  continental crust (requires the optional ``pybacktrack`` package).
 
 The method comes from EarthByte's `paleobathymetry-workflow
 <https://github.com/EarthByte/paleobathymetry-workflow>`__ (Nicky Wright): its "traditional"
@@ -64,7 +65,10 @@ from ._utils import (
 )
 from .pybacktrack_paleobathymetry import (
     _PYBACKTRACK_ARGUMENTS_SET_HERE,
+    _check_pybacktrack_kwargs,
+    _check_pybacktrack_times,
     _import_pybacktrack,
+    _literal_in_template,
     _pybacktrack_cpus,
     merge_pybacktrack_paleobathymetry,
 )
@@ -172,10 +176,12 @@ def generate_paleobathymetry_grids(
     (:func:`gplately.dutkiewicz_2017_sediment_thickness`, as
     :func:`gplately.generate_sediment_thickness_grids` does); Step 1 converts seafloor age to
     basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into
-    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). If `pybacktrack` is
-    true, Step 5 additionally merges in pyBacktrack's present-day paleobathymetry (see
-    :func:`gplately.merge_pybacktrack_paleobathymetry`) to
-    also cover submerged continental crust and crust that has since subducted.
+    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). Each time's age grid
+    has the ocean floor of that time, so these cover ocean floor that has since been
+    subducted. If `pybacktrack` is true, Step 5 additionally merges them with pyBacktrack's
+    paleobathymetry of the crust that exists today (see
+    :func:`gplately.merge_pybacktrack_paleobathymetry`), which adds submerged continental
+    crust, and replaces Step 4's values on ocean floor that survives to the present day.
 
     Parameters
     ----------
@@ -285,10 +291,10 @@ def generate_paleobathymetry_grids(
         pyBacktrack then regenerates those times from that increment, so they have to
         survive the round trip through `decimal_places_in_time`. They will unless the chosen
         precision falls exactly at the step's own rounding boundary -- times
-        ``[0, 0.15, 0.3, 0.45]`` at one decimal place, for instance, where Step 4 writes
-        ``_0.5Ma.nc`` and pyBacktrack looks for ``_0.4Ma.nc``. Give the times one more
-        decimal place than the step needs and the question does not arise. The failure is
-        loud, not silent: Step 5 stops on the missing file.
+        ``[0, 0.15, 0.3, 0.45]`` at one decimal place, for instance, where Step 4 would
+        write ``_0.5Ma.nc`` and pyBacktrack look for ``_0.4Ma.nc``. That is refused before
+        any step runs (a `ValueError`): give the times one more decimal place than the step
+        needs and the question does not arise.
 
         Step 5 uses at most as many processes as `nprocs` allows, as Step 2 does, unless
         `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a
@@ -338,6 +344,10 @@ def generate_paleobathymetry_grids(
         4's output even when `pybacktrack` is true (Step 5's merged grids are written to
         ``<output_directory>/PaleobathymetryPyBacktrack/`` but not re-loaded into the
         returned dict, to avoid a second, potentially large, disk read).
+
+        The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those
+        pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the
+        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180.
     """
     distance_output_dir = (
         os.path.join(output_directory, "Distances") if output_directory else None
@@ -435,9 +445,9 @@ def generate_paleobathymetry_grids(
             )
         # Imported here, not at module level, because pybacktrack is an optional dependency.
         # Importing it now is also the check -- finding out it is missing, or too old, after
-        # Steps 1-4 have run is finding out too late. The module it returns is not kept, so
-        # the `pybacktrack` parameter keeps its value.
-        _import_pybacktrack()
+        # Steps 1-4 have run is finding out too late. (Not named `pybacktrack`, so that the
+        # parameter keeps its value.)
+        pybacktrack_module = _import_pybacktrack()
         # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
         # own arguments, other than those Step 5 sets itself from this function's own: the
         # rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it
@@ -462,6 +472,9 @@ def generate_paleobathymetry_grids(
                 "itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "
                 "max_memory_usage_in_gb)."
             )
+        # And that the rest are pyBacktrack's: a misspelt name is its TypeError otherwise,
+        # once Step 5 starts.
+        _check_pybacktrack_kwargs(pybacktrack_module, pybacktrack_kwargs or {})
         if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
             _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
 
@@ -469,6 +482,16 @@ def generate_paleobathymetry_grids(
         # list of times, so the times it is asked for must be describable that way.
         pybacktrack_time_step = uniform_time_step(
             [time for _, time in age_grid_filenames_and_times]
+        )
+        # And it generates them again, from the first of each of its calls: they must come
+        # out with the names Step 4 writes its grids under, or Step 5 would look for grids
+        # that are not there.
+        _check_pybacktrack_times(
+            sorted(time for _, time in age_grid_filenames_and_times),
+            pybacktrack_time_step,
+            resolve_decimal_places_in_time(
+                decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
+            ),
         )
 
     # Forward the caller's value unresolved to each step, so that when it is None each
@@ -604,11 +627,15 @@ def generate_paleobathymetry_grids(
         step_5_kwargs.setdefault("use_all_cpus", nprocs)
         if times:
             merge_pybacktrack_paleobathymetry(
+                # (The directories as they are, whatever characters they have: only the
+                # filenames are templates.)
                 output_file_prefix=os.path.join(
-                    pybacktrack_output_dir, "paleobathymetry_${time}Ma.nc"
+                    _literal_in_template(pybacktrack_output_dir),
+                    "paleobathymetry_${time}Ma.nc",
                 ),
                 merge_paleobathymetry_filename_format=os.path.join(
-                    output_directory, "paleobathymetry_${time}Ma.nc"
+                    _literal_in_template(output_directory),
+                    "paleobathymetry_${time}Ma.nc",
                 ),
                 rotation_filenames=rotation_model,
                 static_polygon_filename=static_polygon_filename,
