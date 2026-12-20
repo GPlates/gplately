@@ -56,7 +56,7 @@ from importlib.resources import files
 import numpy as np
 import pygplates
 
-from ._grids import _sample_age_grid, read_netcdf_grid, sample_grid, write_netcdf_grid
+from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
 from ._utils import (
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
@@ -1405,7 +1405,8 @@ def generate_passive_margin_distance_grids(
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
-        non-ocean and excluded.
+        non-ocean and excluded. An age grid need not be global: points outside it (by more
+        than half a cell) are not ocean either, so the grids are NaN there.
     grid_spacing : float, default: 0.1
         Spacing (degrees) of the returned (and written) mean-distance grids. It must
         divide 180 degrees into a whole number of intervals, as must
@@ -1875,19 +1876,16 @@ def _distance_grids(
             )
             # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
             # around it. On an age grid at the output spacing the output points are its own
-            # nodes, so this is exactly the age grid's ocean.
+            # nodes, so this is exactly the age grid's ocean. (And none of it outside a
+            # regional age grid.)
             output_is_ocean = np.isfinite(
-                sample_grid(
+                _sample_age_grid(
                     output_lon_flat,
                     output_lat_flat,
                     age_grid,
-                    method="nearest",
-                    extent=(
-                        float(grid_lon[0]),
-                        float(grid_lon[-1]),
-                        float(grid_lat[0]),
-                        float(grid_lat[-1]),
-                    ),
+                    grid_lon,
+                    grid_lat,
+                    nearest_only=True,
                 )
             )
             del age_grid

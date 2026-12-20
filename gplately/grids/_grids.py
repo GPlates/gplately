@@ -905,7 +905,7 @@ def sample_grid(
     return interpolated
 
 
-def _sample_age_grid(lon, lat, age_grid, grid_lon, grid_lat):
+def _sample_age_grid(lon, lat, age_grid, grid_lon, grid_lat, nearest_only=False):
     """Sample a seafloor-age grid (with 1-D axes `grid_lon`, `grid_lat`) at points.
 
     Linearly, and where that gives no age because a neighbouring node has none, at the
@@ -915,7 +915,24 @@ def _sample_age_grid(lon, lat, age_grid, grid_lon, grid_lat):
     neighbouring node into the interpolation (about 0.8% of the ocean at 0.1 degrees). With
     the nearest node there, a point has an age wherever its nearest node does: the ocean that
     Step 2's filter writes distances for, so Steps 1, 3 and 4 cover the same points.
+    With `nearest_only`, every point takes its nearest node's age (or none): the age grid's
+    ocean, as Step 2's filter needs it.
+
+    A point outside the age grid has no age (NaN): an age grid need not be global. Outside is
+    more than half a cell beyond its first or last row or column, so that a pixel-registered
+    grid reaches the poles, where a point takes the last row's ages (and not, as
+    `sample_grid()` has it, a blend of the two poles' rows). Longitudes are periodic, so a
+    point is looked for 360 degrees either way, and a grid that goes all the way round (to
+    within a cell) has no outside in longitude.
+
+    Raises
+    ------
+    ValueError
+        If the age grid has a break in its rows or columns (two more than one and a half
+        times the average spacing apart).
     """
+    lon = np.asarray(lon, dtype=float)
+    lat = np.asarray(lat, dtype=float)
     # First/last coordinates, not min/max: a descending latitude axis must keep its sign,
     # since that is how sample_grid() knows the row order of the grid.
     extent = (
@@ -924,11 +941,72 @@ def _sample_age_grid(lon, lat, age_grid, grid_lon, grid_lat):
         float(grid_lat[0]),
         float(grid_lat[-1]),
     )
-    ages = sample_grid(lon, lat, age_grid, method="linear", extent=extent)
-    no_age = ~np.isfinite(ages)
-    if no_age.any():
-        nearest_ages = sample_grid(lon, lat, age_grid, method="nearest", extent=extent)
-        ages = np.where(no_age, nearest_ages, ages)
+    lon_min, lon_max = min(extent[:2]), max(extent[:2])
+    lat_min, lat_max = min(extent[2:]), max(extent[2:])
+    # The spacings sample_grid() works with.
+    lon_spacing = (lon_max - lon_min) / (np.size(grid_lon) - 1)
+    lat_spacing = (lat_max - lat_min) / (np.size(grid_lat) - 1)
+    for name, axis, spacing in (
+        ("longitudes", grid_lon, lon_spacing),
+        ("latitudes", grid_lat, lat_spacing),
+    ):
+        # A regional grid across the dateline, read from 0-360 longitudes, comes back as two
+        # pieces with the rest of the globe between them: sampled as evenly spaced, its
+        # columns would be spread around the globe.
+        steps = np.abs(np.diff(np.asarray(axis, dtype=float)))
+        if steps.size and np.max(steps) > 1.5 * spacing:
+            raise ValueError(
+                f"The age grid's {name} are not evenly spaced (up to {np.max(steps):g} "
+                f"degrees apart, {spacing:g} on average), so it cannot be sampled. (A "
+                "regional grid that crosses the dateline needs longitudes that start "
+                "below -180, such as -210 to -150, rather than going past 180.)"
+            )
+    # Half a cell, and a little for rounding in the coordinates.
+    lon_slack = (0.5 + 1e-6) * lon_spacing
+    lat_slack = (0.5 + 1e-6) * lat_spacing
+
+    outside = (lat < lat_min - lat_slack) | (lat > lat_max + lat_slack)
+    lat = np.clip(lat, lat_min, lat_max)
+
+    # A point that rounding has put a hair past the first or last column is on it.
+    rounding = 1e-6 * lon_spacing
+    lon = np.where((lon < lon_min) & (lon >= lon_min - rounding), lon_min, lon)
+    lon = np.where((lon > lon_max) & (lon <= lon_max + rounding), lon_max, lon)
+    # Those not within the grid's longitudes are brought to within 360 degrees after its first
+    # column: either within them, or between its last column and its first one again.
+    not_within = (lon < lon_min) | (lon > lon_max)
+    if not_within.any():
+        lon = np.where(not_within, lon_min + np.mod(lon - lon_min, 360.0), lon)
+    gap = 360.0 - (lon_max - lon_min)
+    if gap > (1.0 + 1e-6) * lon_spacing:
+        # The grid does not go all the way round: a point in the gap is outside it, unless
+        # within half a cell of the column on either side, whose ages it takes.
+        in_gap = lon > lon_max
+        past_last_column = lon - lon_max
+        before_first_column = (lon_min + 360.0) - lon
+        outside = outside | (
+            in_gap & (past_last_column > lon_slack) & (before_first_column > lon_slack)
+        )
+        lon = np.where(
+            in_gap,
+            np.where(past_last_column <= before_first_column, lon_max, lon_min),
+            lon,
+        )
+    # (Otherwise sample_grid() wraps a point in the gap, if there is one, between the last
+    # column and the first: a global grid without a repeated column, or pixel-registered.)
+
+    if nearest_only:
+        ages = sample_grid(lon, lat, age_grid, method="nearest", extent=extent)
+    else:
+        ages = sample_grid(lon, lat, age_grid, method="linear", extent=extent)
+        no_age = ~np.isfinite(ages)
+        if no_age.any():
+            nearest_ages = sample_grid(
+                lon, lat, age_grid, method="nearest", extent=extent
+            )
+            ages = np.where(no_age, nearest_ages, ages)
+    if outside.any():
+        ages = np.where(outside, np.nan, ages)
     return ages
 
 
