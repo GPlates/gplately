@@ -45,7 +45,7 @@ import pygplates
 from ..lib.paleobathymetry import (
     age_to_basement_depth,
     dutkiewicz_2017_sediment_thickness,
-    paleobathymetry,
+    add_sediment_to_basement_depth,
 )
 from ._grids import read_netcdf_grid, write_netcdf_grid
 from ._utils import (
@@ -67,7 +67,7 @@ from .sediment_thickness import _sample_ages_on_grid, _sediment_thickness_filena
 
 logger = logging.getLogger("gplately")
 
-__all__ = ["simple_paleobathymetry"]
+__all__ = ["generate_paleobathymetry_grids"]
 
 
 def _refuse_step_5(skipped):
@@ -124,7 +124,7 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
     return skipped, iterate()
 
 
-def simple_paleobathymetry(
+def generate_paleobathymetry_grids(
     rotation_model,
     # Everything after this point must be passed by name. These signatures are long, and
     # several of their parameters are interchangeable by type but not by meaning -- passing
@@ -165,12 +165,12 @@ def simple_paleobathymetry(
 
     For each given time: Step 2 reconstructs ocean points backward through time to compute
     their lifetime-mean distance to the nearest passive continental margin
-    (:func:`gplately.generate_distance_grids`); Step 3 predicts sediment
+    (:func:`gplately.generate_passive_margin_distance_grids`); Step 3 predicts sediment
     thickness from that distance and seafloor age
     (:func:`gplately.dutkiewicz_2017_sediment_thickness`, as
     :func:`gplately.generate_sediment_thickness_grids` does); Step 1 converts seafloor age to
     basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into
-    paleobathymetry (:func:`gplately.paleobathymetry`). If `pybacktrack` is true, Step 5 additionally merges in
+    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). If `pybacktrack` is true, Step 5 additionally merges in
     pyBacktrack's present-day paleobathymetry (see
     :func:`gplately.merge_pybacktrack_paleobathymetry`) to
     also cover submerged continental crust and crust that has since subducted.
@@ -178,9 +178,9 @@ def simple_paleobathymetry(
     Parameters
     ----------
     rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types
-        Passed to :func:`gplately.generate_distance_grids`; see its
+        Passed to :func:`gplately.generate_passive_margin_distance_grids`; see its
         docstring. `proximity_features` should be passive-margin continent-ocean-boundary line
-        segments (not polygons -- see :func:`gplately.generate_distance_grids` for why), and
+        segments (not polygons -- see :func:`gplately.generate_passive_margin_distance_grids` for why), and
         default to :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`. `topological_features` is
         needed unless `distance_grids` is given (and `rotation_model` only for Step 5).
     grid_spacing : float, default: 0.1
@@ -191,7 +191,7 @@ def simple_paleobathymetry(
     internal_grid_spacing : float or None, default: 0.5
         Spacing (degrees) that Step 2 computes distances at, before filtering them up to
         `grid_spacing`, as the original workflow does; ``None`` computes them directly at
-        `grid_spacing`. See :func:`gplately.generate_distance_grids`.
+        `grid_spacing`. See :func:`gplately.generate_passive_margin_distance_grids`.
     age_depth_model : str, default: "gdh1"
         Passed to :func:`gplately.age_to_basement_depth` as `model`.
     richards_table_filename : str, optional
@@ -218,7 +218,7 @@ def simple_paleobathymetry(
         :func:`gplately.dutkiewicz_2017_sediment_thickness` in Step 3, e.g. to override the
         default Dutkiewicz et al. (2017) constants.
     continent_obstacle_features, plate_boundary_obstacle_feature_types, shortest_path_grid_subdivision_depth
-        Passed to :func:`gplately.generate_distance_grids` (Step 2). If
+        Passed to :func:`gplately.generate_passive_margin_distance_grids` (Step 2). If
         `continent_obstacle_features` is given, distances are routed *around* continents
         instead of taking a great-circle straight line -- see that function's docstring.
 
@@ -227,7 +227,7 @@ def simple_paleobathymetry(
         from the plate model. This function takes features rather than a model, so it has no
         way to do that, and a straight line is all it can default to.
     continent_polygon_features, contouring_kwargs, contours_as_obstacles
-        Passed to :func:`gplately.generate_distance_grids` (Step 2); see its docstring.
+        Passed to :func:`gplately.generate_passive_margin_distance_grids` (Step 2); see its docstring.
         `continent_polygon_features` are continental polygons to contour into continents, as the
         original workflow's ``use_continent_contouring`` does: the passive margins found
         become Step 2's proximity features and, unless `contours_as_obstacles` is false,
@@ -245,7 +245,7 @@ def simple_paleobathymetry(
     distance_grids : dict, optional
         Step 2's grids from an earlier run, to use instead of computing them again (Step 2
         is by far the slowest step, except Step 5): what
-        :func:`gplately.generate_distance_grids` returns, mapping each time to a
+        :func:`gplately.generate_passive_margin_distance_grids` returns, mapping each time to a
         ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its
         time comes). They must be at `grid_spacing`. An age grid whose time has none is
         skipped, as Step 2 skips one with no ocean points; none for any of them is an
@@ -293,7 +293,7 @@ def simple_paleobathymetry(
     nprocs, max_memory_usage_in_gb
         The most processes to use (default all CPUs but one), and the most memory (default
         75% of what this process may use), in Step 2 (see
-        :func:`gplately.generate_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3
+        :func:`gplately.generate_passive_margin_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3
         and 4 run in this process, on each age grid as Step 2 finishes it, while later age
         grids are still being computed.
     pybacktrack_kwargs : dict, optional
@@ -314,7 +314,7 @@ def simple_paleobathymetry(
         tuple (or, if `return_grids` is false, to the filename written): 1-D
         longitude/latitude coordinate arrays and a 2-D ``(lat, lon)`` array of
         paleobathymetry in metres, negative downwards. It is NaN wherever Step 2's distance
-        grid is (see :func:`gplately.generate_distance_grids`). Reflects Step 4's output even when
+        grid is (see :func:`gplately.generate_passive_margin_distance_grids`). Reflects Step 4's output even when
         `pybacktrack` is true (Step 5's merged grids are written to
         ``<output_directory>/PaleobathymetryPyBacktrack/`` but not re-loaded into the returned
         dict, to avoid a second, potentially large, disk read).
@@ -430,7 +430,7 @@ def simple_paleobathymetry(
         if set_here:
             raise TypeError(
                 f"pybacktrack_kwargs cannot set {', '.join(set_here)}: Step 5 sets them "
-                "itself, from simple_paleobathymetry()'s own parameters (its memory limit is "
+                "itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "
                 "max_memory_usage_in_gb)."
             )
         if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
@@ -547,7 +547,9 @@ def simple_paleobathymetry(
                 model=age_depth_model,
                 richards_table_filename=richards_table_filename,
             )
-            paleobathymetry_m = paleobathymetry(basement_depth_m, sediment_thickness_m)
+            paleobathymetry_m = add_sediment_to_basement_depth(
+                basement_depth_m, sediment_thickness_m
+            )
 
             output_path = None
             if output_directory:

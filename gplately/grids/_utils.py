@@ -185,7 +185,7 @@ def format_spacing_in_filename(grid_spacing):
 def distance_grid_filename(grid_spacing, time, decimal_places_in_time):
     """Name of the mean-distance grid for one age grid.
 
-    Written by :func:`gplately.generate_distance_grids` and read back by the
+    Written by :func:`gplately.generate_passive_margin_distance_grids` and read back by the
     ``generate-sediment-grids`` CLI subcommand, so the two must agree.
     """
     return "mean_distance_{}d_{}.nc".format(

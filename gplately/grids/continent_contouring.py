@@ -24,7 +24,7 @@ into passive margins (``passive_margins.py``), and Step 2 measures distances to 
 functions of time), and makes each time's contours features valid for that time step.
 
 * :func:`generate_continent_contours` -- the contours (and continent masks) themselves.
-* :func:`buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's
+* :func:`continent_contouring_buffer_and_gap_ramp` -- a buffer/gap distance that ramps down through Pangea's
   assembly, for deep-time runs.
 """
 
@@ -48,7 +48,7 @@ from ..ptt.continent_contours import ContinentContouring
 
 logger = logging.getLogger("gplately")
 
-__all__ = ["generate_continent_contours", "buffer_and_gap_ramp"]
+__all__ = ["generate_continent_contours", "continent_contouring_buffer_and_gap_ramp"]
 
 # Subtracted from each feature's begin time so that a feature covering one time slice ends
 # just before the next slice's feature begins. Taken from continent-contouring's
@@ -125,7 +125,7 @@ def generate_continent_contours(
         function takes the time (Ma), and optionally the contoured continent
         (:class:`gplately.ContouredContinent`), and optionally a list of the
         ``pygplates.ReconstructedFeatureGeometry`` polygons it contours (whose features give
-        their plate IDs). :func:`gplately.buffer_and_gap_ramp` makes one that ramps down
+        their plate IDs). :func:`gplately.continent_contouring_buffer_and_gap_ramp` makes one that ramps down
         through Pangea's assembly, for deep-time runs.
     polygon_buffer_and_gap_distance_kms : float or callable, optional
         Expand each continental polygon instead, by this distance, before contouring. A
@@ -170,7 +170,7 @@ def generate_continent_contours(
         fewer times, or too little memory (see `max_memory_usage_in_gb`).
     max_memory_usage_in_gb : float, optional
         The most memory (GB) to use, counting this process's as well as the contouring
-        processes' (as for :func:`gplately.generate_distance_grids`). Defaults to 75% of the
+        processes' (as for :func:`gplately.generate_passive_margin_distance_grids`). Defaults to 75% of the
         memory this process may use. A contouring process is reckoned at about 1 GB plus 250
         bytes per point of the contouring grid, which is generous. If even one does not fit,
         a warning is logged and contouring goes ahead on one. Every time's continent mask is
@@ -195,7 +195,7 @@ def generate_continent_contours(
             continent_polygon_features=continental_polygons,
             times=range(0, 410, 10),
             time_step=10,
-            buffer_and_gap_distance_kms=gplately.buffer_and_gap_ramp(),
+            buffer_and_gap_distance_kms=gplately.continent_contouring_buffer_and_gap_ramp(),
         )
     """
     # Checked (and converted for the engine) before anything is loaded.
@@ -228,7 +228,7 @@ def generate_continent_contours(
     }
 
 
-def buffer_and_gap_ramp(
+def continent_contouring_buffer_and_gap_ramp(
     pre_pangea_time=300.0,
     post_pangea_time=250.0,
     pre_pangea_distance_degrees=2.5,
@@ -239,8 +239,8 @@ def buffer_and_gap_ramp(
 
     *simple_paleobathymetry*'s opt-in ``buffer_and_gap_mode: ramp``, with its defaults. Pass
     the result as :func:`gplately.generate_passive_margins`'s `buffer_and_gap_distance_kms`
-    (or in the `contouring_kwargs` of :func:`gplately.generate_distance_grids` and
-    :func:`gplately.simple_paleobathymetry`). Before
+    (or in the `contouring_kwargs` of :func:`gplately.generate_passive_margin_distance_grids` and
+    :func:`gplately.generate_paleobathymetry_grids`). Before
     `pre_pangea_time` (Ma) each contoured continent is expanded by
     `pre_pangea_distance_degrees`, after `post_pangea_time` by
     `post_pangea_distance_degrees`, and in between by a linear interpolation of the two; a
@@ -282,7 +282,7 @@ def buffer_and_gap_ramp(
 
 
 class _BufferAndGapRamp:
-    """What :func:`buffer_and_gap_ramp` returns (a class, so that it pickles and prints)."""
+    """What :func:`continent_contouring_buffer_and_gap_ramp` returns (a class, so that it pickles and prints)."""
 
     def __init__(
         self,
@@ -324,7 +324,7 @@ class _BufferAndGapRamp:
 
     def __repr__(self):
         return (
-            f"buffer_and_gap_ramp(pre_pangea_time={self.pre_pangea_time!r}, "
+            f"continent_contouring_buffer_and_gap_ramp(pre_pangea_time={self.pre_pangea_time!r}, "
             f"post_pangea_time={self.post_pangea_time!r}, "
             f"pre_pangea_distance_degrees={self.pre_pangea_distance_degrees!r}, "
             f"post_pangea_distance_degrees={self.post_pangea_distance_degrees!r}, "
@@ -358,7 +358,7 @@ def _contourer_kwargs(
         )
     if isinstance(polygon_buffer_and_gap_distance_kms, _BufferAndGapRamp):
         raise TypeError(
-            "buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
+            "continent_contouring_buffer_and_gap_ramp() is a buffer/gap for each contoured continent (it scales "
             "by a continent's area): pass it as buffer_and_gap_distance_kms, not "
             "polygon_buffer_and_gap_distance_kms."
         )

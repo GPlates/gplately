@@ -27,7 +27,7 @@ on continent contouring, so neither command imports the other's module.
 import inspect
 import logging
 
-from ..grids.continent_contouring import buffer_and_gap_ramp
+from ..grids.continent_contouring import continent_contouring_buffer_and_gap_ramp
 from ..grids.passive_margins import (
     _checked_contouring_options,
     generate_passive_margins,
@@ -80,7 +80,7 @@ _PASSIVE_MARGIN_FLAGS = [
     ),
 ]
 
-# The --ramp-* options: flag, destination (and buffer_and_gap_ramp() parameter), help.
+# The --ramp-* options: flag, destination (and continent_contouring_buffer_and_gap_ramp() parameter), help.
 _RAMP_OPTIONS = [
     (
         "--ramp-pre-pangea-time",
@@ -168,7 +168,7 @@ def _add_contouring_arguments(group, *, optional=False):
             default=None,
             dest=dest,
             help=f"with --buffer-and-gap-ramp, {help_text}; default: "
-            f"{_default(buffer_and_gap_ramp, dest):g}",
+            f"{_default(continent_contouring_buffer_and_gap_ramp, dest):g}",
         )
 
 
@@ -239,7 +239,7 @@ def _buffer_and_gap(args):
                 )
             )
         return args.buffer_and_gap_km
-    return buffer_and_gap_ramp(**ramp_values)
+    return continent_contouring_buffer_and_gap_ramp(**ramp_values)
 
 
 def _resolve_continent_files(args, plate_model):

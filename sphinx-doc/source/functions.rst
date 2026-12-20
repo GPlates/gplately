@@ -14,7 +14,7 @@ Paleobathymetry
    :nosignatures:
    :toctree: generated
 
-   gplately.simple_paleobathymetry
+   gplately.generate_paleobathymetry_grids
 
 Step 1 -- seafloor age to basement depth:
 
@@ -31,13 +31,11 @@ Step 2 -- distance to the nearest passive continental margin:
    :nosignatures:
    :toctree: generated
 
-   gplately.generate_distance_grids
+   gplately.generate_passive_margin_distance_grids
    gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME
-   gplately.generate_input_points_grid
    gplately.generate_continent_contours
    gplately.generate_passive_margins
-   gplately.buffer_and_gap_ramp
-   gplately.passive_margin_polylines
+   gplately.continent_contouring_buffer_and_gap_ramp
 
 Steps 3 and 4 -- sediment thickness, and its isostatic correction:
 
@@ -49,7 +47,7 @@ Steps 3 and 4 -- sediment thickness, and its isostatic correction:
    gplately.dutkiewicz_2017_sediment_thickness
    gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS
    gplately.sediment_isostatic_correction
-   gplately.paleobathymetry
+   gplately.add_sediment_to_basement_depth
 
 Step 5 -- merging in pyBacktrack's paleobathymetry:
 

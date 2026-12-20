@@ -32,7 +32,7 @@ README has the full derivation and references). Paleobathymetry is computed as::
   and sediment thickness into paleobathymetry, correcting for sediment loading (Sykes, 1996;
   Step 4).
 
-The workflow that builds the grids these are applied to is :func:`gplately.simple_paleobathymetry`.
+The workflow that builds the grids these are applied to is :func:`gplately.generate_paleobathymetry_grids`.
 """
 
 import math
@@ -46,7 +46,7 @@ __all__ = [
     "age_to_basement_depth",
     "dutkiewicz_2017_sediment_thickness",
     "sediment_isostatic_correction",
-    "paleobathymetry",
+    "add_sediment_to_basement_depth",
 ]
 
 
@@ -269,7 +269,7 @@ def dutkiewicz_2017_sediment_thickness(
         Distance to the nearest passive continental margin, in kilometres -- typically the
         *lifetime-mean* distance of each point of ocean floor to the nearest passive margin,
         as it drifted from the ridge to its current position (computed by
-        :func:`gplately.generate_distance_grids`).
+        :func:`gplately.generate_passive_margin_distance_grids`).
     mean_age : float, optional
         The mean seafloor age (Ma) that standardises the ages. Defaults to the published value
         (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).
@@ -366,7 +366,7 @@ def sediment_isostatic_correction(sediment_thickness_m):
     return np.clip(correction_m, 0.0, None)
 
 
-def paleobathymetry(basement_depth_m, sediment_thickness_m):
+def add_sediment_to_basement_depth(basement_depth_m, sediment_thickness_m):
     """Combine basement depth and sediment thickness into isostatically-compensated paleobathymetry.
 
     ``paleobathymetry = basement_depth + sediment_thickness - isostatic_correction`` (see

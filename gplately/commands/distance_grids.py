@@ -18,7 +18,7 @@
 import argparse
 import logging
 
-from ..grids.distance_grids import generate_distance_grids
+from ..grids.distance_grids import generate_passive_margin_distance_grids
 from ._contouring_args import (
     _add_contouring_arguments,
     _add_passive_margin_arguments,
@@ -141,7 +141,7 @@ def _step_2_contouring_kwargs(args):
 def _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs=None):
     """Resolve the continent-obstacle-routing (and contouring) kwargs shared by
     'generate-distance-grids' and 'paleobathymetry'. Returns a dict suitable for
-    **-splatting into generate_distance_grids() (or gplately.simple_paleobathymetry()) --
+    **-splatting into generate_passive_margin_distance_grids() (or gplately.generate_paleobathymetry_grids()) --
     empty if neither obstacle routing nor contouring was requested. `contouring_kwargs` is
     what `_step_2_contouring_kwargs` returned.
     """
@@ -222,7 +222,7 @@ def _run_generate_distance_grids(args):
         args, plate_model, contouring_kwargs
     )
 
-    generate_distance_grids(
+    generate_passive_margin_distance_grids(
         rotation_model=rotation_files,
         proximity_features=proximity_files,
         topological_features=topology_files,

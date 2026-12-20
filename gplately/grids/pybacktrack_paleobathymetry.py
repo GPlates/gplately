@@ -15,12 +15,12 @@
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-"""Merge pyBacktrack's paleobathymetry with :func:`gplately.simple_paleobathymetry`'s output.
+"""Merge pyBacktrack's paleobathymetry with :func:`gplately.generate_paleobathymetry_grids`'s output.
 
 This is Step 5 of EarthByte's `simple_paleobathymetry
 <https://github.com/EarthByte/simple_paleobathymetry>`__ workflow (`gplately#447
 <https://github.com/GPlates/gplately/issues/447>`__). Steps 1-4
-(:func:`gplately.simple_paleobathymetry`) only reconstruct **oceanic**
+(:func:`gplately.generate_paleobathymetry_grids`) only reconstruct **oceanic**
 crust that is defined in the seafloor-age grids; they leave submerged continental crust, and
 ocean crust that has since subducted (and so no longer appears in a present-day age grid), as
 NaN.
@@ -230,7 +230,7 @@ def _plan_pybacktrack_calls(
 def _import_pybacktrack():
     """Import pyBacktrack, or raise ImportError if it is missing or older than 1.5.
 
-    Called by :func:`gplately.simple_paleobathymetry` before Steps 1-4 run, so that an
+    Called by :func:`gplately.generate_paleobathymetry_grids` before Steps 1-4 run, so that an
     unusable pyBacktrack is reported then rather than when Step 5 starts.
     """
     try:
@@ -372,7 +372,7 @@ def merge_pybacktrack_paleobathymetry(
     merge_paleobathymetry_filename_format : str
         A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid
         for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by
-        :func:`gplately.simple_paleobathymetry` when given an
+        :func:`gplately.generate_paleobathymetry_grids` when given an
         `output_directory`.
     rotation_filenames : str or list of str
         Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --
@@ -393,7 +393,7 @@ def merge_pybacktrack_paleobathymetry(
         The increment (Myr) that pyBacktrack generates its output at, between `youngest_time`
         and `oldest_time`. This is the *output* time step -- the spacing of the times Steps
         1-4 produced grids for -- and not the increment Step 2 stepped its reconstruction by
-        (:func:`gplately.generate_distance_grids`'s `time_increment`), which is a different
+        (:func:`gplately.generate_passive_margin_distance_grids`'s `time_increment`), which is a different
         quantity and is usually finer.
     age_depth_model : str, default: "gdh1"
         Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias

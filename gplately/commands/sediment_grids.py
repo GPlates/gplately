@@ -36,7 +36,7 @@ def _find_distance_grids(args, age_grid_filenames_and_times, warn_of_missing=Tru
     Times with none are left out (with a warning): 'generate-distance-grids' writes nothing
     for an age grid it found no usable data in. None at all is an error.
     """
-    # Must match the names generate_distance_grids() wrote, which default to one decimal
+    # Must match the names generate_passive_margin_distance_grids() wrote, which default to one decimal
     # place of time rather than the zero used by the paleobathymetry grids.
     distance_grid_decimal_places = resolve_decimal_places_in_time(
         args.decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME

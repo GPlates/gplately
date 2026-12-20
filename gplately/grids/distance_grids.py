@@ -24,19 +24,19 @@ used by both that repository's own workflow and by `simple_paleobathymetry
 <https://github.com/GPlates/gplately/issues/445>`__). Step 3, which predicts sediment
 thickness from these grids, is :mod:`gplately.grids.sediment_thickness`.
 
-* :func:`generate_distance_grids` -- for each ocean point in a seafloor-age grid, reconstruct
+* :func:`generate_passive_margin_distance_grids` -- for each ocean point in a seafloor-age grid, reconstruct
   it backward through time (from the reconstruction time to its formation age at a mid-ocean
   ridge) and compute its *lifetime-mean* distance to the nearest "proximity" feature (typically
   passive-margin continent-ocean-boundary line segments).
 
-`generate_distance_grids`'s `proximity_features` need not be a static COB line-segment file --
+`generate_passive_margin_distance_grids`'s `proximity_features` need not be a static COB line-segment file --
 :func:`gplately.generate_passive_margins`'s dynamically-contoured
 ``passive_margin_features`` (`gplately#446
 <https://github.com/GPlates/gplately/issues/446>`__) can be passed straight in instead, which
 also captures passive margins that existed in the past but not at present day (see that
 function's docstring).
 
-`generate_distance_grids`'s `continent_obstacle_features` routes distances *around* continents
+`generate_passive_margin_distance_grids`'s `continent_obstacle_features` routes distances *around* continents
 (rather than a great-circle straight line that may cut through land) -- see its docstring and
 :mod:`gplately.lib.shortest_path`, a port of the original ``ocean_basin_proximity.py``'s
 ``shortest_path.py``.
@@ -74,8 +74,8 @@ from ..ptt.utils.proximity_query import find_closest_geometries_to_points
 
 #: The present-day passive-margin continent-ocean-boundary (COB) line segments that GPlately
 #: ships (Müller et al., 2016, made compatible with Zahirovic et al., 2022), as an absolute
-#: filename. Step 2 (:func:`gplately.generate_distance_grids`, and so
-#: :func:`gplately.simple_paleobathymetry`) measures distances to them unless given proximity
+#: filename. Step 2 (:func:`gplately.generate_passive_margin_distance_grids`, and so
+#: :func:`gplately.generate_paleobathymetry_grids`) measures distances to them unless given proximity
 #: features of its own. They suit most EarthByte Mesozoic-Cenozoic plate models published up to
 #: 2022, but not those with substantially altered continent-ocean boundaries (the Clennett and
 #: Alfonso families), nor passive margins from before Pangea's breakup (beyond about 250 Ma).
@@ -95,12 +95,11 @@ logger = logging.getLogger("gplately")
 
 __all__ = [
     "PRESENT_DAY_PASSIVE_MARGINS_FILENAME",
-    "generate_input_points_grid",
-    "generate_distance_grids",
+    "generate_passive_margin_distance_grids",
 ]
 
 
-def generate_input_points_grid(grid_spacing_degrees):
+def _generate_input_points_grid(grid_spacing_degrees):
     """Generate a global, gridline-registered lon/lat point grid at the given spacing.
 
     Parameters
@@ -269,7 +268,7 @@ _MIN_STEP_BYTES_PER_POINT = 400
 _MEMORY_SAFETY_FACTOR = 1.25
 
 # The main process holds about this many output-sized grids at once while it finishes each
-# age grid (filtering up, writing, and in simple_paleobathymetry() Steps 3, 1 and 4).
+# age grid (filtering up, writing, and in generate_paleobathymetry_grids() Steps 3, 1 and 4).
 _PARENT_OUTPUT_GRIDS_HELD = 16
 
 
@@ -860,7 +859,7 @@ def _distance_task(setup, age_grids):
     `age_grids`, where `mean_distances` is each point's lifetime-mean distance (km) in the
     flattened grid of points at ``setup["point_spacing"]``, NaN where there is none.
     """
-    _, _, lon_flat, lat_flat = generate_input_points_grid(setup["point_spacing"])
+    _, _, lon_flat, lat_flat = _generate_input_points_grid(setup["point_spacing"])
     num_points = lon_flat.size
     time_increment = setup["time_increment"]
     max_reconstruction_time = setup["max_reconstruction_time"]
@@ -1014,7 +1013,7 @@ def _measure_task_memory(setup, age_grid_filename, age_grid_time):
         )
     memory_after_setup = process_memory_bytes() + routing_build_bytes
 
-    _, _, lon_flat, lat_flat = generate_input_points_grid(setup["point_spacing"])
+    _, _, lon_flat, lat_flat = _generate_input_points_grid(setup["point_spacing"])
     flat_indices, ages = _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat)
     # A sample is enough to measure per-point costs, and keeps this quick at fine spacings.
     flat_indices, ages = flat_indices[:200_000], ages[:200_000]
@@ -1326,7 +1325,7 @@ def _check_proximity_features(proximity_features, proximity_feature_types=None):
                 )
 
 
-def generate_distance_grids(
+def generate_passive_margin_distance_grids(
     rotation_model,
     # Everything after this point must be passed by name. These signatures are long, and
     # several of their parameters are interchangeable by type but not by meaning -- passing
@@ -1454,7 +1453,7 @@ def generate_distance_grids(
         more sediment than it should get. The true distance of a point beyond the threshold
         lies somewhere between the threshold and ``math.pi``, so this errs towards the far
         end: each such sample pulls the mean as much as about 6.7 samples at 3,000 km (the
-        distance :func:`gplately.simple_paleobathymetry` clamps mean distances to).
+        distance :func:`gplately.generate_paleobathymetry_grids` clamps mean distances to).
     continent_obstacle_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
         If given, distances are routed *around* these (reconstructed) obstacle geometries
         (typically continent/coastline polygons) instead of being a great-circle straight line
@@ -1484,7 +1483,7 @@ def generate_distance_grids(
     contouring_kwargs : dict, optional
         Contouring options for :func:`gplately.generate_passive_margins`, with
         `continent_polygon_features`: ``point_spacing_degrees``, ``area_threshold_square_kms``,
-        ``buffer_and_gap_distance_kms`` (:func:`gplately.buffer_and_gap_ramp`, say),
+        ``buffer_and_gap_distance_kms`` (:func:`gplately.continent_contouring_buffer_and_gap_ramp`, say),
         ``polygon_buffer_and_gap_distance_kms``, ``exclusion_area_threshold_square_kms``,
         ``separation_distance_threshold_radians`` and
         ``max_distance_of_subduction_from_active_margin_kms`` (the thresholds can vary with
@@ -1618,7 +1617,7 @@ def generate_distance_grids(
 
 def _distance_grids(
     rotation_model,
-    # Keyword-only, as in generate_distance_grids().
+    # Keyword-only, as in generate_passive_margin_distance_grids().
     *,
     proximity_features=None,
     topological_features,
@@ -1644,7 +1643,7 @@ def _distance_grids(
     contours_as_obstacles=True,
     contour_output_directory=None,
 ):
-    """The work of :func:`generate_distance_grids`, one age grid at a time.
+    """The work of :func:`generate_passive_margin_distance_grids`, one age grid at a time.
 
     Checks its arguments, loads the features and finds which age grids have ocean points
     straight away, then returns ``(skipped, distance_grids)``: the filenames of the age grids
@@ -1758,9 +1757,9 @@ def _distance_grids(
     # The points distances are computed at, and the points of the output grids. They are the
     # same points unless the mean distances are filtered up to a finer output grid.
     point_spacing = internal_grid_spacing if upscale else grid_spacing
-    _, _, lon_flat, lat_flat = generate_input_points_grid(point_spacing)
+    _, _, lon_flat, lat_flat = _generate_input_points_grid(point_spacing)
     output_lon_1d, output_lat_1d, output_lon_flat, output_lat_flat = (
-        generate_input_points_grid(grid_spacing)
+        _generate_input_points_grid(grid_spacing)
     )
 
     extent = _step_2_extent_of(
