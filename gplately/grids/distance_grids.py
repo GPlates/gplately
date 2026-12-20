@@ -85,6 +85,10 @@ PRESENT_DAY_PASSIVE_MARGINS_FILENAME = str(
 )
 # They do not capture passive margins from before Pangea's breakup.
 _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME = 250.0
+# Step 2 warns of that only if more than this share of the ocean points formed before then:
+# most models have a patch or two of older crust (Zahirovic et al., 2022: 0.02-0.13% of the
+# points, in the eastern Mediterranean), too little for the warning to mean much.
+_DEFAULT_PROXIMITY_FEATURES_WARNING_SHARE = 0.01
 
 _DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES = (
     pygplates.FeatureType.gpml_mid_ocean_ridge,
@@ -534,6 +538,13 @@ def _contour_for_step_2(
         )
 
 
+def _percentage(share):
+    """`share` (a fraction) as a percentage, to about two significant figures: "0.13%",
+    "37%", "100%"."""
+    percent = 100 * share
+    return f"{percent:.0f}%" if percent >= 10 else f"{percent:.2g}%"
+
+
 def _times_text(times):
     """`times`, or the first and last few of many, for a message. (To 10 significant digits:
     enough for any time step's, and not a multiple's float error, as 0.30000000000000004.)
@@ -637,7 +648,8 @@ class _Step2Extent(object):
     oldest time reconstructed); `age_grid_point_counts`: ``(filename, time, num_ocean_points)``
     for the rest, by time; `oldest_formation_time`: when the oldest of their points formed
     (None if they have none); `max_reconstruction_time`: the oldest time reconstructed (None
-    if back to the points' formation), within the topologies.
+    if back to the points' formation), within the topologies; `num_points_formed_before`:
+    how many of their points formed before the default proximity features' oldest time.
     """
 
     def __init__(
@@ -646,11 +658,13 @@ class _Step2Extent(object):
         age_grid_point_counts,
         oldest_formation_time,
         max_reconstruction_time,
+        num_points_formed_before=0,
     ):
         self.skipped = skipped
         self.age_grid_point_counts = age_grid_point_counts
         self.oldest_formation_time = oldest_formation_time
         self.max_reconstruction_time = max_reconstruction_time
+        self.num_points_formed_before = num_points_formed_before
 
     def time_range(self):
         """``(youngest, oldest)``: the times Step 2 reconstructs from and to, or None."""
@@ -680,6 +694,8 @@ def _step_2_extent_of(
     age_grid_point_counts = []
     # When the oldest point formed, which is as far back as any is reconstructed.
     oldest_formation_time = None
+    # How many of each age grid's points formed before the default proximity features' oldest.
+    points_formed_before = {}
     for age_grid_filename, age_grid_time in age_grid_filenames_and_times:
         flat_indices, ages = _age_grid_ocean_points(
             age_grid_filename, lon_flat, lat_flat
@@ -688,6 +704,11 @@ def _step_2_extent_of(
             formation_time = age_grid_time + float(np.max(ages))
             if oldest_formation_time is None or formation_time > oldest_formation_time:
                 oldest_formation_time = formation_time
+            points_formed_before[(age_grid_filename, age_grid_time)] = int(
+                np.count_nonzero(
+                    age_grid_time + ages > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
+                )
+            )
         if flat_indices.size == 0:
             # No output for this age grid at all, rather than a grid of NaN: a file full of
             # NaN is indistinguishable from a real result until something reads it.
@@ -755,7 +776,14 @@ def _step_2_extent_of(
         ]
 
     return _Step2Extent(
-        skipped, age_grid_point_counts, oldest_formation_time, max_reconstruction_time
+        skipped,
+        age_grid_point_counts,
+        oldest_formation_time,
+        max_reconstruction_time,
+        sum(
+            points_formed_before[(filename, time)]
+            for filename, time, _ in age_grid_point_counts
+        ),
     )
 
 
@@ -1772,16 +1800,29 @@ def _distance_grids(
         and reconstructed_to is not None
         and reconstructed_to > _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME
     ):
-        logger.warning(
-            "Step 2: ocean points are reconstructed back to %g Ma, but the default "
-            "proximity features, present-day passive margins, do not capture passive "
-            "margins from before about %g Ma (before Pangea's breakup). Give proximity "
-            "features that do: contour continents (continent_polygon_features, or "
-            "--contour-continents on the command line), or give passive margins from "
-            "gplately.generate_passive_margins().",
-            reconstructed_to,
-            _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
-        )
+        num_points = sum(count for _, _, count in age_grid_point_counts)
+        share = extent.num_points_formed_before / num_points if num_points else 0.0
+        if share > _DEFAULT_PROXIMITY_FEATURES_WARNING_SHARE:
+            logger.warning(
+                "Step 2: ocean points are reconstructed back to %g Ma, and %s of them formed "
+                "before about %g Ma, but the default proximity features, present-day passive "
+                "margins, do not capture passive margins from before then (before Pangea's "
+                "breakup). Give proximity features that do: contour continents "
+                "(continent_polygon_features, or --contour-continents on the command line), "
+                "or give passive margins from gplately.generate_passive_margins().",
+                reconstructed_to,
+                _percentage(share),
+                _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
+            )
+        else:
+            logger.info(
+                "Step 2: %s of the ocean points formed before about %g Ma (and are "
+                "reconstructed back to %g Ma), earlier than the default proximity features "
+                "capture passive margins; too few to matter much.",
+                _percentage(share),
+                _DEFAULT_PROXIMITY_FEATURES_OLDEST_TIME,
+                reconstructed_to,
+            )
 
     # Everything a task needs, in a form that pickles (for worker processes).
     setup = {

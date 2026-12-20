@@ -7406,6 +7406,44 @@ def test_the_default_proximity_features_are_said_not_to_reach_deep_time(
         assert ("do not capture passive margins" in gplately_caplog.text) == warned
 
 
+def test_a_few_points_older_than_the_default_proximity_features_are_only_noted(
+    monkeypatch, gplately_caplog, tmp_path, gplately_muller_reconstruction_files
+):
+    """Most models have a patch of crust older than the default passive margins capture
+    (Zahirovic et al., 2022: a fraction of a percent of the ocean). The warning is for more
+    than 1% of the points; less is noted at INFO, with the share."""
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.grids._grids import write_netcdf_grid
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    monkeypatch.setattr(
+        distance_grids_module, "_oldest_time_topologies_resolve", lambda *args: None
+    )
+    # One of the 703 nodes of a 10 degree grid formed at 300 Ma, the rest at 10 Ma.
+    age = np.full((19, 37), 10.0)
+    age[9, 18] = 300.0
+    age_grid_filename = str(tmp_path / "ages.nc")
+    write_netcdf_grid(age_grid_filename, age, extent=(-180, 180, -90, 90))
+
+    for time, level, share in ((0.0, "INFO", "0.14%"), (250.0, "WARNING", "100%")):
+        gplately_caplog.clear()
+        _, grids = distance_grids_module._distance_grids(
+            rotation_model,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=[(age_grid_filename, time)],
+            grid_spacing=10.0,
+            internal_grid_spacing=None,
+        )
+        grids.close()
+        records = [
+            record
+            for record in gplately_caplog.records
+            if "formed before about 250 Ma" in record.getMessage()
+        ]
+        assert [record.levelname for record in records] == [level]
+        assert f"{share} of" in records[0].getMessage()
+
+
 def test_cli_says_the_default_proximity_features_do_not_suit_some_models(
     gplately_caplog,
 ):
