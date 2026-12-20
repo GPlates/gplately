@@ -458,6 +458,12 @@ def merge_pybacktrack_paleobathymetry(
     reconstructing paleobathymetry on oceanic and continental crust. *Geochemistry, Geophysics,
     Geosystems*, 19, 1898-1909, doi: 10.1029/2017GC007313.
     """
+    if "time_increment" in pybacktrack_kwargs:
+        # pyBacktrack's name for it, and this function's before 2.1 was released.
+        raise TypeError(
+            "merge_pybacktrack_paleobathymetry() takes the spacing of the times as "
+            "time_step, not time_increment (which pyBacktrack is given from time_step)."
+        )
     set_here = sorted(set(pybacktrack_kwargs) & _PYBACKTRACK_ARGUMENTS_SET_HERE)
     if set_here:
         raise TypeError(

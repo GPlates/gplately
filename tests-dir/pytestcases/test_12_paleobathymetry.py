@@ -3015,6 +3015,19 @@ def _merge_with_fake_pybacktrack(**kwargs):
     )
 
 
+def test_step_5_points_time_increment_to_time_step():
+    """time_increment (pyBacktrack's name for the spacing of the times, and this function's
+    until it was renamed before release) would otherwise be taken as a pyBacktrack argument
+    this function sets itself."""
+    with pytest.raises(TypeError, match="takes the spacing of the times as time_step"):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=0.5,
+            youngest_time=0.0,
+            oldest_time=10.0,
+            time_increment=5,
+        )
+
+
 def test_pybacktrack_is_called_on_consecutive_chunks_of_the_times(monkeypatch):
     from gplately.grids import pybacktrack_paleobathymetry as module
 
