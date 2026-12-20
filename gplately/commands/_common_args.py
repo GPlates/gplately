@@ -260,9 +260,9 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         "time must be a multiple of (so a fractional step below 1 Myr needs "
         "--time-increment set to match)",
         decimal_places_help="decimal places of the reconstruction time in output "
-        "filenames; by default 1 for the mean-distance grids and 0 for all the others, "
-        "the names of the workflows these were ported from. Raise it when using a fractional "
-        "time step, otherwise consecutive times share a filename and only the last is kept",
+        "filenames; by default 1 for the mean-distance grids and 0 for all the others (as "
+        "the workflows these were ported from name them). Raise it when using a fractional "
+        "time step: times that would share a filename are refused",
     )
     cmd.add_argument(
         "-r",

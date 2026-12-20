@@ -39,7 +39,7 @@ threshold, an 800,000 km2 exclusion threshold, no buffer, 500 km subduction dist
 differ from ``create_passive_margins.py``'s. A deep-time buffer/gap ramp is
 :func:`gplately.continent_contouring_buffer_and_gap_ramp`.
 
-* :func:`_passive_margin_polylines` -- split one continent-contour polyline into its
+* ``_passive_margin_polylines()`` (private) -- split one continent-contour polyline into its
   passive-margin segments (the core "use case" logic).
 * :func:`generate_passive_margins` -- the full driver: contour continents through time and
   split each contour. The contouring through time is ``continent_contouring.py``'s, which
@@ -249,7 +249,7 @@ def generate_passive_margins(
         1e-4 radians (about 0.6 km), a numerical tolerance for polygons that abut.
     max_distance_of_subduction_from_active_margin_kms : float, default: 500.0
         A contour segment within this distance of a subduction zone is an active margin;
-        everything else is a passive margin (see :func:`_passive_margin_polylines`).
+        everything else is a passive margin.
     anchor_plate_id : int, default: 0
         The anchor plate: the frame everything is computed in. It applies even when
         `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that

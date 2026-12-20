@@ -297,9 +297,8 @@ def _add_contouring_command_arguments(cmd):
         time_step_help="spacing (Myr) of the times to contour, between --min-time and "
         "--max-time; default: 1. Each time's features are valid for its time step",
         decimal_places_help="decimal places of the reconstruction time in the continent "
-        "masks' filenames; default: 0. "
-        "Raise it when using a fractional time step, otherwise consecutive times share a "
-        "filename and only the last is kept",
+        "masks' filenames; default: 0. Raise it when using a fractional time step: times "
+        "that would share a filename are refused",
     )
     _add_anchor_plate_argument(cmd)
     contouring = cmd.add_argument_group("continent contouring")
