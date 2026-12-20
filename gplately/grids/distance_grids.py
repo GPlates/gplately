@@ -18,30 +18,28 @@
 """Distance-to-passive-margin grids for ocean crust (Step 2 of the paleobathymetry workflow).
 
 This is a port of the core engine in EarthByte's `predicting-sediment-thickness
-<https://github.com/EarthByte/predicting-sediment-thickness>`__ (``ocean_basin_proximity.py``),
-used by both that repository's own workflow and by `simple_paleobathymetry
-<https://github.com/EarthByte/simple_paleobathymetry>`__'s Step 2 (see `gplately#445
+<https://github.com/EarthByte/predicting-sediment-thickness>`__
+(``ocean_basin_proximity.py``; see `gplately#445
 <https://github.com/GPlates/gplately/issues/445>`__). Step 3, which predicts sediment
 thickness from these grids, is :mod:`gplately.grids.sediment_thickness`.
 
-* :func:`generate_passive_margin_distance_grids` -- for each ocean point in a seafloor-age grid, reconstruct
-  it backward through time (from the reconstruction time to its formation age at a mid-ocean
-  ridge) and compute its *lifetime-mean* distance to the nearest "proximity" feature (typically
-  passive-margin continent-ocean-boundary line segments).
+* :func:`generate_passive_margin_distance_grids` -- for each ocean point in a seafloor-age
+  grid, reconstruct it backward through time (from the reconstruction time to its formation
+  age at a mid-ocean ridge) and compute its *lifetime-mean* distance to the nearest
+  "proximity" feature (typically passive-margin continent-ocean-boundary line segments).
 
-`generate_passive_margin_distance_grids`'s `proximity_features` need not be a static COB line-segment file --
-:func:`gplately.generate_passive_margins`'s dynamically-contoured
-``passive_margin_features`` (`gplately#446
-<https://github.com/GPlates/gplately/issues/446>`__) can be passed straight in instead, which
-also captures passive margins that existed in the past but not at present day (see that
-function's docstring).
+Its `proximity_features` need not be a static COB line-segment file --
+:func:`gplately.generate_passive_margins`'s dynamically-contoured ``passive_margin_features``
+(`gplately#446 <https://github.com/GPlates/gplately/issues/446>`__) can be passed straight in
+instead, which also captures passive margins that existed in the past but not at present day
+(see that function's docstring).
 
-`generate_passive_margin_distance_grids`'s `continent_obstacle_features` routes distances *around* continents
-(rather than a great-circle straight line that may cut through land) -- see its docstring and
-:mod:`gplately.lib.shortest_path`, a port of the original ``ocean_basin_proximity.py``'s
+Its `continent_obstacle_features` routes distances *around* continents (rather than a
+great-circle straight line that may cut through land) -- see its docstring and
+:mod:`gplately.lib.shortest_path`, a port of predicting-sediment-thickness's
 ``shortest_path.py``.
 
-**Not yet included here:** the "topological proximity features" mode of the original
+**Not yet included here:** the "topological proximity features" mode of
 ``ocean_basin_proximity.py`` (measuring distance to resolved plate-boundary sections rather
 than static/reconstructed features) -- only non-topological proximity features (e.g. COB line
 segments, or the ``passive_margin_features`` from
@@ -153,11 +151,12 @@ def _upscale_mean_distances(
     """Filter mean distances from a coarse internal grid up to a finer output grid.
 
     A port of ``calculate_upscaled_mask_interpolation_params()`` and
-    ``write_upscaled_grd_file()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.
-    Each output point the age grid marks as ocean takes a weighted average of the internal
-    points within ``1.2 * internal_grid_spacing`` of it (at most 6, for a uniform grid), with a
-    weight that falls from its maximum at zero distance to nearly zero at that radius. Distances
-    are measured in longitude/latitude degrees, as in the original, not along the sphere. An
+    ``write_upscaled_grd_file()`` in predicting-sediment-thickness's
+    ``ocean_basin_proximity.py``. Each output point the age grid marks as ocean takes a
+    weighted average of the internal points within ``1.2 * internal_grid_spacing`` of it (at
+    most 6, for a uniform grid), with a weight that falls from its maximum at zero distance
+    to nearly zero at that radius. Distances are measured in longitude/latitude degrees, as
+    in ``ocean_basin_proximity.py``, not along the sphere. An
     output point that is not ocean, or that has no internal point with a mean distance within
     the radius, is NaN.
 
@@ -204,7 +203,7 @@ def _upscale_mean_distances(
         distances, neighbours = source_kdtree.query(
             np.column_stack((output_lon_flat[indices], output_lat_flat[indices])),
             k=6,
-            # The original includes a point exactly at the search radius (it uses
+            # ocean_basin_proximity.py includes a point exactly at the search radius (it uses
             # query_ball_tree), whereas this bound is exclusive.
             distance_upper_bound=np.nextafter(search_radius, np.inf),
         )
@@ -242,9 +241,10 @@ def _upscale_mean_distances(
 _MIN_AGE_GRIDS_PER_TASK = 10
 
 # A task's memory is estimated from these until it is measured, and is measured only when
-# these say memory might limit the plan. They are deliberately generous: the original
-# workflow's figure for a task's fixed cost (2.3 GB), and about 1.5 times the per-point costs
-# measured with pyGPlates 1.1 (126 bytes per point held, 600-700 more while stepping).
+# these say memory might limit the plan. They are deliberately generous:
+# predicting-sediment-thickness's figure for a task's fixed cost (2.3 GB), and about 1.5
+# times the per-point costs measured with pyGPlates 1.1 (126 bytes per point held, 600-700
+# more while stepping).
 _GENEROUS_TASK_FIXED_BYTES = int(2.5e9)
 _GENEROUS_HELD_BYTES_PER_POINT = 200
 _GENEROUS_STEP_BYTES_PER_POINT = 1000
@@ -469,8 +469,8 @@ def _contour_for_step_2(
     has no use for.
 
     Contoured at Step 2's own time increment, each contour valid for its time step, so every
-    step measures to the margins at its own time. (The original contours only the output
-    times, so past the oldest of them it measures to no margins at all.)
+    step measures to the margins at its own time. (Contouring only the output times would
+    leave the steps past the oldest of them no margins at all.)
     """
     from .passive_margins import _generate_passive_margins
 
@@ -858,7 +858,8 @@ def _create_shortest_path_distance_grid(
 def _distance_task(setup, age_grids):
     """Mean distances for a batch of age grids, sharing one pass back through time.
 
-    Ported from ``proximity()`` in predicting-sediment-thickness's ``ocean_basin_proximity.py``.
+    Ported from ``proximity()`` in predicting-sediment-thickness's
+    ``ocean_basin_proximity.py``.
     Age grids join as the pass reaches their time, and leave when all their points have
     retired. At each time step the work that does not depend on the points -- building the
     topological model, reconstructing the proximity features, and (when routing around
@@ -918,8 +919,9 @@ def _distance_task(setup, age_grids):
             reconstruction for reconstruction in active if reconstruction.is_active()
         ]
         if active_now:
-            # Built each time step rather than once, as the original does: a topological
-            # model caches every snapshot it resolves, about 1 GB over a full time range.
+            # Built each time step rather than once, as ocean_basin_proximity.py does: a
+            # topological model caches every snapshot it resolves, about 1 GB over a full
+            # time range.
             topological_model = pygplates.TopologicalModel(
                 setup["topological_features"], setup["rotation_model"]
             )
@@ -1409,16 +1411,17 @@ def generate_passive_margin_distance_grids(
         `internal_grid_spacing`.
     internal_grid_spacing : float or None, default: 0.5
         Spacing (degrees) that distances are computed at, when it is coarser than
-        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`, as the
-        original workflow does: each output point the age grid marks as ocean takes a
+        `grid_spacing`. The mean distances are then filtered up to `grid_spacing`: each
+        output point the age grid marks as ocean takes a
         weighted average of the computed points within 1.2 internal spacings of it. Computing
         distances is the expensive part, and much of its cost grows with the number of
         points, of which a 0.1 degree grid has about 25 times as many as a 0.5 degree one.
 
         ``None``, or a spacing no coarser than `grid_spacing`, computes distances directly at
         `grid_spacing` instead, with no filter. The two paths do not give identical grids: the
-        filter smooths. The original workflow's published grids used the filter (0.5 degrees
-        internal, 0.1 output), so anything compared against them should too.
+        filter smooths. GPlately's defaults (0.5 degrees internal, 0.1 output) use the filter,
+        as predicting-sediment-thickness's do, so a comparison with grids made that way should
+        too.
     time_increment : float, default: 1
         Time increment (Myr) used both for stepping the backward reconstruction and for
         sampling distance along each point's lifetime. This is independent of the spacing of
@@ -1476,20 +1479,20 @@ def generate_passive_margin_distance_grids(
         distance, which can be misleading where land lies between a point and the nearest
         margin (e.g. across a narrow isthmus).
     continent_polygon_features : any argument accepted by pygplates.FeaturesFunctionArgument, optional
-        Continental polygons to contour into continents, as the original workflow's
-        ``use_continent_contouring`` does: :func:`gplately.generate_passive_margins` contours
-        them, and the passive margins it finds are measured to (instead of
-        `proximity_features`), and the continent contours routed around (instead of
-        `continent_obstacle_features`; see `contours_as_obstacles`). Neither of those, nor
-        `proximity_feature_types`, can be given with them. Needed for deep time, beyond about
-        250 Ma, where present-day continent-ocean boundaries miss pre-Pangea passive margins.
+        Continental polygons to contour into continents:
+        :func:`gplately.generate_passive_margins` contours them, and the passive margins it
+        finds are measured to (instead of `proximity_features`), and the continent contours
+        routed around (instead of `continent_obstacle_features`; see
+        `contours_as_obstacles`). Neither of those, nor `proximity_feature_types`, can be
+        given with them. Needed for deep time, beyond about 250 Ma, where present-day
+        continent-ocean boundaries miss pre-Pangea passive margins.
 
         The continents are contoured at every `time_increment`, from the youngest age grid's
         time back to the oldest time any ocean point is reconstructed to, each contour
         standing for its own time step, so that every step measures to the margins at its own
-        time. (The original contours only the age grids' times, so past the oldest of them it
-        measures to no margins at all: every such step adds the greatest distance to a
-        point's mean.) This happens when the first grid is computed, after the arguments are
+        time. (Contouring only the age grids' times would leave every step past the oldest of
+        them no margins to measure to, each adding the greatest distance to a point's
+        mean.) This happens when the first grid is computed, after the arguments are
         checked and the age grids read. Given an `output_directory`, the contours, passive
         margins and subduction zones are written to its ``ContinentContours`` folder (see
         :func:`gplately.generate_passive_margins`; but not the continent masks); a later run
@@ -1497,8 +1500,9 @@ def generate_passive_margin_distance_grids(
         `continent_obstacle_features`.
     contouring_kwargs : dict, optional
         Contouring options for :func:`gplately.generate_passive_margins`, with
-        `continent_polygon_features`: ``point_spacing_degrees``, ``area_threshold_square_kms``,
-        ``buffer_and_gap_distance_kms`` (:func:`gplately.continent_contouring_buffer_and_gap_ramp`, say),
+        `continent_polygon_features`: ``point_spacing_degrees``,
+        ``area_threshold_square_kms``, ``buffer_and_gap_distance_kms``
+        (:func:`gplately.continent_contouring_buffer_and_gap_ramp`, say),
         ``polygon_buffer_and_gap_distance_kms``, ``exclusion_area_threshold_square_kms``,
         ``separation_distance_threshold_radians`` and
         ``max_distance_of_subduction_from_active_margin_kms`` (the thresholds can vary with
@@ -1506,17 +1510,18 @@ def generate_passive_margin_distance_grids(
         processes and memory limit) are set from this function's own.
     contours_as_obstacles : bool, default: True
         With `continent_polygon_features`, route distances around the contoured continents (and
-        `plate_boundary_obstacle_feature_types`), as the original does by default. ``False``
+        `plate_boundary_obstacle_feature_types`). ``False``
         measures straight-line distances to the contoured passive margins.
     plate_boundary_obstacle_feature_types : sequence of pygplates.FeatureType, optional
         Only used when routing around obstacles (`continent_obstacle_features`, or contoured
         continents): resolved plate-boundary sections of these feature types are *also*
         treated as obstacles at each time (default: mid-ocean ridges and subduction zones,
-        matching the original workflow). Pass an empty sequence to only use the continents.
+        which sediment does not typically flow across). Pass an empty sequence to only use
+        the continents.
     shortest_path_grid_subdivision_depth : int, default: 6
         Only used when routing around obstacles: subdivision depth of the
         :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is
-        ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).
+        ``90 / 2^depth`` degrees (default: 1.40625 degrees).
         At least 1. Higher values are more accurate, but take more memory and time: routing
         around Müller et al. (2019)'s coastlines, about 90 MB per process and 0.3 seconds per
         time step at 6, 730 MB and 1.6 seconds at 8, and about four times as much for each
@@ -1543,9 +1548,9 @@ def generate_passive_margin_distance_grids(
         run if there are too few age grids to share between them, or too little memory (see
         `max_memory_usage_in_gb`). The age grids are split into tasks of consecutive times,
         each processed in one pass back through time that shares the work of each time step
-        between them -- at least 10 age grids per task where there are enough, as in the
-        original workflow. Workers are started with loky (through joblib), so a script that
-        uses them needs no ``if __name__ == "__main__":`` guard.
+        between them -- at least 10 age grids per task where there are enough. Workers are
+        started with loky (through joblib), so a script that uses them needs no ``if
+        __name__ == "__main__":`` guard.
     max_memory_usage_in_gb : float, optional
         The most memory (GB) to use, between the processes and this one. Defaults to 75% of
         the memory this process may use: the machine's, or less where a Linux cgroup or SLURM
@@ -1561,10 +1566,10 @@ def generate_passive_margin_distance_grids(
         ``(lat, lon)`` array of lifetime-mean distance in kilometres. It is NaN where the
         age grid has no data and, when filtering up from `internal_grid_spacing`, at the
         few ocean points with no computed point within 1.2 internal spacings -- narrow seas
-        the coarser grid misses -- as in the original workflow (about 0.1% of the ocean at
-        the defaults). An age grid with no input points inside it at all is warned about and
-        skipped, so it has no entry here and no output file -- callers should not assume
-        every time in `age_grid_filenames_and_times` is present.
+        the coarser grid misses (about 0.1% of the ocean at the defaults). An age grid with
+        no input points inside it at all is warned about and skipped, so it has no entry
+        here and no output file -- callers should not assume every time in
+        `age_grid_filenames_and_times` is present.
 
     Raises
     ------
@@ -1576,9 +1581,10 @@ def generate_passive_margin_distance_grids(
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
         be written to the same file, if `proximity_features` is empty or contains
-        polygons, if no topologies resolve at the youngest age grid's time (so nothing
-        could be reconstructed), if `continent_polygon_features` is given with `proximity_features`,
-        `proximity_feature_types` or `continent_obstacle_features`, if `contouring_kwargs`
+        polygons, if no topologies resolve at the youngest age grid's time (so nothing could
+        be reconstructed), if `continent_polygon_features` is given with
+        `proximity_features`, `proximity_feature_types` or `continent_obstacle_features`, if
+        `contouring_kwargs`
         is given without it or has an invalid value, or if contouring finds no passive
         margins.
     TypeError
@@ -1671,8 +1677,9 @@ def _distance_grids(
     tasks are still being computed. A caller that is done with each grid before asking for the
     next holds only one output grid at a time: about 52 MB at 0.1 degrees. A caller that keeps
     them says how many in `kept_output_grids`, so the memory limit allows for them. With
-    `continent_polygon_features`, the continents are contoured (into `contour_output_directory`, if
-    given) when the iterator is first asked, before any distances are computed.
+    `continent_polygon_features`, the continents are contoured (into
+    `contour_output_directory`, if given) when the iterator is first asked, before any
+    distances are computed.
     """
     # Everything cheap is validated up front, before a single file is opened or a single
     # point reconstructed: these are the mistakes that would otherwise surface as a wrong

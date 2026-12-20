@@ -10,8 +10,7 @@ closed-form expression, which is why it ships as data rather than as code.
 seafloor-depth-against-age output of that repository.
 
 This copy is byte-identical (SHA-256 `086e1bf68f0d0b5a…`) to the one in EarthByte's
-[simple_paleobathymetry](https://github.com/EarthByte/simple_paleobathymetry) workflow, which
-GPlately's paleobathymetry support was ported from.
+[simple_paleobathymetry](https://github.com/EarthByte/simple_paleobathymetry) workflow.
 
 ## Citation
 

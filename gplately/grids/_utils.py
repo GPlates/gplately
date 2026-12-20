@@ -23,7 +23,7 @@ import numpy as np
 # How many decimal places of reconstruction time appear in output filenames, when the
 # caller does not say. These reproduce the naming of the workflows the code was ported
 # from: the predicting-sediment-thickness distance grids use one decimal place, and the
-# simple_paleobathymetry grids use none.
+# paleobathymetry grids none.
 DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME = 1
 DEFAULT_DECIMAL_PLACES_IN_TIME = 0
 
@@ -31,8 +31,8 @@ DEFAULT_DECIMAL_PLACES_IN_TIME = 0
 def resolve_decimal_places_in_time(decimal_places_in_time, default):
     """Resolve and validate a ``decimal_places_in_time`` argument.
 
-    ``None`` selects `default`, which is the value reproducing the original workflow's
-    filenames for the output in question.
+    ``None`` selects `default`, which is the value reproducing the filenames of the workflow
+    the output in question was ported from.
     """
     if decimal_places_in_time is None:
         decimal_places_in_time = default
@@ -147,10 +147,11 @@ def intervals_in_180_degrees(name, spacing):
     """The number of `spacing` intervals in 180 degrees, refusing a spacing that is not
     positive or does not divide 180 degrees.
 
-    The original workflow took ``floor(180 / spacing)`` intervals, which stretches a spacing
-    that does not divide 180 degrees: 0.7 became 0.700389 degrees, in grids whose filenames
-    still said 0.7. A spacing within a millionth of dividing it is taken to (so 0.0833333
-    is 5 arc-minutes): the grid is built from the whole number of intervals.
+    The workflows this was ported from took ``floor(180 / spacing)`` intervals, which
+    stretches a spacing that does not divide 180 degrees: 0.7 became 0.700389 degrees, in
+    grids whose filenames still said 0.7. A spacing within a millionth of dividing it is
+    taken to (so 0.0833333 is 5 arc-minutes): the grid is built from the whole number of
+    intervals.
     """
     if not (
         isinstance(spacing, numbers.Real)
@@ -172,9 +173,10 @@ def intervals_in_180_degrees(name, spacing):
 def format_spacing_in_filename(grid_spacing):
     """The grid spacing as it appears in a mean-distance grid's filename.
 
-    One decimal place, as the original workflow writes it (``0.1``, ``0.5``, ``10.0``), and
-    more only where one would lose digits: with one decimal place, 0.05 would be written as
-    ``0.1`` and overwrite a 0.1 degree run, and 0.25 would be written as ``0.2``.
+    One decimal place, as predicting-sediment-thickness writes it (``0.1``, ``0.5``,
+    ``10.0``), and more only where one would lose digits: with one decimal place, 0.05 would
+    be written as ``0.1`` and overwrite a 0.1 degree run, and 0.25 would be written as
+    ``0.2``.
     """
     text = f"{grid_spacing:.10g}"
     if "." not in text and "e" not in text:

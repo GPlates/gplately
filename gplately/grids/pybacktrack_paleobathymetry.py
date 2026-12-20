@@ -17,8 +17,7 @@
 
 """Merge pyBacktrack's paleobathymetry with :func:`gplately.generate_paleobathymetry_grids`'s output.
 
-This is Step 5 of EarthByte's `simple_paleobathymetry
-<https://github.com/EarthByte/simple_paleobathymetry>`__ workflow (`gplately#447
+This is Step 5 of the paleobathymetry workflow (`gplately#447
 <https://github.com/GPlates/gplately/issues/447>`__). Steps 1-4
 (:func:`gplately.generate_paleobathymetry_grids`) only reconstruct **oceanic**
 crust that is defined in the seafloor-age grids; they leave submerged continental crust, and
@@ -153,11 +152,11 @@ def _plan_pybacktrack_calls(
     """How to split `times` between pyBacktrack calls, and how many worker processes to use.
 
     A call's memory is the grid's, the host process's and each worker's (fixed), plus the
-    results of every time in it, which shrink with age (fewer points). For each number of workers up to `max_workers`
-    (and no more than the CPUs, which more could not speed up), the times are taken in order
-    and each call filled with as many as fit; of those plans, the one estimated to finish
-    soonest. More workers backtrack faster but leave room for fewer times per call, and each
-    call repeats pyBacktrack's setup.
+    results of every time in it, which shrink with age (fewer points). For each number of
+    workers up to `max_workers` (and no more than the CPUs, which more could not speed up),
+    the times are taken in order and each call filled with as many as fit; of those plans,
+    the one estimated to finish soonest. More workers backtrack faster but leave room for
+    fewer times per call, and each call repeats pyBacktrack's setup.
 
     Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times
     (in order), and `fits` is false if even one time on one worker is estimated to exceed
@@ -353,7 +352,7 @@ def merge_pybacktrack_paleobathymetry(
 
     A wrapper around ``pybacktrack.reconstruct_paleo_bathymetry_grids()``'s merge support,
     using the same plate model / ocean age-depth model / grid settings as Steps 1-4 so the two
-    paleobathymetry sources stay aligned (see the *simple_paleobathymetry* README's Step 5).
+    paleobathymetry sources stay aligned.
 
     pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1
     degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so this calls it on chunks of the
@@ -381,8 +380,8 @@ def merge_pybacktrack_paleobathymetry(
     static_polygon_filename : str
         Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.
     present_day_age_grid_filename : str
-        The seafloor-age grid at 0 Ma (regardless of the time range being computed -- pyBacktrack
-        backtracks from the present day).
+        The seafloor-age grid at 0 Ma (regardless of the time range being computed --
+        pyBacktrack backtracks from the present day).
     grid_spacing_degrees : float
         Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must
         divide 180 degrees into a whole number of intervals.
@@ -418,24 +417,26 @@ def merge_pybacktrack_paleobathymetry(
         The memory (GB) pyBacktrack may use, counting this process's. Defaults to 75% of the
         memory available (the machine's, or less if a cgroup or SLURM job limits it).
     decimal_places_in_time : int, optional
-        Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,
-        reproducing the filenames of the workflow this was ported from. Times that are not
-        distinct at this resolution would overwrite each other, so a clash raises
-        `ValueError` rather than silently discarding grids -- raise this value when using a
-        fractional time step. It is the same rule as pyBacktrack's
+        Decimal places of the reconstruction time in both the output filenames and the
+        ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids.
+        Defaults to 0, reproducing the filenames of the workflow this was ported from. Times
+        that are not distinct at this resolution would overwrite each other, so a clash
+        raises `ValueError` rather than silently discarding grids -- raise this value when
+        using a fractional time step. It is the same rule as pyBacktrack's
         ``output_file_decimal_places_in_time``.
     **pybacktrack_kwargs
         Extra keyword arguments passed to ``pybacktrack.reconstruct_paleo_bathymetry_grids()``
-        (e.g. to override its bundled lithology/topography/sediment-thickness/crustal-thickness
-        data -- see its docstring). By default pyBacktrack's own bundled global data is used, as
-        recommended by pyBacktrack's documentation when swapping in a different plate model.
-        Not those of its arguments this sets itself from the parameters above (such as
+        (e.g. to override its bundled
+        lithology/topography/sediment-thickness/crustal-thickness data -- see its
+        docstring). By default pyBacktrack's own bundled global data is used, as recommended
+        by pyBacktrack's documentation when swapping in a different plate model. Not those
+        of its arguments this sets itself from the parameters above (such as
         ``age_grid_filename``, ``ocean_age_to_depth_model`` and
         ``output_file_decimal_places_in_time``): those are a `TypeError`. The memory plan
-        assumes pyBacktrack's bundled sediment-thickness grid, which has values at about 70% of
-        the points; with another ``total_sediment_thickness_filename``, it assumes all of them.
-        ``output_rift_stretching_factor_grid_filename``, a present-day grid, is written by the
-        first call only.
+        assumes pyBacktrack's bundled sediment-thickness grid, which has values at about 70%
+        of the points; with another ``total_sediment_thickness_filename``, it assumes all of
+        them. ``output_rift_stretching_factor_grid_filename``, a present-day grid, is
+        written by the first call only.
 
     Raises
     ------

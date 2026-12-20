@@ -21,8 +21,7 @@ margins in.
 ## Source
 
 EarthByte's [simple_paleobathymetry](https://github.com/EarthByte/simple_paleobathymetry)
-workflow, which GPlately's paleobathymetry support was ported from:
-`data/Global_EarthByte_GPlates_PresentDay_COBs.gpmlz`, added in commit `12c9255`. This copy is
+workflow: `data/Global_EarthByte_GPlates_PresentDay_COBs.gpmlz`, added in commit `12c9255`. This copy is
 byte-identical to it (SHA-256 `cbb737a6cd78b0e0…`). None of the plate models available
 through the Plate Model Manager provide this file: their `COBs` layers are continental
 polygons, or (for Müller et al. 2019) a different line-segment dataset that includes

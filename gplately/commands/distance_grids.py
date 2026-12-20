@@ -46,8 +46,8 @@ def _resolve_rotation_topology_proximity_files(args, plate_model, contouring=Fal
         if plate_model
         else None
     )
-    # Deliberately not falling back to plate_model.get_layer("COBs"), as the original
-    # workflow refuses to in three separate places. A COBs layer traces the whole
+    # Deliberately not falling back to plate_model.get_layer("COBs") (simple_paleobathymetry
+    # refuses to in three separate places). A COBs layer traces the whole
     # continent-ocean boundary, active margins included, where this workflow wants passive
     # margins only -- so ocean points beside a subduction zone come out close to a "margin".
     # What the layer contains also varies by model: muller2019's is line segments, while
@@ -81,15 +81,15 @@ def _resolve_rotation_topology_proximity_files(args, plate_model, contouring=Fal
 
 
 # Plate model families whose continent-ocean boundaries differ substantially from the
-# default proximity features' (as simple_paleobathymetry's config.yml says).
+# default proximity features'.
 _MODELS_THE_DEFAULT_PROXIMITY_FEATURES_DO_NOT_SUIT = ("clennett", "alfonso")
 
 
 def _max_reconstruction_time(args, plate_model):
     """--max-reconstruction-time, or with -m/--model the plate model's oldest time.
 
-    As the original workflow does with a downloaded plate model: some models resolve
-    topologies past their stated oldest time that are not meant to be used.
+    Some models resolve topologies past their stated oldest time that are not meant to be
+    used.
     """
     if (
         args.max_reconstruction_time is not None
@@ -195,7 +195,7 @@ def _resolve_distance_grid_kwargs(args, plate_model, contouring_kwargs=None):
             "Routing around continents is on by default, but no continent/coastline files "
             "are available (no --continent-obstacles, and -m/--model has no Coastlines "
             "layer). Falling back to straight-line great-circle distances, which will differ "
-            "from the original workflow's output. Pass --no-route-around-continents to "
+            "from routed ones. Pass --no-route-around-continents to "
             "silence this."
         )
         return {}
@@ -254,7 +254,7 @@ def _add_distance_arguments(cmd):
         default=0.5,
         dest="internal_grid_spacing",
         help="spacing (degrees) that distances are computed at, before being filtered up to "
-        "--grid-spacing, as the original workflow does; it must divide 180 degrees into a "
+        "--grid-spacing (much faster); it must divide 180 degrees into a "
         "whole number of intervals; default: 0.5. A spacing no coarser "
         "than --grid-spacing computes distances directly at --grid-spacing, without the "
         "filter, which is much slower at fine spacings",
@@ -266,7 +266,7 @@ def _add_distance_arguments(cmd):
         default=1,
         dest="time_increment",
         help="increment (Myr) used to step the backward reconstruction and sample distance "
-        "along each ocean point's lifetime; default: 1, as in the original workflow. This is "
+        "along each ocean point's lifetime; default: 1. This is "
         "independent of --time-step: coarser output does not mean coarser sampling",
     )
     cmd.add_argument(
@@ -276,7 +276,7 @@ def _add_distance_arguments(cmd):
         dest="proximity_filenames",
         default=[],
         help="passive-margin continent-ocean-boundary line-segment file(s); default: the "
-        "present-day ones simple_paleobathymetry ships (Muller et al. 2016, made compatible "
+        "present-day ones GPlately ships (Muller et al. 2016, made compatible "
         "with Zahirovic et al. 2022), which suit most EarthByte Mesozoic-Cenozoic plate "
         "models up to 2022. Not taken from -m/--model's plate model, whose COBs layer "
         "traces the whole continent-ocean boundary including active margins. Use "
@@ -333,8 +333,8 @@ def _add_distance_arguments(cmd):
         # coastlines. An explicit --route-around-continents is not willing to fall back.
         default=None,
         dest="route_around_continents",
-        help="route distances around continents instead of a great-circle straight line, as "
-        "the original workflow does; on by default. Continent files come from "
+        help="route distances around continents instead of a great-circle straight line; on "
+        "by default. Continent files come from "
         "--continent-obstacles, or from -m/--model's Coastlines layer. Pass "
         "--no-route-around-continents for straight-line distances",
     )

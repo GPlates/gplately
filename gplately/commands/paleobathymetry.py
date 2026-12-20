@@ -184,7 +184,7 @@ def add_parser(parser):
     cmd = parser.add_parser(
         "paleobathymetry",
         aliases=("pb",),
-        help="Run the simple_paleobathymetry workflow (Steps 1-4, optionally 5) end to end.",
+        help="Generate paleobathymetry grids from seafloor-age grids (Steps 1-4, optionally 5).",
         add_help=True,
         description=(
             "Reconstruct paleobathymetry of ocean crust from a seafloor-age grid: age -> "
@@ -192,10 +192,10 @@ def add_parser(parser):
             "(Step 2), predicted sediment thickness (Step 3), and isostatically-compensated "
             "paleobathymetry (Step 4). Optionally (--pybacktrack) also merge in pyBacktrack's "
             "present-day paleobathymetry (Step 5) to also cover submerged continental crust "
-            "and crust that has since subducted. A port of EarthByte's simple_paleobathymetry "
-            "workflow; see gplately.generate_paleobathymetry_grids() for the Python API. Step 2 "
-            "routes distances around continents by default, as the original workflow "
-            "does; pass --no-route-around-continents for straight-line great-circle "
+            "and crust that has since subducted. See "
+            "gplately.generate_paleobathymetry_grids() for the Python API. Step 2 "
+            "routes distances around continents by default; pass "
+            "--no-route-around-continents for straight-line great-circle "
             "distances. For deep time, --contour-continents measures to the passive margins "
             "of continents contoured through time (see 'continent contouring' below).\n\n"
             "Example usage:\n"

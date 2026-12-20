@@ -18,9 +18,8 @@
 """Predicted sediment-thickness grids for ocean crust (Step 3 of the paleobathymetry workflow).
 
 A port of the grid-level driver in EarthByte's `predicting-sediment-thickness
-<https://github.com/EarthByte/predicting-sediment-thickness>`__ (``predict_sediment_thickness.py``),
-used by both that repository's own workflow and by `simple_paleobathymetry
-<https://github.com/EarthByte/simple_paleobathymetry>`__'s Step 3 (see `gplately#444
+<https://github.com/EarthByte/predicting-sediment-thickness>`__
+(``predict_sediment_thickness.py``; see `gplately#444
 <https://github.com/GPlates/gplately/issues/444>`__).
 
 * :func:`generate_sediment_thickness_grids` -- combine a seafloor-age grid with the distance
@@ -66,7 +65,8 @@ def generate_sediment_thickness_grids(
     Parameters
     ----------
     age_grid_filenames_and_times : sequence of (str, float)
-        ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_passive_margin_distance_grids`.
+        ``(age_grid_filename, time)`` pairs, as passed to
+        :func:`generate_passive_margin_distance_grids`.
     distance_grids : dict
         The return value of :func:`generate_passive_margin_distance_grids`: maps time to a
         ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
