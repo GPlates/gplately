@@ -327,11 +327,18 @@
 <span class="n">_GENEROUS_HELD_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">200</span>
 <span class="n">_GENEROUS_STEP_BYTES_PER_POINT</span> <span class="o">=</span> <span class="mi">1000</span>
 
-<span class="c1"># A task's routing grid (shortest_path.Grid, with its obstacle and distance grids) at the</span>
-<span class="c1"># default subdivision depth of 6, which the fixed cost above covers. Each extra depth takes</span>
-<span class="c1"># four times as much: measured with pyGPlates 1.1, about 100 MB at 6, 395 MB at 7 and 1.6 GB</span>
-<span class="c1"># at 8.</span>
-<span class="n">_ROUTING_GRID_BYTES_AT_DEPTH_6</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">1e8</span><span class="p">)</span>
+<span class="c1"># The part of a task's routing grid (shortest_path.Grid, with its obstacle and distance grids)</span>
+<span class="c1"># that grows with its subdivision depth, at the default depth of 6: each extra depth takes</span>
+<span class="c1"># four times as much of it. Measured with pyGPlates 1.1, routing around Müller et al. (2019)'s</span>
+<span class="c1"># coastlines took a task about 90 MB at depth 6 (which the fixed cost above covers), 190 MB</span>
+<span class="c1"># at 7, 730 MB at 8 and 2.9 GB at 9: about three quarters of it the grids themselves, and the</span>
+<span class="c1"># rest what building them at each time step needs for a while.</span>
+<span class="n">_ROUTING_GRID_GROWING_BYTES_AT_DEPTH_6</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="mf">5e7</span><span class="p">)</span>
+
+<span class="c1"># Building a routing grid's obstacle and distance grids at a time step takes this much more</span>
+<span class="c1"># memory for a while, as a share of what is held once they are built (it measured 0.35 at</span>
+<span class="c1"># depths 7 to 9). Measuring a task only sees what is held.</span>
+<span class="n">_ROUTING_GRID_BUILD_SHARE</span> <span class="o">=</span> <span class="mf">0.4</span>
 
 <span class="c1"># Lower bounds on measured per-point costs, in case the allocator reuses memory freed earlier</span>
 <span class="c1"># and the measured increase comes out near zero.</span>
@@ -994,13 +1001,12 @@
                     <span class="n">time</span><span class="p">,</span>
                 <span class="p">)</span>
                 <span class="k">for</span> <span class="n">reconstruction</span> <span class="ow">in</span> <span class="n">active_now</span><span class="p">:</span>
-                    <span class="n">distances</span> <span class="o">=</span> <span class="p">[</span>
-                        <span class="n">distance_grid</span><span class="o">.</span><span class="n">shortest_distance</span><span class="p">(</span><span class="n">point</span><span class="p">)</span>
-                        <span class="k">for</span> <span class="n">point</span> <span class="ow">in</span> <span class="n">reconstruction</span><span class="o">.</span><span class="n">current_points</span>
-                    <span class="p">]</span>
-                    <span class="c1"># None: unreachable around the obstacles, or beyond the threshold.</span>
+                    <span class="n">distances</span> <span class="o">=</span> <span class="n">distance_grid</span><span class="o">.</span><span class="n">shortest_distances</span><span class="p">(</span>
+                        <span class="n">reconstruction</span><span class="o">.</span><span class="n">current_points</span>
+                    <span class="p">)</span>
+                    <span class="c1"># NaN: unreachable around the obstacles, or beyond the threshold.</span>
                     <span class="n">reconstruction</span><span class="o">.</span><span class="n">add_distances</span><span class="p">(</span>
-                        <span class="p">[</span><span class="n">math</span><span class="o">.</span><span class="n">pi</span> <span class="k">if</span> <span class="n">d</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">d</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">distances</span><span class="p">]</span>
+                        <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">distances</span><span class="p">),</span> <span class="n">math</span><span class="o">.</span><span class="n">pi</span><span class="p">,</span> <span class="n">distances</span><span class="p">)</span>
                     <span class="p">)</span>
                 <span class="k">del</span> <span class="n">distance_grid</span>
             <span class="k">else</span><span class="p">:</span>
@@ -1052,7 +1058,8 @@
 <span class="sd">    Builds what a task builds for one time step -- the topological model and a snapshot, the</span>
 <span class="sd">    reconstructed proximity features and, when routing around continents, the obstacle grid</span>
 <span class="sd">    and its distance grid -- then one age grid's points, then steps them back one time step,</span>
-<span class="sd">    measuring the process's memory after each.</span>
+<span class="sd">    measuring the process's memory after each. (And adding, for the routing grids, an</span>
+<span class="sd">    allowance for what building them needs beyond what they hold.)</span>
 
 <span class="sd">    Returns ``(memory_at_start, memory_after_setup, held_bytes_per_point,</span>
 <span class="sd">    step_bytes_per_point)``. In a worker, `memory_after_setup` is a task's whole fixed cost</span>
@@ -1071,7 +1078,9 @@
     <span class="n">topological_model</span><span class="o">.</span><span class="n">topological_snapshot</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
     <span class="n">proximity_geometries</span> <span class="o">=</span> <span class="n">_resolve_proximity_geometries</span><span class="p">(</span><span class="n">setup</span><span class="p">,</span> <span class="n">time</span><span class="p">)</span>
     <span class="n">distance_grid</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">routing_build_bytes</span> <span class="o">=</span> <span class="mi">0</span>
     <span class="k">if</span> <span class="n">setup</span><span class="p">[</span><span class="s2">"continent_obstacle_features"</span><span class="p">]</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">memory_before_routing</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
         <span class="n">distance_grid</span> <span class="o">=</span> <span class="n">_create_shortest_path_distance_grid</span><span class="p">(</span>
             <span class="n">setup</span><span class="p">,</span>
             <span class="n">shortest_path</span><span class="o">.</span><span class="n">Grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"shortest_path_grid_subdivision_depth"</span><span class="p">]),</span>
@@ -1079,7 +1088,12 @@
             <span class="n">proximity_geometries</span><span class="p">,</span>
             <span class="n">time</span><span class="p">,</span>
         <span class="p">)</span>
-    <span class="n">memory_after_setup</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span>
+        <span class="c1"># What building the grids needed for a while, which is no longer there to measure.</span>
+        <span class="n">routing_build_bytes</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span>
+            <span class="n">_ROUTING_GRID_BUILD_SHARE</span>
+            <span class="o">*</span> <span class="nb">max</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">process_memory_bytes</span><span class="p">()</span> <span class="o">-</span> <span class="n">memory_before_routing</span><span class="p">)</span>
+        <span class="p">)</span>
+    <span class="n">memory_after_setup</span> <span class="o">=</span> <span class="n">process_memory_bytes</span><span class="p">()</span> <span class="o">+</span> <span class="n">routing_build_bytes</span>
 
     <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span> <span class="o">=</span> <span class="n">generate_input_points_grid</span><span class="p">(</span><span class="n">setup</span><span class="p">[</span><span class="s2">"point_spacing"</span><span class="p">])</span>
     <span class="n">flat_indices</span><span class="p">,</span> <span class="n">ages</span> <span class="o">=</span> <span class="n">_age_grid_ocean_points</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_flat</span><span class="p">,</span> <span class="n">lat_flat</span><span class="p">)</span>
@@ -1240,7 +1254,7 @@
     <span class="k">if</span> <span class="n">setup</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"continent_obstacle_features"</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">depth</span> <span class="o">&lt;=</span> <span class="mi">6</span><span class="p">:</span>
         <span class="k">return</span> <span class="n">_GENEROUS_TASK_FIXED_BYTES</span>
     <span class="k">return</span> <span class="n">_GENEROUS_TASK_FIXED_BYTES</span> <span class="o">+</span> <span class="nb">int</span><span class="p">(</span>
-        <span class="mf">1.5</span> <span class="o">*</span> <span class="n">_ROUTING_GRID_BYTES_AT_DEPTH_6</span> <span class="o">*</span> <span class="p">(</span><span class="mi">4</span> <span class="o">**</span> <span class="p">(</span><span class="n">depth</span> <span class="o">-</span> <span class="mi">6</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="mf">1.5</span> <span class="o">*</span> <span class="n">_ROUTING_GRID_GROWING_BYTES_AT_DEPTH_6</span> <span class="o">*</span> <span class="p">(</span><span class="mi">4</span> <span class="o">**</span> <span class="p">(</span><span class="n">depth</span> <span class="o">-</span> <span class="mi">6</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
     <span class="p">)</span>
 
 
@@ -1571,8 +1585,10 @@
 <span class="sd">        Only used when routing around obstacles: subdivision depth of the</span>
 <span class="sd">        :class:`gplately.lib.shortest_path.Grid` used to route around obstacles -- spacing is</span>
 <span class="sd">        ``90 / 2^depth`` degrees (default: 1.40625 degrees, matching the original workflow).</span>
-<span class="sd">        At least 1. Higher values are more accurate, but each extra depth takes about four</span>
-<span class="sd">        times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.</span>
+<span class="sd">        At least 1. Higher values are more accurate, but take more memory and time: routing</span>
+<span class="sd">        around Müller et al. (2019)'s coastlines, about 90 MB per process and 0.3 seconds per</span>
+<span class="sd">        time step at 6, 730 MB and 1.6 seconds at 8, and about four times as much for each</span>
+<span class="sd">        depth after that.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, write each time's grid to</span>
 <span class="sd">        ``&lt;output_directory&gt;/mean_distance_&lt;grid_spacing&gt;d_&lt;time&gt;.nc``.</span>

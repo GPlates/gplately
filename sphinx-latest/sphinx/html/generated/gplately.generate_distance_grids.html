@@ -243,8 +243,10 @@ matching the original workflow). Pass an empty sequence to only use the continen
 <li><p><strong>shortest_path_grid_subdivision_depth</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>default: 6</em>) – Only used when routing around obstacles: subdivision depth of the
 <code class="xref py py-class docutils literal notranslate"><span class="pre">gplately.lib.shortest_path.Grid</span></code> used to route around obstacles – spacing is
 <code class="docutils literal notranslate"><span class="pre">90</span> <span class="pre">/</span> <span class="pre">2^depth</span></code> degrees (default: 1.40625 degrees, matching the original workflow).
-At least 1. Higher values are more accurate, but each extra depth takes about four
-times the memory and time: about 100 MB per process at 6, and 1.6 GB at 8.</p></li>
+At least 1. Higher values are more accurate, but take more memory and time: routing
+around Müller et al. (2019)’s coastlines, about 90 MB per process and 0.3 seconds per
+time step at 6, 730 MB and 1.6 seconds at 8, and about four times as much for each
+depth after that.</p></li>
 <li><p><strong>output_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, write each time’s grid to
 <code class="docutils literal notranslate"><span class="pre">&lt;output_directory&gt;/mean_distance_&lt;grid_spacing&gt;d_&lt;time&gt;.nc</span></code>.</p></li>
 <li><p><strong>decimal_places_in_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>optional</em>) – Decimal places of the reconstruction time in the output filenames. Defaults to 1,
