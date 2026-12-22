@@ -185,8 +185,8 @@ computes distances at 0.5 degrees (``--internal-grid-spacing``) and filters them
 Both spacings must divide 180 degrees into a whole number of intervals.
 
 The age grids are the plate model's, or with ``--age-grid-template`` files of your own (the
-model, if also given, still supplies the other files). An age grid need not be global: outside
-it the grids have no values.
+model, if also given, still supplies the other files). They must be global (gridline- or
+pixel-registered): a regional age grid is refused.
 
 Distances are measured to passive continental margins. Unless ``--proximity-features`` gives
 them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that

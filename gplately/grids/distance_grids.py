@@ -56,7 +56,7 @@ from importlib.resources import files
 import numpy as np
 import pygplates
 
-from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
+from ._grids import _sample_age_grid_file, write_netcdf_grid
 from ._utils import (
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
@@ -865,11 +865,9 @@ def _step_2_extent_of(
 
 
 def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
-    """The points (indices into the flattened grid) where an age grid has an age, and the ages."""
-    age_grid, grid_lon, grid_lat = read_netcdf_grid(
-        age_grid_filename, return_grids=True
-    )
-    ages = _sample_age_grid(lon_flat, lat_flat, age_grid, grid_lon, grid_lat)
+    """The points (indices into the flattened grid) where an age grid has an age, and the
+    ages. The age grid must be global (ValueError otherwise)."""
+    ages = _sample_age_grid_file(age_grid_filename, lon_flat, lat_flat)
     flat_indices = np.flatnonzero(np.isfinite(ages))
     return flat_indices, ages[flat_indices]
 
@@ -1513,9 +1511,9 @@ def generate_passive_margin_distance_grids(
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
-        non-ocean and excluded. An age grid need not be global: points outside it (by more
-        than half a cell) are not ocean either, so the grids are NaN there. Times must not
-        be negative.
+        non-ocean and excluded. An age grid must be global (360 degrees of longitude,
+        and latitudes to within half a cell of both poles; gridline- or pixel-registered):
+        a regional one is refused. Times must not be negative.
     grid_spacing : float, default: 0.1
         Spacing (degrees) of the returned (and written) mean-distance grids. It must
         divide 180 degrees into a whole number of intervals, as must
@@ -1694,7 +1692,8 @@ def generate_passive_margin_distance_grids(
         `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
         `age_grid_filenames_and_times` is negative or not a multiple of it, if two of those
-        times would be written to the same file, if `clamp_distance_km` is not positive, if
+        times would be written to the same file, if an age grid is not global, if
+        `clamp_distance_km` is not positive, if
         `proximity_features` is empty, contains polygons, or has none valid at any time step,
         if no topologies resolve at the youngest age grid's time (so nothing could
         be reconstructed), if `continent_polygon_features` is given with
@@ -1997,24 +1996,17 @@ def _distance_grids(
                 mean_distance_km,
             )
         if upscale:
-            age_grid, grid_lon, grid_lat = read_netcdf_grid(
-                age_grid_filename, return_grids=True
-            )
             # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
             # around it. On an age grid at the output spacing the output points are its own
-            # nodes, so this is exactly the age grid's ocean. (And none of it outside a
-            # regional age grid.)
+            # nodes, so this is exactly the age grid's ocean.
             output_is_ocean = np.isfinite(
-                _sample_age_grid(
+                _sample_age_grid_file(
+                    age_grid_filename,
                     output_lon_flat,
                     output_lat_flat,
-                    age_grid,
-                    grid_lon,
-                    grid_lat,
                     nearest_only=True,
                 )
             )
-            del age_grid
             mean_distance_km = _upscale_mean_distances(
                 mean_distance_km,
                 lon_flat,

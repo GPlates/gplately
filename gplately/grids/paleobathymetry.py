@@ -54,7 +54,7 @@ from ..lib.paleobathymetry import (
     dutkiewicz_2017_sediment_thickness,
     add_sediment_to_basement_depth,
 )
-from ._grids import write_netcdf_grid
+from ._grids import _check_age_grid_is_global, write_netcdf_grid
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -116,6 +116,10 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
             f"({[time for _, time in age_grid_filenames_and_times]}); its times are "
             f"{sorted(distance_grids, key=repr)}."
         )
+    # As Step 2 refuses an age grid that is not global, when it reads them all at its start.
+    for age_grid_filename, time in age_grid_filenames_and_times:
+        if time in distance_grids:
+            _check_age_grid_is_global(age_grid_filename)
 
     def iterate():
         for age_grid_filename, time in age_grid_filenames_and_times:
@@ -243,6 +247,8 @@ def _checked_step_5_arguments(
             decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
         ),
     )
+    # pyBacktrack's grid of points is global, and its ocean is where this grid has an age.
+    _check_age_grid_is_global(present_day_age_grid_filename)
     return pybacktrack_time_step
 
 
@@ -427,7 +433,9 @@ def generate_paleobathymetry_grids(
         `pybacktrack` is true.
     present_day_age_grid_filename : str, optional
         The seafloor-age grid at 0 Ma, for Step 5 (regardless of the times being computed --
-        pyBacktrack backtracks from the present day); required if `pybacktrack` is true.
+        pyBacktrack backtracks from the present day); required if `pybacktrack` is true. It
+        must be global, as the other age grids must (see
+        :func:`gplately.generate_passive_margin_distance_grids`).
     return_grids : bool, default: True
         Whether to return the paleobathymetry grids. ``False`` returns each grid's filename
         instead, and keeps no grid once it is written, so it needs `output_directory`. Use

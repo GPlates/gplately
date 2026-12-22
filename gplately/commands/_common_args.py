@@ -352,8 +352,9 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         metavar="age_grid_template",
         dest="age_grid_template",
         default=None,
-        help="a filename template for local age grids, instead of -m/--model's (which "
-        "can still supply the other files), using '{time}' for the reconstruction age in "
+        help="a filename template for local age grids (global ones), instead of "
+        "-m/--model's (which can still supply the other files), using '{time}' for the "
+        "reconstruction age in "
         "Ma, e.g. 'agegrids/age_{time}Ma.nc' (a whole time is written as '5'), or "
         "'{time:.1f}' for times that are not whole numbers",
     )

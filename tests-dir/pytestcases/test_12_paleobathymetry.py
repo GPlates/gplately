@@ -1,10 +1,14 @@
 import argparse
+import atexit
+import functools
 import inspect
 import logging
 import math
 import os
 import pathlib
+import shutil
 import sys
+import tempfile
 
 import netCDF4
 import numpy as np
@@ -861,7 +865,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     continents (wherever the age grid has no age) -- even at the age grid's own nodes, once rounding moves a point off its node. So
     there the nearest node's age is taken: a point has an age wherever its nearest node does,
     and elsewhere the linear interpolation as before. Steps 1-4 all sample this way."""
-    from gplately.grids._grids import _sample_age_grid, sample_grid, write_netcdf_grid
+    from gplately.grids._grids import sample_grid, write_netcdf_grid
     from gplately.grids.distance_grids import _age_grid_ocean_points
 
     grid_lon = np.linspace(-180.0, 180.0, 37)
@@ -875,7 +879,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     off_lon, off_lat = lon_2d + 1e-9, lat_2d - 1e-9
     linear = sample_grid(off_lon, off_lat, age, method="linear", extent="global")
     assert np.isfinite(linear).sum() < (~is_continent).sum()
-    ages = _sample_age_grid(off_lon, off_lat, age, grid_lon, grid_lat)
+    ages = sample_grid(off_lon, off_lat, age, nearest_where_nan=True)
     np.testing.assert_array_equal(np.isfinite(ages), ~is_continent)
     np.testing.assert_allclose(ages[~is_continent], age[~is_continent], rtol=1e-9)
 
@@ -883,7 +887,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     # node's age if that is ocean, and none if it is continent.
     points_lon = np.array([-95.0, -6.0, 4.0])
     points_lat = np.array([-45.0, 10.0, 10.0])
-    ages = _sample_age_grid(points_lon, points_lat, age, grid_lon, grid_lat)
+    ages = sample_grid(points_lon, points_lat, age, nearest_where_nan=True)
     assert ages[0] == pytest.approx(100.0 + 0.1 * -95.0 + 0.2 * -45.0)
     assert ages[1] == pytest.approx(100.0 + 0.1 * -10.0 + 0.2 * 10.0)
     assert np.isnan(ages[2])
@@ -3039,13 +3043,24 @@ class _FakePyBacktrack:
         monkeypatch.setattr(module, "_call_in_worker_process", record_in_worker)
 
 
+@functools.lru_cache(maxsize=None)
+def _global_age_grid_filename():
+    """A (coarse) global age grid, for Step 5's present-day age grid where pyBacktrack is
+    faked: Step 5 checks, before it calls pyBacktrack, that it is there and global."""
+    directory = tempfile.mkdtemp(prefix="gplately-test-age-grid-")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    age_grid_filename = os.path.join(directory, "age_0Ma.nc")
+    gplately.write_netcdf_grid(age_grid_filename, np.full((19, 37), 10.0))
+    return age_grid_filename
+
+
 def _merge_with_fake_pybacktrack(**kwargs):
+    kwargs.setdefault("present_day_age_grid_filename", _global_age_grid_filename())
     return merge_pybacktrack_paleobathymetry(
         output_file_prefix="out/paleobathymetry_${time}Ma.nc",
         merge_paleobathymetry_filename_format="paleobathymetry_${time}Ma.nc",
         rotation_filenames="rotations.rot",
         static_polygon_filename="static_polygons.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
         **kwargs,
     )
 
@@ -3608,7 +3623,7 @@ def test_decimal_places_forwarded_to_both_pybacktrack_parameters(
         merge_paleobathymetry_filename_format="in/paleobathymetry_${time}Ma.nc",
         rotation_filenames="rotations.rot",
         static_polygon_filename="static_polygons.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
+        present_day_age_grid_filename=_global_age_grid_filename(),
         grid_spacing_degrees=0.5,
         oldest_time=2.0,
         decimal_places_in_time=decimal_places,
@@ -6722,7 +6737,7 @@ def test_pybacktrack_always_runs_in_a_separate_process(
         merge_paleobathymetry_filename_format=str(tmp_path / "p_${time}Ma.nc"),
         rotation_filenames="rotations.rot",
         static_polygon_filename="static.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
+        present_day_age_grid_filename=_global_age_grid_filename(),
         grid_spacing_degrees=1.0,
         oldest_time=10.0,
         use_all_cpus=use_all_cpus,
@@ -7077,190 +7092,172 @@ def test_step_2_is_closed_when_a_later_step_fails(
 # What the final audit of the workflow found
 # =============================================================================
 
-# -- Age grids that are not global, or not gridline-registered ---------------------
+# -- Age grids must be global -------------------------------------------------------
 
 
-def test_a_regional_age_grid_has_no_ages_outside_it():
-    """It was tiled over the globe: sampling wrapped round in both directions."""
-    from gplately.grids._grids import _sample_age_grid
+@pytest.mark.parametrize(
+    "grid_lon, grid_lat, is_global",
+    [
+        # Gridline-registered: the first and last columns are the same meridian.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19), True),
+        (np.linspace(0.0, 360.0, 37), np.linspace(-90.0, 90.0, 19), True),
+        # North first.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(90.0, -90.0, 19), True),
+        # Without the repeated column.
+        (np.linspace(-180.0, 170.0, 36), np.linspace(-90.0, 90.0, 19), True),
+        # Pixel-registered: rows and columns at the centres of the cells.
+        (np.linspace(-175.0, 175.0, 36), np.linspace(-85.0, 85.0, 18), True),
+        (np.linspace(5.0, 355.0, 36), np.linspace(85.0, -85.0, 18), True),
+        # Regional.
+        (np.linspace(40.0, 100.0, 7), np.linspace(-40.0, 0.0, 5), False),
+        # All the way round, but not to the poles; and to the poles, but not all the way.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(-80.0, 80.0, 17), False),
+        (np.linspace(-180.0, 150.0, 34), np.linspace(-90.0, 90.0, 19), False),
+        (np.linspace(-180.0, 180.0, 37), np.linspace(0.0, 90.0, 10), False),
+    ],
+)
+def test_which_age_grids_are_global(tmp_path, grid_lon, grid_lat, is_global):
+    from gplately.grids._grids import _check_age_grid_is_global, _sample_age_grid_file
 
-    # 0 to 90 E, 0 to 40 N, every 10 degrees; each node's age is its longitude + latitude.
-    grid_lon = np.arange(0.0, 91.0, 10.0)
-    grid_lat = np.arange(0.0, 41.0, 10.0)
-    age = np.add.outer(grid_lat, grid_lon)
-    lon, lat = np.meshgrid(np.linspace(-180, 180, 37), np.linspace(-90, 90, 19))
-    inside = (lon >= 0) & (lon <= 90) & (lat >= 0) & (lat <= 40)
-    assert inside.sum() == 50
-
-    for kwargs in ({}, {"nearest_only": True}):
-        ages = _sample_age_grid(lon, lat, age, grid_lon, grid_lat, **kwargs)
-        np.testing.assert_array_equal(np.isfinite(ages), inside)
-        np.testing.assert_allclose(ages[inside], (lon + lat)[inside])
-
-    # Within half a cell of its edge a point takes the edge's age; further out, none.
-    ages = _sample_age_grid(
-        np.array([-4.9, -5.1, 94.9, 95.1, 45.0, 45.0, 45.0, 45.0]),
-        np.array([20.0, 20.0, 20.0, 20.0, 44.9, 45.1, -4.9, -5.1]),
-        age,
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "ages.nc",
         grid_lon,
         grid_lat,
+        np.full((grid_lat.size, grid_lon.size), 7.0),
     )
-    np.testing.assert_array_equal(
-        ages, [20.0, np.nan, 110.0, np.nan, 85.0, np.nan, 45.0, np.nan]
-    )
-    # Longitudes are periodic: the same points, 360 degrees on.
-    np.testing.assert_array_equal(
-        _sample_age_grid(
-            np.array([405.0, -315.0, 500.0]), np.full(3, 20.0), age, grid_lon, grid_lat
-        ),
-        [65.0, 65.0, np.nan],
-    )
-    # A region across the dateline, on longitudes that run on below -180.
-    grid_lon = np.arange(-210.0, -149.0, 10.0)
-    age = np.add.outer(grid_lat, grid_lon)
-    np.testing.assert_array_equal(
-        _sample_age_grid(
-            np.array([170.0, 180.0, -180.0, -170.0, 140.0, 0.0]),
-            np.full(6, 20.0),
-            age,
-            grid_lon,
-            grid_lat,
-        ),
-        [-170.0, -160.0, -160.0, -150.0, np.nan, np.nan],
-    )
+    points = np.array([0.0, 180.0, -180.0, 37.0]), np.array([0.0, 90.0, -90.0, -41.0])
+    if is_global:
+        # Read from the file (its coordinates alone), and given them.
+        _check_age_grid_is_global(age_grid_filename)
+        _check_age_grid_is_global(age_grid_filename, grid_lon, grid_lat)
+        # It has ages everywhere, the poles and the dateline included.
+        np.testing.assert_array_equal(
+            _sample_age_grid_file(age_grid_filename, *points), np.full(4, 7.0)
+        )
+    else:
+        for arguments in ((), (grid_lon, grid_lat)):
+            with pytest.raises(ValueError, match="ages.nc' is not global: it has"):
+                _check_age_grid_is_global(age_grid_filename, *arguments)
+        with pytest.raises(ValueError, match="is not global"):
+            _sample_age_grid_file(age_grid_filename, *points)
 
 
-def test_a_pixel_registered_age_grid_is_not_blended_across_the_poles():
-    """Its first and last rows are half a cell from the poles, where sampling wrapped round
-    and gave each pole the mean of the two rows. Longitudes do wrap."""
-    from gplately.grids._grids import _sample_age_grid
+def test_an_age_grid_in_two_pieces_is_not_global():
+    """A regional grid across the dateline on longitudes of 0 to 360 is read as two pieces
+    at either end of -180 to 180: all the way round, to look at its first and last columns.
+    """
+    from gplately.grids._grids import _check_age_grid_is_global
 
-    grid_lon = np.arange(-175.0, 176.0, 10.0)
-    grid_lat = np.arange(-85.0, 86.0, 10.0)
-    # 15 Ma in the southernmost row, to 185 Ma in the northernmost.
-    age = np.repeat((grid_lat + 100.0)[:, np.newaxis], grid_lon.size, axis=1)
-    ages = _sample_age_grid(
-        np.array([0.0, 180.0, -180.0, 0.0, 0.0, 179.0]),
-        np.array([90.0, 90.0, -90.0, -90.0, 88.0, 0.0]),
-        age,
-        grid_lon,
-        grid_lat,
-    )
-    np.testing.assert_allclose(ages, [185.0, 185.0, 15.0, 15.0, 185.0, 100.0])
-
-    # Across the dateline, between the last column and the first.
-    age = np.repeat(np.abs(grid_lon)[np.newaxis, :], grid_lat.size, axis=0)
-    np.testing.assert_allclose(
-        _sample_age_grid(
-            np.array([180.0, -180.0, 178.0, -178.0]),
-            np.zeros(4),
-            age,
-            grid_lon,
-            grid_lat,
-        ),
-        [175.0, 175.0, 175.0, 175.0],
-    )
-
-
-def test_a_global_age_grid_samples_as_it_did():
-    """Whichever way up it is stored, and whether its longitudes start at -180 or 0."""
-    from gplately.grids._grids import _sample_age_grid, sample_grid
-
-    rng = np.random.default_rng(5)
-    grid_lon = np.linspace(-180.0, 180.0, 73)
-    grid_lat = np.linspace(-90.0, 90.0, 37)
-    age = rng.uniform(0.0, 200.0, (37, 73))
-    age[:, -1] = age[:, 0]
-    age[rng.uniform(size=age.shape) < 0.3] = np.nan
-    age[:, -1] = age[:, 0]
-    lon, lat = np.meshgrid(np.linspace(-180, 180, 181), np.linspace(-90, 90, 91))
-    lon, lat = lon + 0.3, np.clip(lat + 0.2, -90, 90)
-    lon[lon > 180] -= 360.0
-
-    extent = (-180.0, 180.0, -90.0, 90.0)
-    expected = sample_grid(lon, lat, age, method="linear", extent=extent)
-    nearest = sample_grid(lon, lat, age, method="nearest", extent=extent)
-    expected = np.where(np.isfinite(expected), expected, nearest)
-    ages = _sample_age_grid(lon, lat, age, grid_lon, grid_lat)
-    np.testing.assert_array_equal(ages, expected)
-    np.testing.assert_array_equal(
-        _sample_age_grid(lon, lat, age, grid_lon, grid_lat, nearest_only=True), nearest
-    )
-    # The same points given on longitudes of 0 to 360.
-    np.testing.assert_allclose(
-        _sample_age_grid(np.mod(lon, 360.0), lat, age, grid_lon, grid_lat),
-        expected,
-        rtol=1e-9,
-    )
-
-
-def test_an_age_grid_with_a_break_in_its_longitudes_is_refused():
-    """A regional grid across the dateline on 0-360 longitudes is read as two pieces at
-    either end of -180 to 180: sampled as evenly spaced, they would be spread round the
-    globe."""
-    from gplately.grids._grids import _sample_age_grid
-
-    with pytest.raises(ValueError, match="longitudes are not evenly spaced"):
-        _sample_age_grid(
-            np.zeros(3),
-            np.zeros(3),
-            np.zeros((5, 8)),
+    with pytest.raises(ValueError, match="is not global"):
+        _check_age_grid_is_global(
+            "ages.nc",
             np.array([-180.0, -170.0, -160.0, -150.0, 150.0, 160.0, 170.0, 180.0]),
-            np.arange(0.0, 41.0, 10.0),
+            np.linspace(-90.0, 90.0, 19),
         )
 
 
-@pytest.mark.parametrize("internal_grid_spacing", [None, 20.0])
-def test_step_2_computes_no_distances_outside_a_regional_age_grid(
-    gplately_muller_reconstruction_files,
-    gplately_muller_static_geometries,
+def test_an_age_grid_that_is_not_global_is_refused_by_every_step(
+    monkeypatch,
     tmp_path,
-    internal_grid_spacing,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
 ):
-    """Its ocean points, and the ocean it filters distances up to, are those of the age
-    grid: none outside it."""
+    """It was sampled as if it wrapped round the globe: repeated all over it, in Step 2's
+    ocean points and in the ages of Steps 1, 3 and 4. The workflow is global (and
+    pyBacktrack's grids are), so it is refused, before any grid is made."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
     from gplately.grids._grids import write_netcdf_grid
 
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
-    _, _, cobs = gplately_muller_static_geometries
     # 40 to 100 E, 40 S to 0, every 10 degrees.
-    age_grid_filename = str(tmp_path / "regional_ages.nc")
-    write_netcdf_grid(
-        age_grid_filename, np.full((5, 7), 3.0), extent=(40.0, 100.0, -40.0, 0.0)
+    regional = str(tmp_path / "regional_ages.nc")
+    write_netcdf_grid(regional, np.full((5, 7), 3.0), extent=(40.0, 100.0, -40.0, 0.0))
+    # (After a global one, which is fine.)
+    age_grids = [(synthetic_age_grid_filename, 0.0), (regional, 1.0)]
+    refused = pytest.raises(ValueError, match="regional_ages.nc' is not global")
+
+    # Step 2.
+    with refused:
+        generate_passive_margin_distance_grids(
+            rotation_model,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=age_grids,
+            grid_spacing=10.0,
+            internal_grid_spacing=None,
+            max_reconstruction_time=2,
+            output_directory=str(tmp_path / "distances"),
+        )
+    # Step 3.
+    with refused:
+        generate_sediment_thickness_grids(
+            age_grids,
+            _flat_distance_grids([0.0, 1.0]),
+            output_directory=str(tmp_path / "sediment"),
+        )
+    # Steps 1, 3 and 4, on distance grids from an earlier run.
+    with refused:
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=age_grids,
+            distance_grids=_flat_distance_grids([0.0, 1.0]),
+            grid_spacing=10.0,
+            output_directory=str(tmp_path / "paleobathymetry"),
+        )
+    # No grid of the global age grid before it was written first.
+    assert [
+        path for path in tmp_path.rglob("*.nc") if path.name != "regional_ages.nc"
+    ] == []
+
+    # Step 5's present-day age grid: before Steps 1-4 ...
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with refused:
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(tmp_path, synthetic_age_grid_filename, [0.0])
+            | {"present_day_age_grid_filename": regional}
+        )
+    # ... and from merge_pybacktrack_paleobathymetry() itself, before pyBacktrack is called.
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    with refused:
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            oldest_time=1.0,
+            present_day_age_grid_filename=regional,
+        )
+    assert pybacktrack.calls == []
+
+
+def test_a_pixel_registered_age_grid_gives_each_pole_its_own_rows_ages(tmp_path):
+    """Its first and last rows are half a cell from the poles. Sampling wrapped round the
+    poles, so each pole's row of the output had the mean of the two rows' ages."""
+    grid_lon = np.arange(-175.0, 176.0, 10.0)
+    grid_lat = np.arange(-85.0, 86.0, 10.0)
+    # 5 Ma in the southernmost row, to 90 Ma in the northernmost.
+    age = np.repeat(((grid_lat + 95.0) / 2.0)[:, np.newaxis], grid_lon.size, axis=1)
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "pixel_ages.nc", grid_lon, grid_lat, age
     )
-
-    lon, lat, grid = generate_passive_margin_distance_grids(
-        rotation_model=rotation_model,
-        proximity_features=cobs,
-        topological_features=topology_features,
-        age_grid_filenames_and_times=[(age_grid_filename, 0.0)],
-        grid_spacing=10.0,
-        internal_grid_spacing=internal_grid_spacing,
-        max_reconstruction_time=2,
-        nprocs=1,
-    )[0.0]
-    lon_2d, lat_2d = np.meshgrid(lon, lat)
-    inside = (lon_2d >= 40) & (lon_2d <= 100) & (lat_2d >= -40) & (lat_2d <= 0)
-    np.testing.assert_array_equal(np.isfinite(grid), inside)
-
-
-def test_steps_1_3_and_4_have_no_values_outside_a_regional_age_grid(tmp_path):
-    from gplately.grids._grids import write_netcdf_grid
-
-    age_grid_filename = str(tmp_path / "regional_ages.nc")
-    write_netcdf_grid(
-        age_grid_filename, np.full((5, 7), 30.0), extent=(40.0, 100.0, -40.0, 0.0)
-    )
-    lon, lat, depth = generate_paleobathymetry_grids(
+    _, _, depth = generate_paleobathymetry_grids(
         None,
         age_grid_filenames_and_times=[(age_grid_filename, 0.0)],
         distance_grids=_flat_distance_grids([0.0]),
         grid_spacing=10.0,
     )[0.0]
-    lon_2d, lat_2d = np.meshgrid(lon, lat)
-    inside = (lon_2d >= 40) & (lon_2d <= 100) & (lat_2d >= -40) & (lat_2d <= 0)
-    np.testing.assert_array_equal(np.isfinite(depth), inside)
-    assert np.ptp(depth[inside]) < 1e-6
+
+    def depth_at(age):
+        return add_sediment_to_basement_depth(
+            age_to_basement_depth(age), dutkiewicz_2017_sediment_thickness(age, 500.0)
+        )
+
+    assert np.isfinite(depth).all()
+    np.testing.assert_allclose(depth[0], depth_at(5.0))
+    np.testing.assert_allclose(depth[-1], depth_at(90.0))
+    # And across the dateline, the same as beside it.
+    np.testing.assert_allclose(depth[:, 0], depth[:, 1])
+    np.testing.assert_allclose(depth[:, -1], depth[:, 0])
 
 
 # -- Proximity features that are not valid at Step 2's time steps -------------------
@@ -7963,7 +7960,7 @@ def test_merge_refuses_a_file_prefix_pybacktrack_could_not_format(monkeypatch):
     arguments = dict(
         rotation_filenames="rotations.rot",
         static_polygon_filename="static_polygons.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
+        present_day_age_grid_filename=_global_age_grid_filename(),
         grid_spacing_degrees=10.0,
         oldest_time=1.0,
     )

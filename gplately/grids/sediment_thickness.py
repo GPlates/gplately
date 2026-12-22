@@ -33,7 +33,12 @@ import os
 
 import numpy as np
 
-from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
+from ._grids import (
+    _check_age_grid_is_global,
+    _sample_age_grid_file,
+    read_netcdf_grid,
+    write_netcdf_grid,
+)
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -67,7 +72,8 @@ def generate_sediment_thickness_grids(
     ----------
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, time)`` pairs, as passed to
-        :func:`generate_passive_margin_distance_grids`.
+        :func:`generate_passive_margin_distance_grids`. The age grids must be global, as
+        for that function.
     distance_grids : dict
         The return value of :func:`generate_passive_margin_distance_grids`: maps time to a
         ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
@@ -107,9 +113,9 @@ def generate_sediment_thickness_grids(
     KeyError
         If `distance_grids` has no grid for one of the times.
     ValueError
-        If a distance grid is not on the global grid described above, `return_grids` is
-        false without `output_directory`, or two of the times would be written to the same
-        file.
+        If an age grid is not global, a distance grid is not on the global grid described
+        above, `return_grids` is false without `output_directory`, or two of the times
+        would be written to the same file.
     """
     if not return_grids and not output_directory:
         raise ValueError(
@@ -129,8 +135,10 @@ def generate_sediment_thickness_grids(
             "sediment_thickness_{}Ma.nc",
         )
         os.makedirs(output_directory, exist_ok=True)
-    # Before any grid is made.
+    # Before any grid is made: every time has a distance grid, and every age grid is global.
     _check_each_time_has_a_distance_grid(age_grid_filenames_and_times, distance_grids)
+    for age_grid_filename, _ in age_grid_filenames_and_times:
+        _check_age_grid_is_global(age_grid_filename)
 
     results = {}
     for age_grid_filename, time in age_grid_filenames_and_times:
@@ -234,13 +242,11 @@ def _check_distance_grid_is_on_step_2s_grid(
 
 
 def _sample_ages_on_grid(age_grid_filename, lon, lat):
-    """Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or
-    at the nearest node beside the continents: see `_sample_age_grid()`)."""
-    age_grid, grid_lon, grid_lat = read_netcdf_grid(
-        age_grid_filename, return_grids=True
-    )
+    """Sample an age grid (which must be global) at every node of the grid with 1-D axes
+    `lon`, `lat` (linearly, or at the nearest node beside the continents: see
+    `_sample_age_grid_file()`)."""
     lon_2d, lat_2d = np.meshgrid(lon, lat)
-    return _sample_age_grid(lon_2d, lat_2d, age_grid, grid_lon, grid_lat)
+    return _sample_age_grid_file(age_grid_filename, lon_2d, lat_2d)
 
 
 def _sediment_thickness_filename(time, decimal_places_in_time):

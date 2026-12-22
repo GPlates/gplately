@@ -624,6 +624,325 @@ def test_rasterise_geometries_as_well_as_features():
         np.testing.assert_array_equal(np.isfinite(grid), filled)
 
 
+# ========================================= <gplately.grids.sample_grid> =========================================
+
+
+def _smooth_field(lon, lat):
+    """A field that is periodic in longitude and differs between the poles."""
+    return 50.0 * np.cos(np.radians(lon)) + 20.0 * np.sin(np.radians(2 * lon)) + lat
+
+
+def _plain_sample(lon, lat, grid, extent, order):
+    """Interpolation between the nodes of `grid`, with nothing done at its edges: what
+    sample_grid() gives for points within the grid."""
+    from scipy.ndimage import map_coordinates
+
+    dx = (extent[1] - extent[0]) / (grid.shape[1] - 1)
+    dy = (extent[3] - extent[2]) / (grid.shape[0] - 1)
+    coords = np.vstack(((lat - extent[2]) / dy, (lon - extent[0]) / dx))
+    return map_coordinates(grid, coords, order=order, mode="nearest")
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_sample_grid_within_a_grid_is_plain_interpolation(order):
+    """Whatever the grid (global or regional, stored south or north first), at points
+    within it."""
+    from gplately.grids import sample_grid
+
+    rng = np.random.default_rng(4)
+    lon = rng.uniform(-179.9, 179.9, 5000)
+    lat = rng.uniform(-89.9, 89.9, 5000)
+    grid = rng.uniform(0.0, 100.0, (37, 73))
+    grid[:, -1] = grid[:, 0]
+    extent = (-180.0, 180.0, -90.0, 90.0)
+    expected = _plain_sample(lon, lat, grid, extent, order)
+    np.testing.assert_array_equal(sample_grid(lon, lat, grid, method=order), expected)
+    # Stored north first (the same, but for the rounding of the points' rows).
+    for kwargs in ({"extent": (-180, 180, 90, -90)}, {"origin": "upper"}):
+        np.testing.assert_allclose(
+            sample_grid(lon, lat, grid[::-1], method=order, **kwargs),
+            expected,
+            rtol=1e-11,
+        )
+    # A scalar point, and the indices of the nearest nodes.
+    assert sample_grid(lon[0], lat[0], grid, method=order) == expected[0]
+    values, (rows, columns) = sample_grid(
+        lon, lat, grid, method=order, return_indices=True
+    )
+    np.testing.assert_array_equal(values, expected)
+    np.testing.assert_array_equal(rows, np.rint((lat + 90.0) / 5.0))
+    np.testing.assert_array_equal(columns, np.rint((lon + 180.0) / 5.0))
+    # A regional grid, at points within it.
+    region = (20.0, 80.0, -30.0, 10.0)
+    regional = rng.uniform(0.0, 100.0, (9, 13))
+    lon, lat = rng.uniform(20.0, 80.0, 2000), rng.uniform(-30.0, 10.0, 2000)
+    np.testing.assert_array_equal(
+        sample_grid(lon, lat, regional, method=order, extent=region),
+        _plain_sample(lon, lat, regional, region, order),
+    )
+
+
+@pytest.mark.parametrize("order", [1, 3])
+def test_sample_grid_wraps_a_gridline_registered_global_grid_in_longitude_only(order):
+    """Its first and last columns are the same meridian, and its first and last rows the
+    poles. It was sampled as wrapping after one more column, and round the poles too."""
+    from gplately.grids import sample_grid
+
+    grid_lon, grid_lat = np.linspace(-180, 180, 361), np.linspace(-90, 90, 181)
+    grid = _smooth_field(*np.meshgrid(grid_lon, grid_lat))
+    rng = np.random.default_rng(5)
+    # (Away from the poles, where a spline is not as close to the field: see below.)
+    lat = rng.uniform(-85.0, 85.0, 4000)
+
+    # A point is found whatever its longitude (it was a column out, 360 degrees on).
+    for lon in (rng.uniform(180.0, 540.0, 4000), rng.uniform(-540.0, -180.0, 4000)):
+        np.testing.assert_allclose(
+            sample_grid(lon, lat, grid, method=order),
+            _smooth_field(lon, lat),
+            atol=0.01,
+        )
+    # As it is on longitudes of 0 to 360.
+    lon = rng.uniform(-180.0, 180.0, 4000)
+    np.testing.assert_allclose(
+        sample_grid(
+            lon,
+            lat,
+            _smooth_field(*np.meshgrid(np.linspace(0, 360, 361), grid_lat)),
+            method=order,
+            extent=(0, 360, -90, 90),
+        ),
+        _smooth_field(lon, lat),
+        atol=0.01,
+    )
+    # Nothing is interpolated across a pole: beside the North Pole the values are those
+    # of the north (a spline took in rows from beside the South Pole, 180 degrees of
+    # latitude away).
+    lat = rng.uniform(89.0, 90.0, 4000)
+    np.testing.assert_allclose(
+        sample_grid(lon, lat, grid, method=order), _smooth_field(lon, lat), atol=0.2
+    )
+
+
+def test_sample_grid_last_row_and_column_do_not_take_nan_from_the_first():
+    """At a node of the last row, the row "after" it was the first row (the other pole),
+    with no weight: but no weight times NaN is NaN."""
+    from gplately.grids import sample_grid
+
+    grid_lon, grid_lat = np.linspace(-180, 180, 37), np.linspace(-90, 90, 19)
+    lon, lat = np.meshgrid(grid_lon, grid_lat)
+    grid = _smooth_field(lon, lat)
+    grid[0, :] = np.nan  # the South Pole
+    sampled = sample_grid(lon, lat, grid)
+    np.testing.assert_array_equal(sampled[-1], grid[-1])
+    np.testing.assert_array_equal(np.isnan(sampled), np.isnan(grid))
+
+
+@pytest.mark.parametrize("order", [0, 1, 3])
+def test_sample_grid_pixel_registered_global_grid(order):
+    """Its columns wrap after the last (which is a cell from the first, across the
+    dateline), and its first and last rows are half a cell from the poles: a point between
+    takes the row's value. Each pole had the mean of the two rows."""
+    from gplately.grids import sample_grid
+
+    grid_lon, grid_lat = np.arange(-179.5, 180, 1.0), np.arange(-89.5, 90, 1.0)
+    grid = _smooth_field(*np.meshgrid(grid_lon, grid_lat))
+    extent = (grid_lon[0], grid_lon[-1], grid_lat[0], grid_lat[-1])
+    rng = np.random.default_rng(6)
+    lon, lat = rng.uniform(-180.0, 180.0, 6000), rng.uniform(-90.0, 90.0, 6000)
+    # Points on the dateline and at the poles themselves, too.
+    lon[:4], lat[:4] = [180.0, -180.0, 0.0, 0.0], [0.0, 0.0, 90.0, -90.0]
+    sampled = sample_grid(lon, lat, grid, method=order, extent=extent)
+    # To within the half cell of latitude a pole is from the last row (and for the nearest
+    # node, half a cell either way).
+    tolerance = 1.5 if order == 0 else 0.51
+    np.testing.assert_allclose(sampled, _smooth_field(lon, lat), atol=tolerance)
+    if order:
+        # Across the dateline it is interpolated between the last column and the first.
+        across = np.abs(lon) > 179.5
+        between = np.abs(lat) < 89.0
+        assert across.sum() > 10
+        np.testing.assert_allclose(
+            sampled[across & between],
+            _smooth_field(lon, lat)[across & between],
+            atol=0.03,
+        )
+    # Longitudes 360 degrees on.
+    np.testing.assert_allclose(
+        sample_grid(lon + 360.0, lat, grid, method=order, extent=extent),
+        sampled,
+        atol=1e-9,
+    )
+
+
+def test_sample_grid_has_no_values_outside_a_regional_grid():
+    """A grid that does not span the globe was repeated all over it."""
+    from gplately.grids import sample_grid
+
+    # 0 to 90 E, 0 to 40 N, every 10 degrees; each node's value is its longitude + latitude.
+    extent = (0.0, 90.0, 0.0, 40.0)
+    grid = np.add.outer(np.arange(0.0, 41.0, 10.0), np.arange(0.0, 91.0, 10.0))
+    lon, lat = np.meshgrid(np.linspace(-180, 180, 37), np.linspace(-90, 90, 19))
+    inside = (lon >= 0) & (lon <= 90) & (lat >= 0) & (lat <= 40)
+    assert inside.sum() == 50
+
+    for method in ("nearest", "linear", "cubic"):
+        sampled = sample_grid(lon, lat, grid, method=method, extent=extent)
+        np.testing.assert_array_equal(np.isfinite(sampled), inside)
+        np.testing.assert_allclose(sampled[inside], (lon + lat)[inside], atol=1e-9)
+
+    # Within half a cell of its edge a point takes the edge's value; further out, none.
+    np.testing.assert_array_equal(
+        sample_grid(
+            np.array([-4.9, -5.1, 94.9, 95.1, 45.0, 45.0, 45.0, 45.0]),
+            np.array([20.0, 20.0, 20.0, 20.0, 44.9, 45.1, -4.9, -5.1]),
+            grid,
+            extent=extent,
+        ),
+        [20.0, np.nan, 110.0, np.nan, 85.0, np.nan, 45.0, np.nan],
+    )
+    # Longitudes are periodic: the same points, 360 degrees on.
+    np.testing.assert_array_equal(
+        sample_grid(
+            np.array([405.0, -315.0, 500.0]), np.full(3, 20.0), grid, extent=extent
+        ),
+        [65.0, 65.0, np.nan],
+    )
+    # A region across the dateline, on longitudes that run on below -180.
+    np.testing.assert_array_equal(
+        sample_grid(
+            np.array([170.0, 180.0, -180.0, -170.0, 140.0, 0.0]),
+            np.full(6, 20.0),
+            np.add.outer(np.arange(0.0, 41.0, 10.0), np.arange(-210.0, -149.0, 10.0)),
+            extent=(-210.0, -150.0, 0.0, 40.0),
+        ),
+        [-170.0, -160.0, -160.0, -150.0, np.nan, np.nan],
+    )
+    # Stored north first.
+    np.testing.assert_array_equal(
+        np.isfinite(sample_grid(lon, lat, grid[::-1], extent=(0.0, 90.0, 40.0, 0.0))),
+        inside,
+    )
+
+    # The nearest nodes' indices are within the grid.
+    _, (rows, columns) = sample_grid(lon, lat, grid, extent=extent, return_indices=True)
+    assert rows.min() == 0 and rows.max() == 4
+    assert columns.min() == 0 and columns.max() == 9
+
+    # A grid of integers, which has no NaN: its own type at points within it, as before,
+    # and floating-point numbers if any is outside.
+    integers = grid.astype(int)
+    within = sample_grid(
+        np.array([10.0, 20.0]), np.array([10.0, 30.0]), integers, extent=extent
+    )
+    assert within.dtype == integers.dtype
+    np.testing.assert_array_equal(within, [20, 50])
+    np.testing.assert_array_equal(
+        sample_grid(
+            np.array([10.0, 200.0]), np.array([10.0, 10.0]), integers, extent=extent
+        ),
+        [20.0, np.nan],
+    )
+
+
+def test_sample_grid_takes_the_nearest_node_where_interpolation_has_no_value():
+    """Linear interpolation gives NaN beside a node that is NaN: a band around every area
+    of a grid with no data. ``nearest_where_nan`` gives a point a value wherever its nearest
+    node has one."""
+    from gplately.grids import sample_grid
+
+    rng = np.random.default_rng(7)
+    grid = rng.uniform(0.0, 100.0, (19, 37))
+    grid[rng.uniform(size=grid.shape) < 0.3] = np.nan
+    grid[:, -1] = grid[:, 0]
+    lon, lat = rng.uniform(-180.0, 180.0, 5000), rng.uniform(-90.0, 90.0, 5000)
+
+    linear = sample_grid(lon, lat, grid)
+    nearest = sample_grid(lon, lat, grid, method="nearest")
+    sampled = sample_grid(lon, lat, grid, nearest_where_nan=True)
+    assert np.isnan(linear).sum() > np.isnan(nearest).sum() > 0
+    np.testing.assert_array_equal(sampled, np.where(np.isnan(linear), nearest, linear))
+    # A masked array's masked values are no value either.
+    masked = np.ma.masked_invalid(grid)
+    masked.data[masked.mask] = -9999.0
+    np.testing.assert_array_equal(
+        sample_grid(lon, lat, masked, nearest_where_nan=True), sampled
+    )
+    # It changes nothing for the nearest node, nor where there is no NaN.
+    np.testing.assert_array_equal(
+        sample_grid(lon, lat, grid, method="nearest", nearest_where_nan=True), nearest
+    )
+    full = np.nan_to_num(grid)
+    np.testing.assert_array_equal(
+        sample_grid(lon, lat, full, nearest_where_nan=True), sample_grid(lon, lat, full)
+    )
+
+
+def test_sample_grid_images_keep_their_data_type():
+    from gplately.grids import sample_grid
+
+    rng = np.random.default_rng(8)
+    image = rng.integers(0, 255, (19, 37, 3)).astype("u1")
+    image[:, -1] = image[:, 0]
+    lon, lat = rng.uniform(-180.0, 180.0, 500), rng.uniform(-90.0, 90.0, 500)
+    sampled = sample_grid(lon, lat, image, method="nearest")
+    assert sampled.shape == (500, 3) and sampled.dtype == image.dtype
+    rows, columns = np.rint((lat + 90.0) / 10.0).astype(int), np.rint(
+        (lon + 180.0) / 10.0
+    ).astype(int)
+    np.testing.assert_array_equal(sampled, image[rows, columns])
+    assert sample_grid(lon, lat, image).dtype == image.dtype
+
+
+def test_raster_interpolate_is_sample_grid():
+    """Raster.interpolate() had a copy of the sampling, with the same wrapping."""
+    from gplately.grids import sample_grid
+
+    rng = np.random.default_rng(9)
+    lon, lat = rng.uniform(-180.0, 180.0, 2000), rng.uniform(-90.0, 90.0, 2000)
+
+    # A global raster, lower and upper origin.
+    data = _smooth_field(
+        *np.meshgrid(np.linspace(-180, 180, 73), np.linspace(-90, 90, 37))
+    )
+    for raster, grid, extent in (
+        (gplately.Raster(data=data), data, (-180, 180, -90, 90)),
+        (
+            gplately.Raster(data=data[::-1], origin="upper"),
+            data[::-1],
+            (-180, 180, 90, -90),
+        ),
+    ):
+        for method in ("nearest", "linear", "cubic"):
+            np.testing.assert_array_equal(
+                raster.interpolate(lon, lat, method=method),
+                sample_grid(lon, lat, grid, method=method, extent=extent),
+            )
+        values, indices = raster.interpolate(lon, lat, return_indices=True)
+        expected, expected_indices = sample_grid(
+            lon, lat, grid, extent=extent, return_indices=True
+        )
+        np.testing.assert_array_equal(values, expected)
+        np.testing.assert_array_equal(indices, expected_indices)
+
+    # A regional raster has no values outside it (it was repeated over the globe).
+    regional = gplately.Raster(
+        data=np.add.outer(np.arange(0.0, 41.0, 10.0), np.arange(0.0, 91.0, 10.0)),
+        extent=(0, 90, 0, 40),
+    )
+    np.testing.assert_array_equal(
+        regional.interpolate(
+            np.array([45.0, 45.0, 200.0]), np.array([20.0, 80.0, 20.0])
+        ),
+        [65.0, np.nan, np.nan],
+    )
+    # Latitudes a hair past a pole (rounding) are still clipped without a warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        gplately.Raster(data=data).interpolate(
+            np.array([0.0]), np.array([90.0 + 1e-10])
+        )
+
+
 # ========================================= <gplately.read_netcdf_grid> =========================================
 
 

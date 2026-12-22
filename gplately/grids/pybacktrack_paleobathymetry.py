@@ -64,6 +64,7 @@ from ..lib.paleobathymetry import (
     _age_to_basement_depth_scalar,
     age_to_basement_depth,
 )
+from ._grids import _check_age_grid_is_global
 
 logger = logging.getLogger("gplately")
 
@@ -398,7 +399,8 @@ def merge_pybacktrack_paleobathymetry(
         Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.
     present_day_age_grid_filename : str
         The seafloor-age grid at 0 Ma (regardless of the time range being computed --
-        pyBacktrack backtracks from the present day).
+        pyBacktrack backtracks from the present day). It must be global, as pyBacktrack's
+        grid of points is.
     grid_spacing_degrees : float
         Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must
         divide 180 degrees into a whole number of intervals (to within a millionth, as for
@@ -475,7 +477,8 @@ def merge_pybacktrack_paleobathymetry(
         than it has over the whole range (times on a rounding boundary of
         `decimal_places_in_time`); `output_file_prefix` or
         `merge_paleobathymetry_filename_format` has a brace that :meth:`str.format` cannot
-        read; or `max_memory_usage_in_gb` is not a positive number.
+        read; the present-day age grid is not global; or `max_memory_usage_in_gb` is not
+        a positive number.
 
     References
     ----------
@@ -543,6 +546,8 @@ def merge_pybacktrack_paleobathymetry(
     _check_pybacktrack_filename_format(
         "merge_paleobathymetry_filename_format", merge_paleobathymetry_filename_format
     )
+    # pyBacktrack's grid of points is global, and its ocean is where this grid has an age.
+    _check_age_grid_is_global(present_day_age_grid_filename)
 
     # Planned once: pyBacktrack runs in a process of its own for each call (below), so what
     # this process uses does not change between calls.
