@@ -64,7 +64,7 @@ from ..lib.paleobathymetry import (
     _age_to_basement_depth_scalar,
     age_to_basement_depth,
 )
-from ._grids import _check_age_grid_is_global
+from ._grids import _check_present_day_age_grid_is_global
 
 logger = logging.getLogger("gplately")
 
@@ -400,7 +400,8 @@ def merge_pybacktrack_paleobathymetry(
     present_day_age_grid_filename : str
         The seafloor-age grid at 0 Ma (regardless of the time range being computed --
         pyBacktrack backtracks from the present day). It must be global, as pyBacktrack's
-        grid of points is.
+        grid of points is (checked here if it is a netCDF file this can read the
+        coordinates of).
     grid_spacing_degrees : float
         Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must
         divide 180 degrees into a whole number of intervals (to within a millionth, as for
@@ -477,7 +478,7 @@ def merge_pybacktrack_paleobathymetry(
         than it has over the whole range (times on a rounding boundary of
         `decimal_places_in_time`); `output_file_prefix` or
         `merge_paleobathymetry_filename_format` has a brace that :meth:`str.format` cannot
-        read; the present-day age grid is not global; or `max_memory_usage_in_gb` is not
+        read, or the latter has no ``${time}``; the present-day age grid is not global; or `max_memory_usage_in_gb` is not
         a positive number.
 
     References
@@ -544,10 +545,12 @@ def merge_pybacktrack_paleobathymetry(
     # cannot read is found now instead.
     _check_pybacktrack_filename_format("output_file_prefix", output_file_prefix)
     _check_pybacktrack_filename_format(
-        "merge_paleobathymetry_filename_format", merge_paleobathymetry_filename_format
+        "merge_paleobathymetry_filename_format",
+        merge_paleobathymetry_filename_format,
+        must_be_a_template=True,
     )
     # pyBacktrack's grid of points is global, and its ocean is where this grid has an age.
-    _check_age_grid_is_global(present_day_age_grid_filename)
+    _check_present_day_age_grid_is_global(present_day_age_grid_filename)
 
     # Planned once: pyBacktrack runs in a process of its own for each call (below), so what
     # this process uses does not change between calls.
@@ -675,9 +678,16 @@ def _filename_template(output_file_prefix):
     return name.replace("{", "{{").replace("}", "}}").replace("\0", "{0}")
 
 
-def _check_pybacktrack_filename_format(name, file_prefix):
+def _check_pybacktrack_filename_format(name, file_prefix, must_be_a_template=False):
     """Raise ValueError if pyBacktrack could not fill in the time in `file_prefix` (the
-    argument `name`), as it does with ``str.format()``."""
+    argument `name`), as it does with ``str.format()``; or if it has no ``${time}`` for it
+    and `must_be_a_template` (pyBacktrack appends the time to an output prefix that has
+    none, but refuses a merge format that has none, once it has backtracked)."""
+    if must_be_a_template and not _TIME_TEMPLATE.search(file_prefix):
+        raise ValueError(
+            f"{name} ({file_prefix!r}) must have '${{time}}' where the time goes: it names "
+            "the Steps 1-4 grid of each time."
+        )
     try:
         _pybacktrack_filename_format(file_prefix, "{time:.0f}").format(time=0.0)
     except (IndexError, KeyError, ValueError):

@@ -289,7 +289,8 @@ def add_parser(parser):
         default=None,
         dest="present_day_age_grid",
         help="the seafloor-age grid at 0 Ma, for --pybacktrack (regardless of -e/-s, since "
-        "pyBacktrack backtracks from the present day); default: --age-grid-template's at "
-        "0 Ma, or else -m/--model's, fetched automatically",
+        "pyBacktrack backtracks from the present day); default: with "
+        "--age-grid-template, its age grid at 0 Ma (which must then exist), and otherwise "
+        "-m/--model's, fetched automatically",
     )
     cmd.set_defaults(func=_run_paleobathymetry)

@@ -774,6 +774,60 @@ def test_sample_grid_pixel_registered_global_grid(order):
     )
 
 
+def test_sample_grid_global_grid_with_32_bit_coordinates():
+    """A grid's coordinates are often stored as 32-bit numbers, and 179.95 or 89.95 is then
+    out by more than the rounding of 64-bit ones: the grid must still be seen to go all
+    the way round, and to reach the poles."""
+    from gplately.grids import sample_grid
+
+    grid_lon = np.linspace(-179.95, 179.95, 3600).astype("float32")
+    grid_lat = np.linspace(-89.95, 89.95, 1800).astype("float32")
+    grid = _smooth_field(
+        *np.meshgrid(
+            np.linspace(-179.95, 179.95, 3600), np.linspace(-89.95, 89.95, 1800)
+        )
+    )
+    extent = tuple(
+        float(c) for c in (grid_lon[0], grid_lon[-1], grid_lat[0], grid_lat[-1])
+    )
+    lon = np.array([180.0, -180.0, 0.0, 0.0, 179.99, 12.34])
+    lat = np.array([0.0, 0.0, 90.0, -90.0, 89.99, -56.78])
+    sampled = sample_grid(lon, lat, grid, extent=extent)
+    np.testing.assert_allclose(sampled, _smooth_field(lon, lat), atol=0.06)
+    # And without a repeated column, on longitudes of 0 to 359.9.
+    grid_lon = np.linspace(0.0, 359.9, 3600).astype("float32")
+    grid = _smooth_field(
+        *np.meshgrid(np.linspace(0.0, 359.9, 3600), np.linspace(-90, 90, 181))
+    )
+    lon = np.array([359.95, -0.05, 180.0, -180.0])
+    np.testing.assert_allclose(
+        sample_grid(
+            lon, np.zeros(4), grid, extent=(0.0, float(grid_lon[-1]), -90.0, 90.0)
+        ),
+        _smooth_field(lon, np.zeros(4)),
+        atol=1e-3,
+    )
+
+
+@pytest.mark.parametrize("method", ["nearest", "linear", "cubic"])
+def test_sample_grid_a_point_with_no_coordinate_has_no_value(method):
+    """The nearest node to NaN was the first."""
+    from gplately.grids import sample_grid
+
+    grid = _smooth_field(
+        *np.meshgrid(np.linspace(-180, 180, 37), np.linspace(-90, 90, 19))
+    )
+    lon = np.array([np.nan, 10.0, np.nan, 10.0])
+    lat = np.array([10.0, np.nan, np.nan, 10.0])
+    for kwargs in ({}, {"nearest_where_nan": True}):
+        sampled = sample_grid(lon, lat, grid, method=method, **kwargs)
+        np.testing.assert_array_equal(np.isnan(sampled), [True, True, True, False])
+    np.testing.assert_array_equal(
+        np.isnan(gplately.Raster(data=grid).interpolate(lon, lat, method=method)),
+        [True, True, True, False],
+    )
+
+
 def test_sample_grid_has_no_values_outside_a_regional_grid():
     """A grid that does not span the globe was repeated all over it."""
     from gplately.grids import sample_grid
@@ -793,8 +847,8 @@ def test_sample_grid_has_no_values_outside_a_regional_grid():
     # Within half a cell of its edge a point takes the edge's value; further out, none.
     np.testing.assert_array_equal(
         sample_grid(
-            np.array([-4.9, -5.1, 94.9, 95.1, 45.0, 45.0, 45.0, 45.0]),
-            np.array([20.0, 20.0, 20.0, 20.0, 44.9, 45.1, -4.9, -5.1]),
+            np.array([-4.9, -5.2, 94.9, 95.2, 45.0, 45.0, 45.0, 45.0]),
+            np.array([20.0, 20.0, 20.0, 20.0, 44.9, 45.2, -4.9, -5.2]),
             grid,
             extent=extent,
         ),
@@ -992,6 +1046,40 @@ def test_read_netcdf_grid_has_nan_under_the_mask(tmp_path, fill_value, longitude
         np.testing.assert_array_equal(plain[~missing], values[~missing])
         np.testing.assert_array_equal(np.isnan(grid.filled()), missing)
         assert grid.count() == (~missing).sum()
+
+
+def test_read_netcdf_grid_realigned_keeps_its_mask(tmp_path):
+    """A grid on longitudes of 0 to 360 is realigned to -180 to 180: its mask was dropped
+    on the way. And of a grid with no column at 180 (a pixel-registered one), the column
+    put in at -180, between the last and the first, had half of one's value where the
+    other was missing."""
+    lon = np.arange(5.0, 360.0, 10.0)
+    lat = np.arange(-85.0, 90.0, 10.0)
+    values = np.full((lat.size, lon.size), 80.0)
+    missing = np.zeros(values.shape, dtype=bool)
+    missing[5:8, 10:20] = True
+    missing[3, 0] = True  # beside the dateline (of the realigned grid), at 5 E ...
+    missing[4, -1] = True  # ... and at 355 E
+    missing[9, 17] = True  # at 175 E, the last column once realigned
+    for fill_value in (-9999.0, None):
+        filename = _write_grid_with_fill_value(
+            tmp_path / "grid.nc", lon, lat, values, missing, fill_value
+        )
+        grid, grid_lon, _ = gplately.read_netcdf_grid(filename, return_grids=True)
+        assert np.ma.isMaskedArray(grid)
+        np.testing.assert_array_equal(grid_lon[:3], [-180.0, -175.0, -165.0])
+        # The columns as they were, 185 E first: masked where missing, with NaN under it.
+        realigned = np.hstack([missing[:, 18:], missing[:, :18]])
+        np.testing.assert_array_equal(np.ma.getmaskarray(grid)[:, 1:], realigned)
+        np.testing.assert_array_equal(np.isnan(np.asarray(grid))[:, 1:], realigned)
+        np.testing.assert_array_equal(np.isnan(grid.filled())[:, 1:], realigned)
+        # The column put in at -180 is between 175 E and 185 E: no value where either has
+        # none (it had 40.0 there), and 80.0 otherwise.
+        between = missing[:, 17] | missing[:, 18]
+        assert between.sum() == 4
+        np.testing.assert_array_equal(np.ma.getmaskarray(grid)[:, 0], between)
+        np.testing.assert_array_equal(np.asarray(grid)[~between, 0], 80.0)
+        assert np.isnan(np.asarray(grid)[between, 0]).all()
 
 
 def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):

@@ -54,10 +54,15 @@ from ..lib.paleobathymetry import (
     dutkiewicz_2017_sediment_thickness,
     add_sediment_to_basement_depth,
 )
-from ._grids import _check_age_grid_is_global, write_netcdf_grid
+from ._grids import (
+    _check_age_grid_is_global,
+    _check_present_day_age_grid_is_global,
+    write_netcdf_grid,
+)
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
+    check_times_are_not_negative,
     format_time_in_filename,
     intervals_in_180_degrees,
     resolve_decimal_places_in_time,
@@ -75,6 +80,7 @@ from .pybacktrack_paleobathymetry import (
 from .distance_grids import _distance_grids
 from ..utils.compute_resources import check_max_memory_usage_in_gb, resolve_nprocs
 from .sediment_thickness import (
+    _check_given_distance_grid,
     _distance_grid,
     _sample_ages_on_grid,
     _sediment_thickness_filename,
@@ -116,9 +122,13 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
             f"({[time for _, time in age_grid_filenames_and_times]}); its times are "
             f"{sorted(distance_grids, key=repr)}."
         )
-    # As Step 2 refuses an age grid that is not global, when it reads them all at its start.
+    # As Step 2 refuses a negative time, and an age grid that is not global (when it reads
+    # them all at its start); and every distance grid must be on Step 2's grid. Before any
+    # grid is made, not when a grid's time comes.
+    check_times_are_not_negative(time for _, time in age_grid_filenames_and_times)
     for age_grid_filename, time in age_grid_filenames_and_times:
         if time in distance_grids:
+            _check_given_distance_grid(distance_grids[time], time, grid_spacing)
             _check_age_grid_is_global(age_grid_filename)
 
     def iterate():
@@ -248,7 +258,7 @@ def _checked_step_5_arguments(
         ),
     )
     # pyBacktrack's grid of points is global, and its ocean is where this grid has an age.
-    _check_age_grid_is_global(present_day_age_grid_filename)
+    _check_present_day_age_grid_is_global(present_day_age_grid_filename)
     return pybacktrack_time_step
 
 

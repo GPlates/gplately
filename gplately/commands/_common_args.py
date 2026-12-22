@@ -223,11 +223,28 @@ def _check_model_names_age_grids_at(plate_model, model_name, times):
         "Use whole-number times (--min-time, --max-time, --time-step), or age grids of "
         "your own for those times, with --age-grid-template."
     )
+    cannot_tell = Exception(
+        f"-m/--model {model_name}: cannot tell whether its age grids are named for "
+        f"times that are not whole numbers ({fractional_times[0]:g} Ma), and a model's "
+        f"age grids are usually at whole numbers of Myr. {advice}"
+    )
+    # (Not part of the Plate Model Manager's documented interface: hence the fallbacks.)
     try:
-        # (Not part of the Plate Model Manager's documented interface: hence the fallback.)
-        url_format = plate_model.model["TimeDepRasters"][
-            plate_model._resolve_raster_name("AgeGrids", None, None)
-        ]
+        time_dependent_rasters = plate_model.model["TimeDepRasters"]
+        resolve_raster_name = plate_model._resolve_raster_name
+    except (AttributeError, KeyError, TypeError):
+        if getattr(plate_model, "model", None) is None:
+            raise cannot_tell from None
+        # A model with no time-dependent rasters at all: it says so itself, when asked for
+        # an age grid.
+        return
+    try:
+        age_grids_name = resolve_raster_name("AgeGrids", None, None)
+    except Exception:
+        # No age grids among them: likewise.
+        return
+    try:
+        url_format = time_dependent_rasters[age_grids_name]
         format_specs = [
             format_spec
             for _, field_name, format_spec, _ in string.Formatter().parse(url_format)
@@ -238,11 +255,7 @@ def _check_model_names_age_grids_at(plate_model, model_name, times):
             for time in fractional_times
         ]
     except Exception:
-        raise Exception(
-            f"-m/--model {model_name}: cannot tell whether its age grids are named for "
-            f"times that are not whole numbers ({fractional_times[0]:g} Ma), and a model's "
-            f"age grids are usually at whole numbers of Myr. {advice}"
-        ) from None
+        raise cannot_tell from None
     for time, names in zip(fractional_times, named_as):
         for name in names:
             if not math.isclose(name, time, rel_tol=1e-9, abs_tol=1e-9):

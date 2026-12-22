@@ -35,6 +35,7 @@ import numpy as np
 
 from ._grids import (
     _check_age_grid_is_global,
+    _netcdf_grid_coordinates,
     _sample_age_grid_file,
     read_netcdf_grid,
     write_netcdf_grid,
@@ -42,6 +43,7 @@ from ._grids import (
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
+    check_times_are_not_negative,
     format_time_in_filename,
     resolve_decimal_places_in_time,
 )
@@ -113,9 +115,9 @@ def generate_sediment_thickness_grids(
     KeyError
         If `distance_grids` has no grid for one of the times.
     ValueError
-        If an age grid is not global, a distance grid is not on the global grid described
-        above, `return_grids` is false without `output_directory`, or two of the times
-        would be written to the same file.
+        If an age grid is not global or its time is negative, a distance grid is not on
+        the global grid described above, `return_grids` is false without
+        `output_directory`, or two of the times would be written to the same file.
     """
     if not return_grids and not output_directory:
         raise ValueError(
@@ -124,6 +126,7 @@ def generate_sediment_thickness_grids(
         )
     # Materialised because the filename check below walks it before the main loop does.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+    check_times_are_not_negative(time for _, time in age_grid_filenames_and_times)
 
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
@@ -135,9 +138,11 @@ def generate_sediment_thickness_grids(
             "sediment_thickness_{}Ma.nc",
         )
         os.makedirs(output_directory, exist_ok=True)
-    # Before any grid is made: every time has a distance grid, and every age grid is global.
+    # Before any grid is made: every time has a distance grid, on Step 2's grid, and every
+    # age grid is global.
     _check_each_time_has_a_distance_grid(age_grid_filenames_and_times, distance_grids)
-    for age_grid_filename, _ in age_grid_filenames_and_times:
+    for age_grid_filename, time in age_grid_filenames_and_times:
+        _check_given_distance_grid(distance_grids[time], time)
         _check_age_grid_is_global(age_grid_filename)
 
     results = {}
@@ -192,6 +197,26 @@ def _distance_grid(given, time, grid_spacing=None):
     return lon, lat, distance_km
 
 
+def _check_given_distance_grid(given, time, grid_spacing=None):
+    """`_check_distance_grid_is_on_step_2s_grid` for the distance grid given for `time`,
+    before any grid is made, without reading the data of one given as a filename.
+
+    A file is checked by its coordinates alone (its shape is checked when it is read). One
+    on longitudes of 0 to 360 is left until then too: reading it realigns it.
+    """
+    if not isinstance(given, (str, os.PathLike)):
+        lon, lat, distance_km = given
+        _check_distance_grid_is_on_step_2s_grid(
+            np.asarray(lon), np.asarray(lat), distance_km, time, grid_spacing
+        )
+        return
+    lon, lat = (
+        np.ma.getdata(coordinates) for coordinates in _netcdf_grid_coordinates(given)
+    )
+    if lon.size and np.max(lon) <= 180:
+        _check_distance_grid_is_on_step_2s_grid(lon, lat, None, time, grid_spacing)
+
+
 def _check_distance_grid_is_on_step_2s_grid(
     lon, lat, distance_km, time, grid_spacing=None
 ):
@@ -200,14 +225,16 @@ def _check_distance_grid_is_on_step_2s_grid(
     The grids made from it are written as that grid (longitudes from -180 to 180, latitudes
     from -90 to 90, south first, both ends included), so one that is not on it is refused: a
     north-up, regional or pixel-registered one would be written with the wrong coordinates.
-    Given `grid_spacing`, it must be at that spacing too.
+    Given `grid_spacing`, it must be at that spacing too. `distance_km` may be None, for a
+    grid whose coordinates alone have been read.
     """
+    shape = (lat.size, lon.size) if distance_km is None else np.shape(distance_km)
     if (
         lon.ndim != 1
         or lat.ndim != 1
         or lon.size < 2
         or lat.size < 2
-        or distance_km.shape != (lat.size, lon.size)
+        or shape != (lat.size, lon.size)
         or not all(
             math.isclose(actual, expected, abs_tol=1e-4)
             for actual, expected in (
@@ -228,7 +255,7 @@ def _check_distance_grid_is_on_step_2s_grid(
                 if lon.size and lat.size and lon.ndim == lat.ndim == 1
                 else "no such axes"
             )
-            + f" and shape {distance_km.shape}. The grids made from it are written as that "
+            + f" and shape {shape}. The grids made from it are written as that "
             "grid, so it would be written with the wrong coordinates: resample it first."
         )
     if grid_spacing is not None:

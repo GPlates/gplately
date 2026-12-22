@@ -61,6 +61,7 @@ from ._utils import (
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
     check_times_are_distinct_in_filenames,
+    check_times_are_not_negative,
     time_index_at_or_after,
     distance_grid_filename,
     format_spacing_in_filename,
@@ -694,13 +695,7 @@ def _checked_step_2_arguments(
     check_max_memory_usage_in_gb(max_memory_usage_in_gb)
 
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
-    for time in age_grid_times:
-        # (Not `time < 0`: NaN is refused too.)
-        if not time >= 0:
-            raise ValueError(
-                f"An age grid's time must not be negative, but one is {time!r} Ma: times "
-                "are ages, in Ma before present."
-            )
+    check_times_are_not_negative(age_grid_times)
     check_time_increment_covers_times(age_grid_times, time_increment)
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
