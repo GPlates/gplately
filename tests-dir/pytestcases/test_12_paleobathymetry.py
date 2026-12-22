@@ -856,9 +856,9 @@ def _original_upscale(
     return upscaled_lon_lat_scalars
 
 
-def test_ages_beside_a_coastline_come_from_the_nearest_node(tmp_path):
-    """Linear sampling alone gives no age beside a node with none, losing the ocean along every
-    coastline -- even at the age grid's own nodes, once rounding moves a point off its node. So
+def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
+    """Linear sampling alone gives no age beside a node with none, losing the ocean beside the
+    continents (wherever the age grid has no age) -- even at the age grid's own nodes, once rounding moves a point off its node. So
     there the nearest node's age is taken: a point has an age wherever its nearest node does,
     and elsewhere the linear interpolation as before. Steps 1-4 all sample this way."""
     from gplately.grids._grids import _sample_age_grid, sample_grid, write_netcdf_grid

@@ -154,7 +154,7 @@ def generate_sediment_thickness_grids(
 
 def _sample_ages_on_grid(age_grid_filename, lon, lat):
     """Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or
-    at the nearest node beside a coastline: see `_sample_age_grid()`)."""
+    at the nearest node beside the continents: see `_sample_age_grid()`)."""
     age_grid, grid_lon, grid_lat = read_netcdf_grid(
         age_grid_filename, return_grids=True
     )
