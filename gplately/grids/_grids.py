@@ -234,6 +234,43 @@ def _find_extent_from_data(
     return _adjust_extent_for_origin(extent, origin)
 
 
+def _find_label(keys, labels):
+    for label in labels:
+        if label in keys:
+            return label
+    return None
+
+
+def _with_capitalised_and_upper_case(labels):
+    return (
+        labels
+        + [label.capitalize() for label in labels]
+        + [label.upper() for label in labels]
+    )
+
+
+# The names a netCDF grid's coordinate variables go by.
+_LONGITUDE_LABELS = _with_capitalised_and_upper_case(
+    ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
+)
+_LATITUDE_LABELS = _with_capitalised_and_upper_case(
+    ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
+)
+
+
+def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
+    """The names of the longitude and latitude variables of an open netCDF grid: those given,
+    or else the first of the common names it has."""
+    keys = cdf.variables.keys()
+    key_lon = x_dimension_name or _find_label(keys, _LONGITUDE_LABELS)
+    key_lat = y_dimension_name or _find_label(keys, _LATITUDE_LABELS)
+    if key_lon is None or key_lat is None:
+        raise ValueError(
+            f"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are {cdf.dimensions.keys()}"
+        )
+    return key_lon, key_lat
+
+
 def read_netcdf_grid(
     filename,
     return_grids: bool = False,
@@ -273,6 +310,9 @@ def read_netcdf_grid(
     -------
     grid_z : `MaskedArray`_
         A `MaskedArray`_ object containing the grid data. The longitudes are re-aligned between -180 and 180 degrees.
+        Missing values of floating-point data are NaN, as well as masked where the file has
+        a fill value for them: ``np.asarray(grid_z)`` has NaN there (not the file's fill
+        value), and so has ``grid_z.filled()``.
     lon, lat : `MaskedArray`_
         When ``return_grids`` is ``True``, return two additional `MaskedArray`_ objects containing the longitudes and latitudes of the grid data.
 
@@ -280,28 +320,10 @@ def read_netcdf_grid(
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
 
-    def find_label(keys, labels):
-        for label in labels:
-            if label in keys:
-                return label
-        return None
-
-    # possible permutations of lon/lat/z
-    label_lon = ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
-    label_lat = ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
+    # possible permutations of z
     label_z = ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
 
     # add capitalise and upper case permutations
-    label_lon = (
-        label_lon
-        + [label.capitalize() for label in label_lon]
-        + [label.upper() for label in label_lon]
-    )
-    label_lat = (
-        label_lat
-        + [label.capitalize() for label in label_lat]
-        + [label.upper() for label in label_lat]
-    )
     label_z = (
         label_z
         + [label.capitalize() for label in label_z]
@@ -316,20 +338,10 @@ def read_netcdf_grid(
         if data_variable_name:
             key_z = data_variable_name
         else:
-            key_z = find_label(keys, label_z)
-        if x_dimension_name:
-            key_lon = x_dimension_name
-        else:
-            key_lon = find_label(keys, label_lon)
-        if y_dimension_name:
-            key_lat = y_dimension_name
-        else:
-            key_lat = find_label(keys, label_lat)
-
-        if key_lon is None or key_lat is None:
-            raise ValueError(
-                f"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are {cdf.dimensions.keys()}"
-            )
+            key_z = _find_label(keys, label_z)
+        key_lon, key_lat = _netcdf_coordinate_names(
+            cdf, x_dimension_name, y_dimension_name
+        )
 
         if key_z is None:
             key_z = _guess_data_variable_name(cdf, key_lon, key_lat)
@@ -359,6 +371,15 @@ def read_netcdf_grid(
             elif hasattr(cdf[key_z], "_FillValue"):
                 fill_value = cdf[key_z]._FillValue
                 cdf_grid[np.isclose(cdf_grid, fill_value, rtol=0.1)] = np.nan
+            # A file's missing values come masked (the step above leaves them as they are:
+            # its comparison is masked there too), with the file's fill value, such as -9999
+            # or 9.97e36, still in the data under the mask: which is what np.asarray(), and
+            # so most arithmetic, sees. They are made NaN there, and the mask is kept.
+            if np.ma.isMaskedArray(cdf_grid):
+                missing = np.ma.getmaskarray(cdf_grid)
+                if missing.any():
+                    np.ma.getdata(cdf_grid)[missing] = np.nan
+                cdf_grid.fill_value = np.nan
 
         # convert to boolean array
         if np.issubdtype(cdf_grid.dtype, np.integer):

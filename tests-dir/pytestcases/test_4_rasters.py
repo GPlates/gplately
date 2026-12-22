@@ -622,3 +622,69 @@ def test_rasterise_geometries_as_well_as_features():
     assert 0 < filled.sum() < filled.size
     for grid in grids[1:]:
         np.testing.assert_array_equal(np.isfinite(grid), filled)
+
+
+# ========================================= <gplately.read_netcdf_grid> =========================================
+
+
+def _write_grid_with_fill_value(
+    path, lon, lat, values, missing, fill_value, dtype="f8"
+):
+    import netCDF4
+
+    with netCDF4.Dataset(str(path), "w") as cdf:
+        cdf.createDimension("lon", len(lon))
+        cdf.createDimension("lat", len(lat))
+        cdf.createVariable("lon", "f8", ("lon",))[:] = lon
+        cdf.createVariable("lat", "f8", ("lat",))[:] = lat
+        z = cdf.createVariable("z", dtype, ("lat", "lon"), fill_value=fill_value)
+        z[:, :] = np.ma.masked_array(values, mask=missing)
+    return str(path)
+
+
+@pytest.mark.parametrize("fill_value", [-9999.0, None, np.nan])
+@pytest.mark.parametrize("longitudes", ["-180 to 180", "0 to 360"])
+def test_read_netcdf_grid_has_nan_under_the_mask(tmp_path, fill_value, longitudes):
+    """A file's missing values come back masked, with the file's fill value (-9999, or
+    netCDF's default 9.97e36) in the data under the mask: which np.asarray() returns, and
+    most arithmetic uses. They are NaN there now, and still masked."""
+    lon = (
+        np.linspace(-180.0, 180.0, 37)
+        if longitudes == "-180 to 180"
+        else np.linspace(0.0, 360.0, 37)
+    )
+    lat = np.linspace(-90.0, 90.0, 19)
+    values = np.add.outer(lat, np.abs(np.linspace(-180.0, 180.0, 37)))
+    missing = np.zeros(values.shape, dtype=bool)
+    missing[5:8, 10:20] = True
+    missing[5:8, 0] = missing[5:8, -1] = True
+    filename = _write_grid_with_fill_value(
+        tmp_path / "grid.nc", lon, lat, values, missing, fill_value
+    )
+
+    grid = gplately.read_netcdf_grid(filename)
+    plain = np.asarray(grid)
+    assert np.isnan(plain).sum() == missing.sum()
+    assert np.nanmax(plain) < 1000.0 and np.nanmin(plain) > -1000.0
+    if longitudes == "-180 to 180":
+        # Not realigned: the mask is the file's, and the values are untouched.
+        assert np.ma.isMaskedArray(grid)
+        np.testing.assert_array_equal(np.ma.getmaskarray(grid), missing)
+        np.testing.assert_array_equal(plain[~missing], values[~missing])
+        np.testing.assert_array_equal(np.isnan(grid.filled()), missing)
+        assert grid.count() == (~missing).sum()
+
+
+def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
+    lon, lat = np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19)
+    values = np.arange(19 * 37).reshape(19, 37) % 7
+    missing = np.zeros(values.shape, dtype=bool)
+    missing[5:8, 10:20] = True
+    filename = _write_grid_with_fill_value(
+        tmp_path / "grid.nc", lon, lat, values, missing, -1, dtype="i4"
+    )
+    grid = gplately.read_netcdf_grid(filename)
+    assert np.issubdtype(grid.dtype, np.integer)
+    np.testing.assert_array_equal(np.ma.getmaskarray(grid), missing)
+    np.testing.assert_array_equal(np.asarray(grid)[~missing], values[~missing])
+    np.testing.assert_array_equal(np.asarray(grid)[missing], -1)
