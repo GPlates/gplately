@@ -130,6 +130,122 @@ def _given_distance_grids(distance_grids, age_grid_filenames_and_times, grid_spa
     return skipped, iterate()
 
 
+def _check_step_2_arguments_or_distance_grids(
+    distance_grids, rotation_model, **step_2_arguments
+):
+    """Raise unless Step 2 can be computed (it has topologies and rotations), or
+    `distance_grids` is given without the arguments for computing it (`step_2_arguments`,
+    by name)."""
+    topological_features = step_2_arguments["topological_features"]
+    # (An empty dict is no options, as Step 2 has it.)
+    step_2_arguments["contouring_kwargs"] = (
+        step_2_arguments["contouring_kwargs"] or None
+    )
+    if distance_grids is not None:
+        given = [name for name, value in step_2_arguments.items() if value is not None]
+        if given:
+            raise ValueError(
+                f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for computing "
+                "Step 2's distance grids, which distance_grids replaces."
+            )
+    elif topological_features is None:
+        raise TypeError(
+            "topological_features is needed to compute Step 2's distance grids (unless "
+            "distance_grids gives them)."
+        )
+    elif rotation_model is None:
+        raise TypeError("rotation_model is needed to compute Step 2's distance grids.")
+
+
+def _checked_step_5_arguments(
+    rotation_model,
+    *,
+    times,
+    output_directory,
+    static_polygon_filename,
+    present_day_age_grid_filename,
+    pybacktrack_kwargs,
+    decimal_places_in_time,
+):
+    """Step 5's prerequisites, checked before Steps 1-4 run: what
+    generate_paleobathymetry_grids() must be given for it, a usable pyBacktrack, and times
+    (those of the age grids) that pyBacktrack can be asked for.
+
+    Returns the spacing of `times`, which is the time increment pyBacktrack is given.
+    """
+    if not output_directory:
+        raise ValueError(
+            "pybacktrack=True requires output_directory (Step 5 merges the Step 4 "
+            "grids by reading them back off disk)."
+        )
+    if not static_polygon_filename:
+        raise ValueError("pybacktrack=True requires static_polygon_filename.")
+    if not present_day_age_grid_filename:
+        raise ValueError(
+            "pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."
+        )
+    if rotation_model is None or isinstance(rotation_model, pygplates.RotationModel):
+        raise TypeError(
+            "pybacktrack=True requires rotation_model to be filename(s), not "
+            + (
+                "None."
+                if rotation_model is None
+                else "an already-constructed pygplates.RotationModel -- pyBacktrack "
+                "builds its own rotation model internally and needs the raw file "
+                "path(s)."
+            )
+        )
+    # Imported here, not at module level, because pybacktrack is an optional dependency.
+    # Importing it now is also the check -- finding out it is missing, or too old, after
+    # Steps 1-4 have run is finding out too late. (Not named `pybacktrack`, so that the
+    # parameter keeps its value.)
+    pybacktrack_module = _import_pybacktrack()
+    # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
+    # own arguments, other than those Step 5 sets itself from this function's own: the
+    # rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it
+    # sets. use_all_cpus may be given, as the most processes Step 5 may use.
+    set_here = sorted(
+        set(pybacktrack_kwargs or {})
+        & (
+            {
+                name
+                for name, parameter in inspect.signature(
+                    merge_pybacktrack_paleobathymetry
+                ).parameters.items()
+                if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+            }
+            | _PYBACKTRACK_ARGUMENTS_SET_HERE
+        )
+        - {"use_all_cpus"}
+    )
+    if set_here:
+        raise TypeError(
+            f"pybacktrack_kwargs cannot set {', '.join(set_here)}: Step 5 sets them "
+            "itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "
+            "max_memory_usage_in_gb)."
+        )
+    # And that the rest are pyBacktrack's: a misspelt name is its TypeError otherwise,
+    # once Step 5 starts.
+    _check_pybacktrack_kwargs(pybacktrack_module, pybacktrack_kwargs or {})
+    if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
+        _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
+
+    # pyBacktrack generates output at one increment between two times, rather than at a
+    # list of times, so the times it is asked for must be describable that way.
+    pybacktrack_time_step = uniform_time_step(times)
+    # And it generates them again, from the first of each of its calls: they must come
+    # out with the names Step 4 writes its grids under, or Step 5 would look for grids
+    # that are not there.
+    _check_pybacktrack_times(
+        sorted(times),
+        pybacktrack_time_step,
+        resolve_decimal_places_in_time(
+            decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
+        ),
+    )
+    return pybacktrack_time_step
+
+
 def generate_paleobathymetry_grids(
     rotation_model,
     # Everything after this point must be passed by name. These signatures are long, and
@@ -358,31 +474,18 @@ def generate_paleobathymetry_grids(
         else None
     )
 
-    step_2_arguments = {
-        "proximity_features": proximity_features,
-        "continent_polygon_features": continent_polygon_features,
-        # (An empty dict is no options, as Step 2 has it.)
-        "contouring_kwargs": contouring_kwargs or None,
-        "topological_features": topological_features,
-        "proximity_feature_types": proximity_feature_types,
-        "max_reconstruction_time": max_reconstruction_time,
-        "continent_obstacle_features": continent_obstacle_features,
-        "plate_boundary_obstacle_feature_types": plate_boundary_obstacle_feature_types,
-    }
-    if distance_grids is not None:
-        given = [name for name, value in step_2_arguments.items() if value is not None]
-        if given:
-            raise ValueError(
-                f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for computing "
-                "Step 2's distance grids, which distance_grids replaces."
-            )
-    elif topological_features is None:
-        raise TypeError(
-            "topological_features is needed to compute Step 2's distance grids (unless "
-            "distance_grids gives them)."
-        )
-    elif rotation_model is None:
-        raise TypeError("rotation_model is needed to compute Step 2's distance grids.")
+    _check_step_2_arguments_or_distance_grids(
+        distance_grids,
+        rotation_model,
+        proximity_features=proximity_features,
+        continent_polygon_features=continent_polygon_features,
+        contouring_kwargs=contouring_kwargs,
+        topological_features=topological_features,
+        proximity_feature_types=proximity_feature_types,
+        max_reconstruction_time=max_reconstruction_time,
+        continent_obstacle_features=continent_obstacle_features,
+        plate_boundary_obstacle_feature_types=plate_boundary_obstacle_feature_types,
+    )
     # Step 2's own default unless given.
     distance_grid_kwargs = {}
     if plate_boundary_obstacle_feature_types is not None:
@@ -419,79 +522,14 @@ def generate_paleobathymetry_grids(
     # 1-4 spend hours producing grids it will not be able to merge.
     pybacktrack_time_step = None
     if pybacktrack:
-        if not output_directory:
-            raise ValueError(
-                "pybacktrack=True requires output_directory (Step 5 merges the Step 4 "
-                "grids by reading them back off disk)."
-            )
-        if not static_polygon_filename:
-            raise ValueError("pybacktrack=True requires static_polygon_filename.")
-        if not present_day_age_grid_filename:
-            raise ValueError(
-                "pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."
-            )
-        if rotation_model is None or isinstance(
-            rotation_model, pygplates.RotationModel
-        ):
-            raise TypeError(
-                "pybacktrack=True requires rotation_model to be filename(s), not "
-                + (
-                    "None."
-                    if rotation_model is None
-                    else "an already-constructed pygplates.RotationModel -- pyBacktrack "
-                    "builds its own rotation model internally and needs the raw file "
-                    "path(s)."
-                )
-            )
-        # Imported here, not at module level, because pybacktrack is an optional dependency.
-        # Importing it now is also the check -- finding out it is missing, or too old, after
-        # Steps 1-4 have run is finding out too late. (Not named `pybacktrack`, so that the
-        # parameter keeps its value.)
-        pybacktrack_module = _import_pybacktrack()
-        # Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's
-        # own arguments, other than those Step 5 sets itself from this function's own: the
-        # rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it
-        # sets. use_all_cpus may be given, as the most processes Step 5 may use.
-        set_here = sorted(
-            set(pybacktrack_kwargs or {})
-            & (
-                {
-                    name
-                    for name, parameter in inspect.signature(
-                        merge_pybacktrack_paleobathymetry
-                    ).parameters.items()
-                    if parameter.kind is not inspect.Parameter.VAR_KEYWORD
-                }
-                | _PYBACKTRACK_ARGUMENTS_SET_HERE
-            )
-            - {"use_all_cpus"}
-        )
-        if set_here:
-            raise TypeError(
-                f"pybacktrack_kwargs cannot set {', '.join(set_here)}: Step 5 sets them "
-                "itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "
-                "max_memory_usage_in_gb)."
-            )
-        # And that the rest are pyBacktrack's: a misspelt name is its TypeError otherwise,
-        # once Step 5 starts.
-        _check_pybacktrack_kwargs(pybacktrack_module, pybacktrack_kwargs or {})
-        if pybacktrack_kwargs and "use_all_cpus" in pybacktrack_kwargs:
-            _pybacktrack_cpus(pybacktrack_kwargs["use_all_cpus"])
-
-        # pyBacktrack generates output at one increment between two times, rather than at a
-        # list of times, so the times it is asked for must be describable that way.
-        pybacktrack_time_step = uniform_time_step(
-            [time for _, time in age_grid_filenames_and_times]
-        )
-        # And it generates them again, from the first of each of its calls: they must come
-        # out with the names Step 4 writes its grids under, or Step 5 would look for grids
-        # that are not there.
-        _check_pybacktrack_times(
-            sorted(time for _, time in age_grid_filenames_and_times),
-            pybacktrack_time_step,
-            resolve_decimal_places_in_time(
-                decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
-            ),
+        pybacktrack_time_step = _checked_step_5_arguments(
+            rotation_model,
+            times=[time for _, time in age_grid_filenames_and_times],
+            output_directory=output_directory,
+            static_polygon_filename=static_polygon_filename,
+            present_day_age_grid_filename=present_day_age_grid_filename,
+            pybacktrack_kwargs=pybacktrack_kwargs,
+            decimal_places_in_time=decimal_places_in_time,
         )
 
     # Forward the caller's value unresolved to each step, so that when it is None each

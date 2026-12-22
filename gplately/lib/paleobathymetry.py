@@ -108,6 +108,17 @@ def _load_richards_table(richards_table_filename=None):
     return _richards_table_cache[path]
 
 
+def _age_depth_model_name(model):
+    """The name in :data:`AGE_DEPTH_MODELS` of `model`, which may be another spelling of it."""
+    model_name = _AGE_DEPTH_MODEL_ALIASES.get(str(model).strip().lower())
+    if model_name is None:
+        raise ValueError(
+            f"Unknown age-depth model {model!r}. Choose one of: "
+            + ", ".join(AGE_DEPTH_MODELS)
+        )
+    return model_name
+
+
 def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
     """Convert seafloor age to depth-to-basement using a thermal subsidence model.
 
@@ -153,9 +164,9 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
     depth = np.full(age.shape, np.nan, dtype="float64")
     valid = ~np.isnan(age)
 
-    key = _age_depth_model_key(model)
+    model_name = _age_depth_model_name(model)
 
-    if key == "gdh1":
+    if model_name == "gdh1":
         # Stein & Stein use the square-root formula for t < 20 Ma, and the exponential one from
         # 20 Ma on (pyBacktrack does the same). The two are 0.41 m apart at 20 Ma itself.
         neg = valid & (age < 0)
@@ -165,7 +176,7 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
         depth[young] = -(2600.0 + 365.0 * np.sqrt(age[young]))
         depth[old] = -(5651.0 - 2473.0 * np.exp(-0.0278 * age[old]))
 
-    elif key == "rhcw18":
+    elif model_name == "rhcw18":
         ages_tbl, depths_tbl = _load_richards_table(richards_table_filename)
         # Ages older than the table's range are held at its deepest value (np.interp's
         # default `right`); depths are negated to match this module's sign convention.
@@ -177,7 +188,7 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
         clamped_age = np.clip(age[valid], 0.0, None)
         depth[valid] = -1.0 * np.interp(clamped_age, ages_tbl, depths_tbl)
 
-    elif key == "parsons_sclater":
+    elif model_name == "parsons_sclater":
         neg = valid & (age < 0)
         young = valid & (age >= 0) & (age < 70)
         old = valid & (age >= 70)
@@ -198,54 +209,51 @@ def age_to_basement_depth(age, model="gdh1", richards_table_filename=None):
     return depth
 
 
-def _age_depth_model_key(model):
-    """The name in :data:`AGE_DEPTH_MODELS` that `model` (a name or an alias) stands for."""
-    key = _AGE_DEPTH_MODEL_ALIASES.get(str(model).strip().lower())
-    if key is None:
-        raise ValueError(
-            f"Unknown age-depth model {model!r}. Choose one of: "
-            + ", ".join(AGE_DEPTH_MODELS)
-        )
-    return key
+def _age_to_basement_depth_scalar(age, model="gdh1", richards_table_filename=None):
+    """:func:`age_to_basement_depth` for one age: a float in, and the same value out as a
+    float, without the arrays.
 
-
-def _basement_depth_of_one_age(age, key, richards_table_filename=None):
-    """:func:`age_to_basement_depth` for one age (a float) and a model's name in
-    :data:`AGE_DEPTH_MODELS`, positive downwards: the same value, without the arrays.
-
-    For a caller that converts one age at a time, millions of times (pyBacktrack, in Step
-    5), where building an array for each costs several times the conversion. The same
-    expressions as the array code, evaluated by the same NumPy functions on a NumPy scalar
-    (not the `math` module's, whose `exp` and `sin` can differ from NumPy's in the last
-    bit), so that the two agree exactly: a test compares them. Keep the two in step.
+    For a caller that converts one age at a time, millions of times (pyBacktrack 1.5, in
+    Step 5), where building an array for each costs many times the conversion. The same
+    expressions as :func:`age_to_basement_depth`'s, branch for branch, evaluated by the same
+    NumPy functions on a NumPy scalar (not the `math` module's, whose `exp` and `sin` can
+    differ from NumPy's in the last bit), so that the two agree exactly: a test compares
+    them. Keep the two in step. (To be removed once pyBacktrack takes arrays of ages: see
+    ``gplately/grids/pybacktrack_paleobathymetry.py``.)
     """
+    # (One of the names itself is not looked up again, at every call.)
+    model_name = model if model in AGE_DEPTH_MODELS else _age_depth_model_name(model)
     if age != age:  # NaN
         return age
-    if key == "gdh1":
+
+    if model_name == "gdh1":
         if age < 0:
-            return 2600.0
+            return -2600.0
         if age < 20:
-            return 2600.0 + 365.0 * float(np.sqrt(np.float64(age)))
-        return 5651.0 - 2473.0 * float(np.exp(np.float64(-0.0278 * age)))
-    if key == "rhcw18":
+            return -(2600.0 + 365.0 * float(np.sqrt(np.float64(age))))
+        return -(5651.0 - 2473.0 * float(np.exp(np.float64(-0.0278 * age))))
+
+    if model_name == "rhcw18":
         ages_tbl, depths_tbl = _load_richards_table(richards_table_filename)
-        return float(np.interp(age if age > 0.0 else 0.0, ages_tbl, depths_tbl))
-    if key == "parsons_sclater":
+        return -1.0 * float(np.interp(age if age > 0.0 else 0.0, ages_tbl, depths_tbl))
+
+    if model_name == "parsons_sclater":
         if age < 0:
-            return 2500.0
+            return -2500.0
         if age < 70:
-            return 2500.0 + 350.0 * float(np.sqrt(np.float64(age)))
-        return 6400.0 - 3200.0 * float(np.exp(np.float64(-age / 62.8)))
+            return -(2500.0 + 350.0 * float(np.sqrt(np.float64(age))))
+        return -(6400.0 - 3200.0 * float(np.exp(np.float64(-age / 62.8))))
+
     # crosby09
     if age < 0:
         return float("nan")
     if age <= 75:
-        return 2652.0 + 324.0 * float(np.sqrt(np.float64(age)))
+        return -(2652.0 + 324.0 * float(np.sqrt(np.float64(age))))
     if age <= 160:
-        return (
+        return -(
             5028.0 + 5.26 * age - 250.0 * float(np.sin(np.float64((age - 75.0) / 30.0)))
         )
-    return 5750.0
+    return -5750.0
 
 
 #: The published constants of the Dutkiewicz et al. (2017) relationship between seafloor age,

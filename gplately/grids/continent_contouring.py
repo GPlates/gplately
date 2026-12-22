@@ -241,19 +241,8 @@ def _generate_continent_contours(
     continent mask to return."""
     # Checked (and converted for the engine) before anything is loaded.
     _check_time_step(time_step)
-    unknown = sorted(set(contouring_options) - set(_CONTOUR_OPTIONS))
-    if unknown:
-        raise TypeError(
-            f"{', '.join(unknown)}: not among the contouring options, which are "
-            f"{', '.join(_CONTOUR_OPTIONS)}."
-        )
-    parameters = inspect.signature(generate_continent_contours).parameters
-    contourer_kwargs = _contourer_kwargs(
-        **{
-            name: contouring_options.get(name, parameters[name].default)
-            for name in _CONTOUR_OPTIONS
-        }
-    )
+    contourer_kwargs = _checked_contourer_kwargs(contouring_options)
+
     contour_features, continent_masks, _ = _contour_through_time(
         pygplates.RotationModel(
             rotation_model, default_anchor_plate_id=anchor_plate_id
@@ -276,6 +265,35 @@ def _generate_continent_contours(
         "continent_contour_features": contour_features,
         "continent_masks": continent_masks,
     }
+
+
+def _checked_contourer_kwargs(contouring_options):
+    """Check the contouring options given (a dict, by the names in ``_CONTOUR_OPTIONS``),
+    and return :class:`gplately.ContinentContouring`'s arguments for them.
+
+    Any option not given has generate_continent_contours()'s default. `_contourer_kwargs`
+    checks their values and converts them to the engine's units. Loads nothing.
+
+    Raises
+    ------
+    TypeError
+        If a name is not a contouring option, or a value is of the wrong type.
+    ValueError
+        If a value is not valid.
+    """
+    unknown = sorted(set(contouring_options) - set(_CONTOUR_OPTIONS))
+    if unknown:
+        raise TypeError(
+            f"{', '.join(unknown)}: not among the contouring options, which are "
+            f"{', '.join(_CONTOUR_OPTIONS)}."
+        )
+    defaults = inspect.signature(generate_continent_contours).parameters
+    return _contourer_kwargs(
+        **{
+            name: contouring_options.get(name, defaults[name].default)
+            for name in _CONTOUR_OPTIONS
+        }
+    )
 
 
 def _check_time_step(time_step):

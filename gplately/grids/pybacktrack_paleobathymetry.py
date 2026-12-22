@@ -60,8 +60,8 @@ from ._utils import (
     resolve_decimal_places_in_time,
 )
 from ..lib.paleobathymetry import (
-    _age_depth_model_key,
-    _basement_depth_of_one_age,
+    _age_depth_model_name,
+    _age_to_basement_depth_scalar,
     age_to_basement_depth,
 )
 
@@ -282,10 +282,9 @@ def _ocean_age_to_depth(age, age_depth_model, richards_table_filename):
     age (an age grid hardly repeats a value: 3.0 million distinct ones among Muller et al.
     (2019)'s 3.2 million ocean nodes at 0 Ma, so remembering results would not pay). So it
     converts one age without the array machinery of :func:`gplately.age_to_basement_depth`,
-    which costs several times the conversion itself -- to the same value, exactly.
-    `age_depth_model` is the model's own name (not an alias).
+    which costs many times the conversion itself -- to the same value, exactly.
     """
-    return _basement_depth_of_one_age(
+    return -_age_to_basement_depth_scalar(
         float(age), age_depth_model, richards_table_filename
     )
 
@@ -328,8 +327,9 @@ def ocean_age_to_depth_function(age_depth_model, richards_table_filename=None):
     )
     return functools.partial(
         _ocean_age_to_depth,
-        # Resolved once, here, not at every call.
-        age_depth_model=_age_depth_model_key(age_depth_model),
+        # The model's own name, found once, here: another spelling of it would be looked
+        # up at every call.
+        age_depth_model=_age_depth_model_name(age_depth_model),
         richards_table_filename=richards_table_filename,
     )
 
@@ -495,15 +495,12 @@ def merge_pybacktrack_paleobathymetry(
             f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
             "merge_pybacktrack_paleobathymetry() sets them itself, from its own parameters."
         )
-    _import_pybacktrack()
+    # A misspelt name would otherwise be pyBacktrack's TypeError, in its own process.
+    _check_pybacktrack_kwargs(_import_pybacktrack(), pybacktrack_kwargs)
 
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
     )
-
-    # (Imported again only for its signature: a misspelt name would otherwise be
-    # pyBacktrack's TypeError, in its own process.)
-    _check_pybacktrack_kwargs(_import_pybacktrack(), pybacktrack_kwargs)
 
     ocean_age_to_depth_model = ocean_age_to_depth_function(
         age_depth_model, richards_table_filename
@@ -622,6 +619,31 @@ def merge_pybacktrack_paleobathymetry(
             **pybacktrack_call_kwargs,
         )
 
+
+# -----------------------------------------------------------------------------------------
+# Work-arounds for pyBacktrack 1.5. The plan is to remove them when pyBacktrack 1.6 makes
+# them unnecessary (and GPlately requires it):
+#
+# * _pybacktrack_grid_spacing: pyBacktrack 1.5 takes floor(180 / spacing) + 1 latitudes, so
+#   a spacing a hair above a whole number of intervals loses it a row and a column. (1.6 is
+#   planned to refuse or round such a spacing.)
+# * _pybacktrack_times, _check_generated_times, _rounding_boundary_error,
+#   _check_pybacktrack_call_times and _check_pybacktrack_times: 1.5 is given a first time, a
+#   last time and an increment, and generates the times between, which can differ in their
+#   last bits from the times Step 4 named its grids for. (1.6 is planned to take the times
+#   themselves.)
+# * _pybacktrack_filename_format, _check_pybacktrack_filename_format and
+#   _literal_in_template: 1.5 fills in the time of a file prefix with str.format(), which
+#   reads every brace of the path. (1.6 is planned to substitute "${time}" and nothing
+#   else. _filename_template, which words messages, would then make its template itself.)
+# * _ocean_age_to_depth and ocean_age_to_depth_function, above, and
+#   gplately.lib.paleobathymetry._age_to_basement_depth_scalar: 1.5 converts one age at a
+#   time, with a function it is given or a model of its own, which are not all of
+#   GPlately's. (1.6 is planned to take arrays of ages, and to have the models.)
+#
+# _check_pybacktrack_kwargs, after them, is not one: it stays, to report a misspelt argument
+# before Steps 1-4 run.
+# -----------------------------------------------------------------------------------------
 
 # As pyBacktrack decides whether a file prefix is a template: "${time}", or "$time" followed
 # by a character that cannot continue a name.
