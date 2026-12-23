@@ -269,6 +269,10 @@ _LONGITUDE_LABELS = _with_capitalised_and_upper_case(
 _LATITUDE_LABELS = _with_capitalised_and_upper_case(
     ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
 )
+# And the names of its data variable.
+_Z_LABELS = _with_capitalised_and_upper_case(
+    ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
+)
 
 
 def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
@@ -334,16 +338,6 @@ def read_netcdf_grid(
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
 
-    # possible permutations of z
-    label_z = ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
-
-    # add capitalise and upper case permutations
-    label_z = (
-        label_z
-        + [label.capitalize() for label in label_z]
-        + [label.upper() for label in label_z]
-    )
-
     # open netCDF file and re-align from -180, 180 degrees
     with netCDF4.Dataset(filename, "r") as cdf:
         keys = cdf.variables.keys()
@@ -352,7 +346,7 @@ def read_netcdf_grid(
         if data_variable_name:
             key_z = data_variable_name
         else:
-            key_z = _find_label(keys, label_z)
+            key_z = _find_label(keys, _Z_LABELS)
         key_lon, key_lat = _netcdf_coordinate_names(
             cdf, x_dimension_name, y_dimension_name
         )
