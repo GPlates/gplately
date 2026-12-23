@@ -22,6 +22,7 @@ working with point data, and calculating plate velocities at specific geological
 
 import logging
 import numbers
+import os
 import warnings
 from typing import Union
 
@@ -1617,11 +1618,10 @@ class PlateReconstruction(object):
 
         if isinstance(continental_grid, Raster):
             graster = continental_grid
-        elif isinstance(continental_grid, str):
+        elif isinstance(continental_grid, (str, os.PathLike)):
             # Process the continental grid directory
             graster = Raster(
                 data=continental_grid,
-                realign=True,
                 time=float(time),
             )
         else:

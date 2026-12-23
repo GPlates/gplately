@@ -17,7 +17,7 @@
 - [ ] Improve seed point reconstruction in seafloor gridding ([#413](https://github.com/GPlates/gplately/pull/413)) — milestone: release 2.1 (still open/draft; depends on pyGPlates ≥ 1.1)
 - [ ] ~~Deform continental polygons in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)) — milestone: release 2.1 (still open/draft; depends on #413)~~ Not in this release.
 - [ ] Paleobathymetry workflow, ported from EarthByte's paleobathymetry workflows and their dependencies ([#448](https://github.com/GPlates/gplately/issues/448)) — the port is [#449](https://github.com/GPlates/gplately/pull/449), with follow-up work in [#457](https://github.com/GPlates/gplately/issues/457)
-- [ ] ~~Support regional raster reconstruction ([#417](https://github.com/GPlates/gplately/issues/417)) — several open design questions need to be answered~~ Not in this release.
+- [x] Support regional raster reconstruction ([#417](https://github.com/GPlates/gplately/issues/417))
 - [x] Create a new `plot` sub-folder and reorganise plotting code ([#409](https://github.com/GPlates/gplately/issues/409)) — decision needed; backward compatibility via re-exports required
 - [x] Fix `PlateModel.__getstate__` `KeyError: 'executor'` during pickling ([#386](https://github.com/GPlates/gplately/issues/386)) — simple `pop(…, None)` fix in `plate_model_manager`; decide whether to fix upstream or work around in gplately
 - [x] Fix runtime error for incomplete pickle support ([#366](https://github.com/GPlates/gplately/issues/366))
@@ -59,6 +59,8 @@
 ### New Features (draft — to be expanded)
 
 * Raster reconstruction performance improvements.
+* `Raster.reconstruct()` works on any raster: global or regional ([#417](https://github.com/GPlates/gplately/issues/417)), gridline- or pixel-registered, on longitudes of -180 to 180 or 0 to 360, and with its rows in either order. A reconstructed regional raster covers the region its cells move to, at its own spacing, and is in one piece if that crosses the dateline (longitudes of 170 to 200, say). `Raster.rotate_reference_frames()` does the same, instead of filling the original region with the nearest values.
+* `write_netcdf_grid()` can be given the longitude of each column and the latitude of each row (`lons` and `lats`), which need not be evenly spaced. `Raster` samples and saves unevenly spaced rasters at their own coordinates.
 * New `Raster.from_points()` constructor (create a raster from scattered data points).
 * Enhanced `Raster.copy()` and `fill_value` handling.
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).
@@ -74,8 +76,15 @@
 * Fix incomplete pickle support runtime error ([#366](https://github.com/GPlates/gplately/issues/366)): fixed by pyGPlates 1.1, which GPlately now requires, so GPlately's workaround is removed. Pickling a `PlateReconstruction`, `PlotTopologies` or `ReconstructContinents` now keeps its feature collections (including features added or removed since it was created) rather than re-reading them from their files, which is also faster with pyGPlates 1.1; and copying a `PlateReconstruction` (eg, when a `Raster` is copied or clipped) no longer re-reads its files.
 * Grids are sampled at the right place whatever their extent and registration ([#505](https://github.com/GPlates/gplately/pull/505)): `sample_grid()` and `Raster.interpolate()` wrap in longitude only for a grid that spans the globe, never across a pole, and give NaN outside a regional grid (which was repeated over the globe). Integer grids sampled outside their extent give floating-point values, with NaN there, and interpolated integers are rounded to the nearest (they were cut off, often one too low).
 * `read_netcdf_grid()` returns NaN, rather than the file's fill value, under the mask of a floating-point grid ([#505](https://github.com/GPlates/gplately/pull/505)). It no longer adds a column at -180 to a pixel-registered grid on longitudes of 0 to 360 (it is now -179.5 to 179.5, say), and a regional grid across the dateline (100 to 200) keeps its longitudes rather than being split in two. Resampling a pixel-registered global grid as it is read gives another, rather than one with a gap at the dateline.
-* `gplately regrid` writes a grid with its own longitudes and latitudes. It labelled every grid as -180 to 180 and -90 to 90, which stretched regional and pixel-registered grids over the globe and turned grids stored north first upside down. A grid that is not evenly spaced is refused. The `-j` option works, `-d` leaves integers as they are, and the output directory is made if it does not exist.
-* `Raster.resample()` gives nodes outside a regional raster of integers no value (NaN, in floating-point data) rather than 0.
+* `gplately regrid` writes a grid with its own longitudes and latitudes. It labelled every grid as -180 to 180 and -90 to 90, which stretched regional and pixel-registered grids over the globe and turned grids stored north first upside down. The `-j` option works, `-d` leaves integers as they are, and the output directory is made if it does not exist.
+* `Raster.resample()`, `Raster.interp()` and `Raster.query()` give points outside a regional raster of integers no value (NaN, in floating-point data) rather than 0.
+* The plate that each node of a raster is on was looked up as much as half a cell from the node, by `Raster.reconstruct()`, `Raster.clip_by_polygons()`, `rasterise()` and `reconstruct_grid()`. So some nodes along plate boundaries change, and so can the continent masks of `TopologySeafloorGrid`.
+* `Raster.plot()` draws each node where it is, rather than up to half a cell away.
+* Setting `Raster.time` reconstructs the raster: it only changed the time.
+* `Raster.clip_by_extent()` returns the right coordinates for rasters that do not start at -180 and -90.
+* `Raster(filename, resample=..., resize=...)` does so: both were ignored for a file.
+* Resampling or resizing a pixel-registered global `Raster` gives another, rather than one with a gap at the dateline and the poles.
+* `PlateReconstruction.total_continental_arc_length()` accepts a filename again, and `reconstruct_grid()` takes the coordinates of a file from the file.
 
 ### Other Changes
 

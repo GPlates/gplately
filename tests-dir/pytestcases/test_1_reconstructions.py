@@ -1,3 +1,5 @@
+import pathlib
+
 import numpy as np
 import pytest
 from conftest import gplately_plate_reconstruction_object as model
@@ -146,6 +148,35 @@ def test_pygplates_ridge_length(time, model):
 
 
 # TOTAL CONTINENTAL ARC LENGTHS AT 0 AND 100 MA
+def test_cont_arc_length_of_a_file(model, muller_2019_model, tmp_path):
+    """A continental grid can be given as a filename, which was a TypeError. And its extent is
+    the file's: this one is pixel-registered on longitudes of 0 to 360."""
+    agegrid = gplately.Raster(muller_2019_model.get_raster("AgeGrids", 0))
+    lengths = []
+    for lons, lats in (
+        (np.arange(-180.0, 180.1, 0.5), np.arange(-90.0, 90.1, 0.5)),
+        (np.arange(0.25, 360.0, 0.5), np.arange(-89.75, 90.0, 0.5)),
+    ):
+        continental_grid = np.isnan(agegrid.query(lons, lats, pointwise=False))
+        filename = str(tmp_path / f"continents_{lons[0]}.nc")
+        gplately.write_netcdf_grid(
+            filename, continental_grid.astype(float), lons=lons, lats=lats
+        )
+        for grid in (filename, pathlib.Path(filename)):
+            lengths.append(
+                model.total_continental_arc_length(0, grid, 281, ignore_warnings=True)
+            )
+        if lons[0] == -180.0:
+            # As an array, which is taken to be this one's extent.
+            lengths.append(
+                model.total_continental_arc_length(
+                    0, continental_grid.astype(float), 281, ignore_warnings=True
+                )
+            )
+    assert lengths[0] == lengths[1] == lengths[2] > 40000
+    assert lengths[3] == lengths[4] == pytest.approx(lengths[0], rel=0.03)
+
+
 @pytest.mark.parametrize("time", reconstruction_times)
 def test_cont_arc_length(time, model, muller_2019_model):
     agegrid_path = muller_2019_model.get_raster("AgeGrids", time)
