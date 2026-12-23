@@ -20,14 +20,14 @@
 'generate-continent-contours' contours them; 'generate-passive-margins' does so for their
 passive margins, and 'generate-distance-grids' and 'paleobathymetry' as part of Step 2. Their
 defaults are the library's. Also the arguments of 'generate-continent-contours', which
-'generate-passive-margins' builds on (`_add_contouring_command_arguments`): passive margins build
-on continent contouring, so neither command imports the other's module.
+'generate-passive-margins' builds on (`_add_contouring_command_arguments`): passive margins
+build on continent contouring, so neither command imports the other's module.
 """
 
 import inspect
 import logging
 
-from ..grids.continent_contouring import buffer_and_gap_ramp
+from ..grids.continent_contouring import continent_contouring_buffer_and_gap_ramp
 from ..grids.passive_margins import (
     _checked_contouring_options,
     generate_passive_margins,
@@ -80,7 +80,8 @@ _PASSIVE_MARGIN_FLAGS = [
     ),
 ]
 
-# The --ramp-* options: flag, destination (and buffer_and_gap_ramp() parameter), help.
+# The --ramp-* options: flag, destination (and continent_contouring_buffer_and_gap_ramp()
+# parameter), help.
 _RAMP_OPTIONS = [
     (
         "--ramp-pre-pangea-time",
@@ -154,7 +155,7 @@ def _add_contouring_arguments(group, *, optional=False):
         action="store_true",
         dest="buffer_and_gap_ramp",
         help="instead, a buffer/gap distance that ramps down through Pangea's assembly, "
-        "for deep-time runs (simple_paleobathymetry's buffer_and_gap_mode: ramp): see the "
+        "for deep-time runs (gplately.continent_contouring_buffer_and_gap_ramp()): see the "
         "--ramp-* options for its values",
     )
     for flag, dest, help_text in _RAMP_OPTIONS:
@@ -168,7 +169,7 @@ def _add_contouring_arguments(group, *, optional=False):
             default=None,
             dest=dest,
             help=f"with --buffer-and-gap-ramp, {help_text}; default: "
-            f"{_default(buffer_and_gap_ramp, dest):g}",
+            f"{_default(continent_contouring_buffer_and_gap_ramp, dest):g}",
         )
 
 
@@ -239,7 +240,7 @@ def _buffer_and_gap(args):
                 )
             )
         return args.buffer_and_gap_km
-    return buffer_and_gap_ramp(**ramp_values)
+    return continent_contouring_buffer_and_gap_ramp(**ramp_values)
 
 
 def _resolve_continent_files(args, plate_model):
@@ -296,9 +297,8 @@ def _add_contouring_command_arguments(cmd):
         time_step_help="spacing (Myr) of the times to contour, between --min-time and "
         "--max-time; default: 1. Each time's features are valid for its time step",
         decimal_places_help="decimal places of the reconstruction time in the continent "
-        "masks' filenames; default: 0, which reproduces the original workflow's names. "
-        "Raise it when using a fractional time step, otherwise consecutive times share a "
-        "filename and only the last is kept",
+        "masks' filenames; default: 0. Raise it when using a fractional time step: times "
+        "that would share a filename are refused",
     )
     _add_anchor_plate_argument(cmd)
     contouring = cmd.add_argument_group("continent contouring")

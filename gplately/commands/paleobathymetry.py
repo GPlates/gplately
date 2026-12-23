@@ -22,7 +22,7 @@ import tempfile
 
 import pygplates
 
-from ..grids.simple_paleobathymetry import simple_paleobathymetry
+from ..grids.paleobathymetry import generate_paleobathymetry_grids
 from ..lib.paleobathymetry import AGE_DEPTH_MODELS
 from ._common_args import _add_age_grid_arguments, _resolve_age_grid_filenames_and_times
 from ._contouring_args import _contouring_options_given
@@ -134,7 +134,7 @@ def _run_paleobathymetry_in(args, scratch_dir):
             present_day_age_grid_filename=present_day_age_grid_filename,
         )
 
-    simple_paleobathymetry(
+    generate_paleobathymetry_grids(
         rotation_model=rotation_files,
         age_grid_filenames_and_times=age_grid_filenames_and_times,
         age_depth_model=args.age_depth_model,
@@ -184,7 +184,7 @@ def add_parser(parser):
     cmd = parser.add_parser(
         "paleobathymetry",
         aliases=("pb",),
-        help="Run the simple_paleobathymetry workflow (Steps 1-4, optionally 5) end to end.",
+        help="Generate paleobathymetry grids from seafloor-age grids (Steps 1-4, optionally 5).",
         add_help=True,
         description=(
             "Reconstruct paleobathymetry of ocean crust from a seafloor-age grid: age -> "
@@ -192,10 +192,10 @@ def add_parser(parser):
             "(Step 2), predicted sediment thickness (Step 3), and isostatically-compensated "
             "paleobathymetry (Step 4). Optionally (--pybacktrack) also merge in pyBacktrack's "
             "present-day paleobathymetry (Step 5) to also cover submerged continental crust "
-            "and crust that has since subducted. A port of EarthByte's simple_paleobathymetry "
-            "workflow; see gplately.simple_paleobathymetry() for the Python API. Step 2 "
-            "routes distances around continents by default, as the original workflow "
-            "does; pass --no-route-around-continents for straight-line great-circle "
+            "and crust that has since subducted. See "
+            "gplately.generate_paleobathymetry_grids() for the Python API. Step 2 "
+            "routes distances around continents by default; pass "
+            "--no-route-around-continents for straight-line great-circle "
             "distances. For deep time, --contour-continents measures to the passive margins "
             "of continents contoured through time (see 'continent contouring' below).\n\n"
             "Example usage:\n"

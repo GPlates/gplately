@@ -84,9 +84,8 @@ def add_parser(parser):
         description=(
             "For each time, contour continental polygons into continents (gplately's "
             "ContinentContouring engine), then split each contour into passive-margin "
-            "segments by removing the parts close to a subduction zone. A port of "
-            "EarthByte's simple_paleobathymetry generate_continent_contours.py (its "
-            "defaults differ from continent-contouring's create_passive_margins.py).\n\n"
+            "segments by removing the parts close to a subduction zone. The defaults "
+            "differ from continent-contouring's create_passive_margins.py.\n\n"
             "Example usage:\n"
             "    gplately gpm output_dir -m muller2025 -e 0 -s 100\n"
         ),

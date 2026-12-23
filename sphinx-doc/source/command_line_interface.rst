@@ -167,7 +167,7 @@ Generate seafloor age grids for a plate reconstruction model.
 paleobathymetry (pb)
 ---------------------
 
-Run the *simple_paleobathymetry* workflow end to end: seafloor age → basement depth (Step 1),
+Generate paleobathymetry grids from seafloor-age grids: seafloor age → basement depth (Step 1),
 distance to the nearest passive continental margin (Step 2), predicted sediment thickness (Step 3),
 and isostatically-compensated paleobathymetry (Step 4). Optionally also merges in pyBacktrack's
 present-day paleobathymetry (Step 5) to cover submerged continental crust and crust that has since
@@ -179,17 +179,16 @@ subducted.
 
    $ gplately pb output -m muller2025 -e 0 -s 10
 
-The grids are at 0.1 degrees (``-r/--grid-spacing``), as in the original workflow; Step 2
+The grids are at 0.1 degrees (``-r/--grid-spacing``); Step 2
 computes distances at 0.5 degrees (``--internal-grid-spacing``) and filters them up to that.
 Both spacings must divide 180 degrees into a whole number of intervals.
 
 Distances are measured to passive continental margins. Unless ``--proximity-features`` gives
 them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that
-the original workflow uses by default, which GPlately ships (Müller et al., 2016, made compatible
-with Zahirovic et al., 2022). ``--proximity-feature-types`` restricts the proximity features to
+GPlately ships (Müller et al., 2016, made compatible with Zahirovic et al., 2022). ``--proximity-feature-types`` restricts the proximity features to
 some feature types (``gpml:PassiveContinentalBoundary``, say, for a file that also has isochrons).
 
-Distances route around continents by default, as in the original workflow, taking the
+Distances route around continents by default, taking the
 continent geometries from the plate model's Coastlines layer (or from
 ``--continent-obstacles``). Pass ``--no-route-around-continents`` for straight-line
 great-circle distances, which are much faster but are not what the workflow computes.
@@ -307,8 +306,8 @@ a memory limit, as ``gplately paleobathymetry`` does.
    $ gplately gpm output -m muller2025 -e 0 -s 100
 
 For deep time, ``--buffer-and-gap-ramp`` expands each contoured continent by a distance that
-ramps down through Pangea's assembly (the original workflow's opt-in ramp: 2.5 degrees before
-300 Ma, down to 0 by 250 Ma, less for small continents), which the ``--ramp-*`` options adjust.
+ramps down through Pangea's assembly (2.5 degrees before 300 Ma, down to 0 by 250 Ma, less for
+small continents, as ``TopologySeafloorGrid`` ramps it), which the ``--ramp-*`` options adjust.
 
 👉 contour continents back to 400 Ma with the ramp
 

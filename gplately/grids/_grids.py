@@ -905,6 +905,33 @@ def sample_grid(
     return interpolated
 
 
+def _sample_age_grid(lon, lat, age_grid, grid_lon, grid_lat):
+    """Sample a seafloor-age grid (with 1-D axes `grid_lon`, `grid_lat`) at points.
+
+    Linearly, and where that gives no age because a neighbouring node has none, at the
+    nearest node. Linear interpolation alone loses the ocean points beside the continents
+    (wherever the age grid has no age, submerged continental crust included) -- even at the
+    age grid's own nodes, where rounding in the points' coordinates can bring a
+    neighbouring node into the interpolation (about 0.8% of the ocean at 0.1 degrees). With
+    the nearest node there, a point has an age wherever its nearest node does: the ocean that
+    Step 2's filter writes distances for, so Steps 1, 3 and 4 cover the same points.
+    """
+    # First/last coordinates, not min/max: a descending latitude axis must keep its sign,
+    # since that is how sample_grid() knows the row order of the grid.
+    extent = (
+        float(grid_lon[0]),
+        float(grid_lon[-1]),
+        float(grid_lat[0]),
+        float(grid_lat[-1]),
+    )
+    ages = sample_grid(lon, lat, age_grid, method="linear", extent=extent)
+    no_age = ~np.isfinite(ages)
+    if no_age.any():
+        nearest_ages = sample_grid(lon, lat, age_grid, method="nearest", extent=extent)
+        ages = np.where(no_age, nearest_ages, ages)
+    return ages
+
+
 def reconstruct_grid(
     grid,
     partitioning_features,

@@ -108,7 +108,7 @@ def _add_parallel_arguments(cmd):
 
 
 def _time_range(min_time, max_time, time_step):
-    """The times from min_time to max_time, time_step apart, as the original workflows'
+    """The times from min_time to max_time, time_step apart, as
     ``range(min_time, max_time + 1, time_step)`` gives them, but for fractional values too.
 
     --min-time/--max-time/--time-step are all floats on the CLI, so truncating them to int
@@ -260,9 +260,9 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         "time must be a multiple of (so a fractional step below 1 Myr needs "
         "--time-increment set to match)",
         decimal_places_help="decimal places of the reconstruction time in output "
-        "filenames; by default 1 for the mean-distance grids and 0 for all the others, "
-        "which reproduces the original workflows' names. Raise it when using a fractional "
-        "time step, otherwise consecutive times share a filename and only the last is kept",
+        "filenames; by default 1 for the mean-distance grids and 0 for all the others (as "
+        "the workflows these were ported from name them). Raise it when using a fractional "
+        "time step: times that would share a filename are refused",
     )
     cmd.add_argument(
         "-r",
@@ -273,6 +273,6 @@ def _add_age_grid_arguments(cmd, grid_spacing_help=None):
         dest="grid_spacing",
         help=grid_spacing_help
         or "spacing (degrees) of the output grids, which must divide 180 degrees into a "
-        "whole number of intervals; default: 0.1, the original workflow's output spacing",
+        "whole number of intervals; default: 0.1, the spacing of GPlately's age grids",
     )
     _add_anchor_plate_argument(cmd)

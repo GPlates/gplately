@@ -18,13 +18,12 @@
 """Predicted sediment-thickness grids for ocean crust (Step 3 of the paleobathymetry workflow).
 
 A port of the grid-level driver in EarthByte's `predicting-sediment-thickness
-<https://github.com/EarthByte/predicting-sediment-thickness>`__ (``predict_sediment_thickness.py``),
-used by both that repository's own workflow and by `simple_paleobathymetry
-<https://github.com/EarthByte/simple_paleobathymetry>`__'s Step 3 (see `gplately#444
+<https://github.com/EarthByte/predicting-sediment-thickness>`__
+(``predict_sediment_thickness.py``; see `gplately#444
 <https://github.com/GPlates/gplately/issues/444>`__).
 
 * :func:`generate_sediment_thickness_grids` -- combine a seafloor-age grid with the distance
-  grid from :func:`gplately.generate_distance_grids` (Step 2, in
+  grid from :func:`gplately.generate_passive_margin_distance_grids` (Step 2, in
   :mod:`gplately.grids.distance_grids`) into a predicted sediment-thickness grid, via
   :func:`gplately.dutkiewicz_2017_sediment_thickness`.
 """
@@ -33,7 +32,7 @@ import os
 
 import numpy as np
 
-from ._grids import read_netcdf_grid, sample_grid, write_netcdf_grid
+from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
@@ -66,9 +65,10 @@ def generate_sediment_thickness_grids(
     Parameters
     ----------
     age_grid_filenames_and_times : sequence of (str, float)
-        ``(age_grid_filename, time)`` pairs, as passed to :func:`generate_distance_grids`.
+        ``(age_grid_filename, time)`` pairs, as passed to
+        :func:`generate_passive_margin_distance_grids`.
     distance_grids : dict
-        The return value of :func:`generate_distance_grids`: maps time to a
+        The return value of :func:`generate_passive_margin_distance_grids`: maps time to a
         ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
         filename of a distance grid (with ``return_grids=False``), on the grid that the output
         sediment-thickness grid will also be on. A file is read when its time comes, so only
@@ -123,7 +123,7 @@ def generate_sediment_thickness_grids(
             raise KeyError(
                 f"No distance grid for time {time} (age grid {age_grid_filename!r}); "
                 "either a different age_grid_filenames_and_times was passed to "
-                "generate_distance_grids, or it skipped this age grid because none of the "
+                "generate_passive_margin_distance_grids, or it skipped this age grid because none of the "
                 "input points fell inside it (check the log for a warning)."
             )
         if isinstance(distance_grids[time], (str, os.PathLike)):
@@ -153,25 +153,13 @@ def generate_sediment_thickness_grids(
 
 
 def _sample_ages_on_grid(age_grid_filename, lon, lat):
-    """Sample an age grid (linearly) at every node of the grid with 1-D axes `lon`, `lat`."""
+    """Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or
+    at the nearest node beside the continents: see `_sample_age_grid()`)."""
     age_grid, grid_lon, grid_lat = read_netcdf_grid(
         age_grid_filename, return_grids=True
     )
     lon_2d, lat_2d = np.meshgrid(lon, lat)
-    return sample_grid(
-        lon_2d,
-        lat_2d,
-        age_grid,
-        method="linear",
-        # First/last coordinates, not min/max: a descending latitude axis must keep its
-        # sign, since that is how sample_grid() knows the row order of the grid.
-        extent=(
-            float(grid_lon[0]),
-            float(grid_lon[-1]),
-            float(grid_lat[0]),
-            float(grid_lat[-1]),
-        ),
-    )
+    return _sample_age_grid(lon_2d, lat_2d, age_grid, grid_lon, grid_lat)
 
 
 def _sediment_thickness_filename(time, decimal_places_in_time):

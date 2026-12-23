@@ -58,24 +58,20 @@ from .lib.paleobathymetry import (
     age_to_basement_depth,
     dutkiewicz_2017_sediment_thickness,
     sediment_isostatic_correction,
-    paleobathymetry,
+    add_sediment_to_basement_depth,
 )
-from .grids.simple_paleobathymetry import simple_paleobathymetry
+from .grids.paleobathymetry import generate_paleobathymetry_grids
 from .grids.distance_grids import (
     PRESENT_DAY_PASSIVE_MARGINS_FILENAME,
-    generate_input_points_grid,
-    generate_distance_grids,
+    generate_passive_margin_distance_grids,
 )
 from .grids.sediment_thickness import generate_sediment_thickness_grids
 from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
 from .grids.continent_contouring import (
-    buffer_and_gap_ramp,
+    continent_contouring_buffer_and_gap_ramp,
     generate_continent_contours,
 )
-from .grids.passive_margins import (
-    passive_margin_polylines,
-    generate_passive_margins,
-)
+from .grids.passive_margins import generate_passive_margins
 from .grids import (
     read_netcdf_grid,
     write_netcdf_grid,
@@ -181,17 +177,15 @@ __all__ = [
     "get_gplot",
     # paleobathymetry workflow (steps 1-5)
     "age_to_basement_depth",
-    "generate_input_points_grid",
-    "generate_distance_grids",
+    "generate_passive_margin_distance_grids",
     "generate_continent_contours",
     "generate_passive_margins",
-    "buffer_and_gap_ramp",
-    "passive_margin_polylines",
+    "continent_contouring_buffer_and_gap_ramp",
     "generate_sediment_thickness_grids",
     "dutkiewicz_2017_sediment_thickness",
     "sediment_isostatic_correction",
-    "paleobathymetry",
-    "simple_paleobathymetry",
+    "add_sediment_to_basement_depth",
+    "generate_paleobathymetry_grids",
     "merge_pybacktrack_paleobathymetry",
     # constants
     "EARTH_RADIUS",
