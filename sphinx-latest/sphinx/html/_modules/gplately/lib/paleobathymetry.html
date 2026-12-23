@@ -102,14 +102,14 @@
 
 <span class="sd">"""The physics of paleobathymetry: array-to-array conversions, with no grids or plate model.</span>
 
-<span class="sd">These are the formulas EarthByte's `simple_paleobathymetry</span>
-<span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ workflow applies cell by cell (its</span>
-<span class="sd">README has the full derivation and references). Paleobathymetry is computed as::</span>
+<span class="sd">These are the formulas the paleobathymetry workflow</span>
+<span class="sd">(:func:`gplately.generate_paleobathymetry_grids`) applies cell by cell; each function's</span>
+<span class="sd">docstring gives its references. Paleobathymetry is computed as::</span>
 
 <span class="sd">    paleobathymetry = basement_depth + sediment_thickness - isostatic_correction</span>
 
 <span class="sd">* :func:`age_to_basement_depth` -- seafloor age -&gt; depth to igneous basement (thermal</span>
-<span class="sd">  subsidence; the *simple_paleobathymetry* workflow's Step 1).</span>
+<span class="sd">  subsidence; Step 1).</span>
 <span class="sd">* :func:`dutkiewicz_2017_sediment_thickness` -- seafloor age + distance to the nearest</span>
 <span class="sd">  passive continental margin -&gt; predicted compacted sediment thickness (Dutkiewicz et al.,</span>
 <span class="sd">  2017; Step 3).</span>
@@ -117,7 +117,8 @@
 <span class="sd">  and sediment thickness into paleobathymetry, correcting for sediment loading (Sykes, 1996;</span>
 <span class="sd">  Step 4).</span>
 
-<span class="sd">The workflow that builds the grids these are applied to is :func:`gplately.simple_paleobathymetry`.</span>
+<span class="sd">The workflow that builds the grids these are applied to is</span>
+<span class="sd">:func:`gplately.generate_paleobathymetry_grids`.</span>
 <span class="sd">"""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
@@ -131,7 +132,7 @@
     <span class="s2">"age_to_basement_depth"</span><span class="p">,</span>
     <span class="s2">"dutkiewicz_2017_sediment_thickness"</span><span class="p">,</span>
     <span class="s2">"sediment_isostatic_correction"</span><span class="p">,</span>
-    <span class="s2">"paleobathymetry"</span><span class="p">,</span>
+    <span class="s2">"add_sediment_to_basement_depth"</span><span class="p">,</span>
 <span class="p">]</span>
 
 
@@ -193,8 +194,8 @@
 <span class="sd">    model : str, default: "gdh1"</span>
 <span class="sd">        One of ``"gdh1"`` (Stein &amp; Stein, 1992), ``"rhcw18"`` (Richards, Hoggard, Cowton &amp;</span>
 <span class="sd">        White, 2018), ``"parsons_sclater"`` (Parsons &amp; Sclater, 1977) or ``"crosby09"``</span>
-<span class="sd">        (Crosby, McKenzie &amp; Sclater, 2009); see :data:`AGE_DEPTH_MODELS`. Common alternative</span>
-<span class="sd">        spellings are also accepted.</span>
+<span class="sd">        (Crosby &amp; McKenzie, 2009; see also Crosby, McKenzie &amp; Sclater, 2006); see</span>
+<span class="sd">        :data:`AGE_DEPTH_MODELS`. Common alternative spellings are also accepted.</span>
 <span class="sd">    richards_table_filename : str, optional</span>
 <span class="sd">        Path to the two-column (age Ma, depth m) age-depth lookup table used by the</span>
 <span class="sd">        ``"rhcw18"`` model. Defaults to the table shipped with GPlately (the RHCW18 preferred</span>
@@ -294,7 +295,7 @@
 <span class="c1">#: (*simple_paleobathymetry*'s README describes the same constants as metres, which appears to</span>
 <span class="c1">#: be a documentation error: see `gplately#444</span>
 <span class="c1">#: &lt;https://github.com/GPlates/gplately/issues/444&gt;`__.) They are also the defaults of</span>
-<span class="c1">#: EarthByte's predicting-sediment-thickness and simple_paleobathymetry workflows.</span>
+<span class="c1">#: EarthByte's predicting-sediment-thickness.</span>
 <span class="c1">#:</span>
 <span class="c1">#: Dutkiewicz, A., Müller, R.D., Wang, X., O'Callaghan, S., Cannon, J. &amp; Wright, N.M. (2017).</span>
 <span class="c1">#: Predicting sediment thickness on vanished ocean crust since 200 Ma. *Geochemistry,</span>
@@ -359,7 +360,7 @@
 <span class="sd">        Distance to the nearest passive continental margin, in kilometres -- typically the</span>
 <span class="sd">        *lifetime-mean* distance of each point of ocean floor to the nearest passive margin,</span>
 <span class="sd">        as it drifted from the ridge to its current position (computed by</span>
-<span class="sd">        :func:`gplately.generate_distance_grids`).</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids`).</span>
 <span class="sd">    mean_age : float, optional</span>
 <span class="sd">        The mean seafloor age (Ma) that standardises the ages. Defaults to the published value</span>
 <span class="sd">        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).</span>
@@ -379,8 +380,9 @@
 <span class="sd">        multiplies).</span>
 <span class="sd">    max_age : float or None, optional</span>
 <span class="sd">        An age above this (Ma) is clamped to it before standardising, since the fit is only</span>
-<span class="sd">        meaningful within the range it was fitted over. ``None`` does not clamp ages. Defaults</span>
-<span class="sd">        to the published value (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).</span>
+<span class="sd">        meaningful within the range it was fitted over. ``None`` does not clamp ages.</span>
+<span class="sd">        Defaults to the published value</span>
+<span class="sd">        (:data:`~gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS`).</span>
 <span class="sd">    max_distance_km : float or None, optional</span>
 <span class="sd">        A distance above this (km) is clamped to it, likewise. ``None`` does not clamp</span>
 <span class="sd">        distances. Defaults to the published value</span>
@@ -460,23 +462,26 @@
 
 
 
-<div class="viewcode-block" id="paleobathymetry">
-<a class="viewcode-back" href="../../../generated/gplately.paleobathymetry.html#gplately.paleobathymetry">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">paleobathymetry</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">):</span>
+<div class="viewcode-block" id="add_sediment_to_basement_depth">
+<a class="viewcode-back" href="../../../generated/gplately.add_sediment_to_basement_depth.html#gplately.add_sediment_to_basement_depth">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">add_sediment_to_basement_depth</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Combine basement depth and sediment thickness into isostatically-compensated paleobathymetry.</span>
 
 <span class="sd">    ``paleobathymetry = basement_depth + sediment_thickness - isostatic_correction`` (see</span>
 <span class="sd">    :func:`sediment_isostatic_correction`). This describes oceanic crust only -- crust whose</span>
 <span class="sd">    age is defined in the seafloor-age grid that ``basement_depth_m`` was derived from (see</span>
 <span class="sd">    :func:`age_to_basement_depth`); it does not cover submerged continental crust or crust that</span>
-<span class="sd">    has since subducted (Step 5, :func:`gplately.merge_pybacktrack_paleobathymetry`, adds those).</span>
+<span class="sd">    has since subducted (Step 5, :func:`gplately.merge_pybacktrack_paleobathymetry`, adds</span>
+<span class="sd">    those).</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    basement_depth_m : array_like</span>
-<span class="sd">        Depth to igneous basement in metres, negative downwards (:func:`age_to_basement_depth`).</span>
+<span class="sd">        Depth to igneous basement in metres, negative downwards</span>
+<span class="sd">        (:func:`age_to_basement_depth`).</span>
 <span class="sd">    sediment_thickness_m : array_like</span>
-<span class="sd">        Sediment thickness in metres, positive (e.g. :func:`dutkiewicz_2017_sediment_thickness`).</span>
+<span class="sd">        Sediment thickness in metres, positive (e.g.</span>
+<span class="sd">        :func:`dutkiewicz_2017_sediment_thickness`).</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>

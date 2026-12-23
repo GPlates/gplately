@@ -262,7 +262,7 @@ And you can also run <code class="docutils literal notranslate"><span class="pre
 </section>
 <section id="paleobathymetry-pb">
 <h2><a class="toc-backref" href="#id6" role="doc-backlink">paleobathymetry (pb)</a><a class="headerlink" href="#paleobathymetry-pb" title="Link to this heading"></a></h2>
-<p>Run the <em>simple_paleobathymetry</em> workflow end to end: seafloor age → basement depth (Step 1),
+<p>Generate paleobathymetry grids from seafloor-age grids: seafloor age → basement depth (Step 1),
 distance to the nearest passive continental margin (Step 2), predicted sediment thickness (Step 3),
 and isostatically-compensated paleobathymetry (Step 4). Optionally also merges in pyBacktrack’s
 present-day paleobathymetry (Step 5) to cover submerged continental crust and crust that has since
@@ -271,15 +271,14 @@ subducted.</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>pb<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>muller2025<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">10</span>
 </pre></div>
 </div>
-<p>The grids are at 0.1 degrees (<code class="docutils literal notranslate"><span class="pre">-r/--grid-spacing</span></code>), as in the original workflow; Step 2
+<p>The grids are at 0.1 degrees (<code class="docutils literal notranslate"><span class="pre">-r/--grid-spacing</span></code>); Step 2
 computes distances at 0.5 degrees (<code class="docutils literal notranslate"><span class="pre">--internal-grid-spacing</span></code>) and filters them up to that.
 Both spacings must divide 180 degrees into a whole number of intervals.</p>
 <p>Distances are measured to passive continental margins. Unless <code class="docutils literal notranslate"><span class="pre">--proximity-features</span></code> gives
 them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that
-the original workflow uses by default, which GPlately ships (Müller et al., 2016, made compatible
-with Zahirovic et al., 2022). <code class="docutils literal notranslate"><span class="pre">--proximity-feature-types</span></code> restricts the proximity features to
+GPlately ships (Müller et al., 2016, made compatible with Zahirovic et al., 2022). <code class="docutils literal notranslate"><span class="pre">--proximity-feature-types</span></code> restricts the proximity features to
 some feature types (<code class="docutils literal notranslate"><span class="pre">gpml:PassiveContinentalBoundary</span></code>, say, for a file that also has isochrons).</p>
-<p>Distances route around continents by default, as in the original workflow, taking the
+<p>Distances route around continents by default, taking the
 continent geometries from the plate model’s Coastlines layer (or from
 <code class="docutils literal notranslate"><span class="pre">--continent-obstacles</span></code>). Pass <code class="docutils literal notranslate"><span class="pre">--no-route-around-continents</span></code> for straight-line
 great-circle distances, which are much faster but are not what the workflow computes.</p>
@@ -373,8 +372,8 @@ a memory limit, as <code class="docutils literal notranslate"><span class="pre">
 </pre></div>
 </div>
 <p>For deep time, <code class="docutils literal notranslate"><span class="pre">--buffer-and-gap-ramp</span></code> expands each contoured continent by a distance that
-ramps down through Pangea’s assembly (the original workflow’s opt-in ramp: 2.5 degrees before
-300 Ma, down to 0 by 250 Ma, less for small continents), which the <code class="docutils literal notranslate"><span class="pre">--ramp-*</span></code> options adjust.</p>
+ramps down through Pangea’s assembly (2.5 degrees before 300 Ma, down to 0 by 250 Ma, less for
+small continents, as <code class="docutils literal notranslate"><span class="pre">TopologySeafloorGrid</span></code> ramps it), which the <code class="docutils literal notranslate"><span class="pre">--ramp-*</span></code> options adjust.</p>
 <p>👉 contour continents back to 400 Ma with the ramp</p>
 <div class="highlight-console notranslate"><div class="highlight"><pre><span></span><span class="gp">$ </span>gplately<span class="w"> </span>gpm<span class="w"> </span>output<span class="w"> </span>-m<span class="w"> </span>merdith2021<span class="w"> </span>-e<span class="w"> </span><span class="m">0</span><span class="w"> </span>-s<span class="w"> </span><span class="m">400</span><span class="w"> </span>--time-step<span class="w"> </span><span class="m">10</span><span class="w"> </span>--buffer-and-gap-ramp
 </pre></div>

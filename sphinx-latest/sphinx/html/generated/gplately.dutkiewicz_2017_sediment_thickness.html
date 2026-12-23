@@ -57,16 +57,14 @@
 <li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
 <li class="toctree-l1 current"><a class="reference internal" href="../functions.html">Functions</a><ul class="current">
 <li class="toctree-l2 current"><a class="reference internal" href="../functions.html#paleobathymetry">Paleobathymetry</a><ul class="current">
-<li class="toctree-l3"><a class="reference internal" href="gplately.simple_paleobathymetry.html">gplately.simple_paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_paleobathymetry_grids.html">gplately.generate_paleobathymetry_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html">gplately.generate_passive_margin_distance_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_continent_contours.html">gplately.generate_continent_contours</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.buffer_and_gap_ramp.html">gplately.buffer_and_gap_ramp</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.continent_contouring_buffer_and_gap_ramp.html">gplately.continent_contouring_buffer_and_gap_ramp</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_sediment_thickness_grids.html">gplately.generate_sediment_thickness_grids</a></li>
 <li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.dutkiewicz_2017_sediment_thickness</a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.dutkiewicz_2017_sediment_thickness"><code class="docutils literal notranslate"><span class="pre">dutkiewicz_2017_sediment_thickness()</span></code></a></li>
@@ -74,7 +72,7 @@
 </li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.add_sediment_to_basement_depth.html">gplately.add_sediment_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
 </ul>
 </li>
@@ -135,7 +133,7 @@ sediment-thickness dataset.</p>
 <li><p><strong>distance_to_margin_km</strong> (<em>array_like</em>) – Distance to the nearest passive continental margin, in kilometres – typically the
 <em>lifetime-mean</em> distance of each point of ocean floor to the nearest passive margin,
 as it drifted from the ridge to its current position (computed by
-<a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>).</p></li>
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>).</p></li>
 <li><p><strong>mean_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The mean seafloor age (Ma) that standardises the ages. Defaults to the published value
 (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
 <li><p><strong>mean_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The mean distance (km) that standardises the distances. Defaults to the published value
@@ -149,8 +147,9 @@ Default to the published values
 (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>, which says what each
 multiplies).</p></li>
 <li><p><strong>max_age</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>optional</em>) – An age above this (Ma) is clamped to it before standardising, since the fit is only
-meaningful within the range it was fitted over. <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp ages. Defaults
-to the published value (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
+meaningful within the range it was fitted over. <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp ages.
+Defaults to the published value
+(<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>
 <li><p><strong>max_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>optional</em>) – A distance above this (km) is clamped to it, likewise. <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp
 distances. Defaults to the published value
 (<a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html#gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS" title="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS"><code class="xref py py-data docutils literal notranslate"><span class="pre">DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</span></code></a>).</p></li>

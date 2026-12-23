@@ -5,7 +5,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>gplately.grids.simple_paleobathymetry &mdash; gplately 2.1.0rc0 documentation</title>
+  <title>gplately.grids.paleobathymetry &mdash; gplately 2.1.0rc0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="../../../_static/css/theme.css?v=9edc463e" />
 
@@ -73,7 +73,7 @@
   <ul class="wy-breadcrumbs">
       <li><a href="../../../index.html" class="icon icon-home" aria-label="Home"></a></li>
           <li class="breadcrumb-item"><a href="../../index.html">Module code</a></li>
-      <li class="breadcrumb-item active">gplately.grids.simple_paleobathymetry</li>
+      <li class="breadcrumb-item active">gplately.grids.paleobathymetry</li>
       <li class="wy-breadcrumbs-aside">
       </li>
   </ul>
@@ -82,7 +82,7 @@
           <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
            <div itemprop="articleBody">
              
-  <h1>Source code for gplately.grids.simple_paleobathymetry</h1><div class="highlight"><pre>
+  <h1>Source code for gplately.grids.paleobathymetry</h1><div class="highlight"><pre>
 <span></span><span class="c1">#</span>
 <span class="c1">#    Copyright (C) 2026 The University of Sydney, Australia</span>
 <span class="c1">#</span>
@@ -100,12 +100,10 @@
 <span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
 <span class="c1">#</span>
 
-<span class="sd">"""The *simple_paleobathymetry* workflow, end to end.</span>
+<span class="sd">"""Paleobathymetry from seafloor-age grids, end to end.</span>
 
-<span class="sd">A port of EarthByte's `simple_paleobathymetry</span>
-<span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ workflow (see its README for the</span>
-<span class="sd">full derivation and references). :func:`simple_paleobathymetry` runs its Steps 1-4, and</span>
-<span class="sd">optionally Step 5, over a series of seafloor-age grids:</span>
+<span class="sd">:func:`generate_paleobathymetry_grids` runs Steps 1-4, and optionally Step 5, over a series of</span>
+<span class="sd">seafloor-age grids:</span>
 
 <span class="sd">* Steps 1, 3 and 4 apply the formulas in :mod:`gplately.lib.paleobathymetry` -- seafloor age</span>
 <span class="sd">  -&gt; basement depth, age and distance to a passive margin -&gt; sediment thickness, and the</span>
@@ -116,6 +114,16 @@
 <span class="sd">* Step 5 calls :mod:`gplately.grids.pybacktrack_paleobathymetry` (`gplately#447</span>
 <span class="sd">  &lt;https://github.com/GPlates/gplately/issues/447&gt;`__) to merge in pyBacktrack's present-day</span>
 <span class="sd">  paleobathymetry (requires the optional ``pybacktrack`` package).</span>
+
+<span class="sd">The method comes from EarthByte's `paleobathymetry-workflow</span>
+<span class="sd">&lt;https://github.com/EarthByte/paleobathymetry-workflow&gt;`__ (Nicky Wright): its "traditional"</span>
+<span class="sd">paleobathymetry, from seafloor age and sediment thickness (without its reconstruction of large</span>
+<span class="sd">igneous provinces and seamounts), and its "enhanced" merge with pyBacktrack. The port started</span>
+<span class="sd">from `simple_paleobathymetry &lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__, a</span>
+<span class="sd">simplified version of it, and uses ports of `predicting-sediment-thickness</span>
+<span class="sd">&lt;https://github.com/EarthByte/predicting-sediment-thickness&gt;`__ (Steps 2 and 3) and</span>
+<span class="sd">`continent-contouring &lt;https://github.com/EarthByte/continent-contouring&gt;`__ (passive margins</span>
+<span class="sd">for deep time).</span>
 <span class="sd">"""</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
@@ -130,7 +138,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">age_to_basement_depth</span><span class="p">,</span>
     <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">,</span>
-    <span class="n">paleobathymetry</span><span class="p">,</span>
+    <span class="n">add_sediment_to_basement_depth</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">read_netcdf_grid</span><span class="p">,</span> <span class="n">write_netcdf_grid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -152,7 +160,7 @@
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
-<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"simple_paleobathymetry"</span><span class="p">]</span>
+<span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"generate_paleobathymetry_grids"</span><span class="p">]</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_refuse_step_5</span><span class="p">(</span><span class="n">skipped</span><span class="p">):</span>
@@ -209,9 +217,9 @@
     <span class="k">return</span> <span class="n">skipped</span><span class="p">,</span> <span class="n">iterate</span><span class="p">()</span>
 
 
-<div class="viewcode-block" id="simple_paleobathymetry">
-<a class="viewcode-back" href="../../../generated/gplately.simple_paleobathymetry.html#gplately.simple_paleobathymetry">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">simple_paleobathymetry</span><span class="p">(</span>
+<div class="viewcode-block" id="generate_paleobathymetry_grids">
+<a class="viewcode-back" href="../../../generated/gplately.generate_paleobathymetry_grids.html#gplately.generate_paleobathymetry_grids">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">generate_paleobathymetry_grids</span><span class="p">(</span>
     <span class="n">rotation_model</span><span class="p">,</span>
     <span class="c1"># Everything after this point must be passed by name. These signatures are long, and</span>
     <span class="c1"># several of their parameters are interchangeable by type but not by meaning -- passing</span>
@@ -248,48 +256,51 @@
     <span class="n">nprocs</span><span class="o">=-</span><span class="mi">2</span><span class="p">,</span>
     <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
 <span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Run the full *simple_paleobathymetry* workflow (Steps 1-4, optionally 5) end to end.</span>
+<span class="w">    </span><span class="sd">"""Generate paleobathymetry grids from seafloor-age grids (Steps 1-4, optionally 5).</span>
 
 <span class="sd">    For each given time: Step 2 reconstructs ocean points backward through time to compute</span>
 <span class="sd">    their lifetime-mean distance to the nearest passive continental margin</span>
-<span class="sd">    (:func:`gplately.generate_distance_grids`); Step 3 predicts sediment</span>
+<span class="sd">    (:func:`gplately.generate_passive_margin_distance_grids`); Step 3 predicts sediment</span>
 <span class="sd">    thickness from that distance and seafloor age</span>
 <span class="sd">    (:func:`gplately.dutkiewicz_2017_sediment_thickness`, as</span>
 <span class="sd">    :func:`gplately.generate_sediment_thickness_grids` does); Step 1 converts seafloor age to</span>
 <span class="sd">    basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into</span>
-<span class="sd">    paleobathymetry (:func:`gplately.paleobathymetry`). If `pybacktrack` is true, Step 5 additionally merges in</span>
-<span class="sd">    pyBacktrack's present-day paleobathymetry (see</span>
+<span class="sd">    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). If `pybacktrack` is</span>
+<span class="sd">    true, Step 5 additionally merges in pyBacktrack's present-day paleobathymetry (see</span>
 <span class="sd">    :func:`gplately.merge_pybacktrack_paleobathymetry`) to</span>
 <span class="sd">    also cover submerged continental crust and crust that has since subducted.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types</span>
-<span class="sd">        Passed to :func:`gplately.generate_distance_grids`; see its</span>
-<span class="sd">        docstring. `proximity_features` should be passive-margin continent-ocean-boundary line</span>
-<span class="sd">        segments (not polygons -- see :func:`gplately.generate_distance_grids` for why), and</span>
-<span class="sd">        default to :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`. `topological_features` is</span>
+<span class="sd">        Passed to :func:`gplately.generate_passive_margin_distance_grids`; see its</span>
+<span class="sd">        docstring. `proximity_features` should be passive-margin continent-ocean-boundary</span>
+<span class="sd">        line segments (not polygons -- see</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids` for why), and default to</span>
+<span class="sd">        :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`. `topological_features` is</span>
 <span class="sd">        needed unless `distance_grids` is given (and `rotation_model` only for Step 5).</span>
 <span class="sd">    grid_spacing : float, default: 0.1</span>
 <span class="sd">        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The</span>
-<span class="sd">        default matches the original workflow's output spacing, and the age grids that</span>
-<span class="sd">        GPlately generates and that its plate models provide. It must divide 180 degrees</span>
-<span class="sd">        into a whole number of intervals, as must `internal_grid_spacing`.</span>
+<span class="sd">        default is that of the age grids GPlately generates and its plate models provide. It</span>
+<span class="sd">        must divide 180 degrees into a whole number of intervals, as must</span>
+<span class="sd">        `internal_grid_spacing`.</span>
 <span class="sd">    internal_grid_spacing : float or None, default: 0.5</span>
 <span class="sd">        Spacing (degrees) that Step 2 computes distances at, before filtering them up to</span>
-<span class="sd">        `grid_spacing`, as the original workflow does; ``None`` computes them directly at</span>
-<span class="sd">        `grid_spacing`. See :func:`gplately.generate_distance_grids`.</span>
+<span class="sd">        `grid_spacing` (much faster than computing them at `grid_spacing`); ``None``</span>
+<span class="sd">        computes them directly at `grid_spacing`. See</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids`.</span>
 <span class="sd">    age_depth_model : str, default: "gdh1"</span>
 <span class="sd">        Passed to :func:`gplately.age_to_basement_depth` as `model`.</span>
 <span class="sd">    richards_table_filename : str, optional</span>
 <span class="sd">        Passed to :func:`gplately.age_to_basement_depth` (only used when `age_depth_model` is</span>
 <span class="sd">        ``"rhcw18"``). Forwarded to Step 5 as well, so both sides use the same table.</span>
 <span class="sd">    output_directory : str, optional</span>
-<span class="sd">        If given, intermediate distance/sediment-thickness grids and the final paleobathymetry</span>
-<span class="sd">        grids (``paleobathymetry_&lt;time&gt;Ma.nc``) are all written under this directory (in</span>
-<span class="sd">        ``Distances/``, ``SedimentThickness/`` and directly here, respectively). **Required**</span>
-<span class="sd">        if `pybacktrack` is true, since Step 5 merges the Step 4 grids by reading them back off</span>
-<span class="sd">        disk.</span>
+<span class="sd">        If given, the paleobathymetry grids are written to this directory</span>
+<span class="sd">        (``paleobathymetry_&lt;time&gt;Ma.nc``), and Step 2's and Step 3's grids to its ``Distances``</span>
+<span class="sd">        and ``SedimentThickness`` folders (``mean_distance_&lt;grid_spacing&gt;d_&lt;time&gt;.nc`` and</span>
+<span class="sd">        ``sediment_thickness_&lt;time&gt;Ma.nc``; see `decimal_places_in_time` for how the times</span>
+<span class="sd">        are written). **Required** if `pybacktrack` is true, since Step 5 merges the Step 4</span>
+<span class="sd">        grids by reading them back off disk.</span>
 <span class="sd">    decimal_places_in_time : int, optional</span>
 <span class="sd">        Decimal places of the reconstruction time in the filenames this writes, and in the</span>
 <span class="sd">        names Step 5 uses to find the Step 4 grids again. Defaults to 0 for the</span>
@@ -305,23 +316,23 @@
 <span class="sd">        :func:`gplately.dutkiewicz_2017_sediment_thickness` in Step 3, e.g. to override the</span>
 <span class="sd">        default Dutkiewicz et al. (2017) constants.</span>
 <span class="sd">    continent_obstacle_features, plate_boundary_obstacle_feature_types, shortest_path_grid_subdivision_depth</span>
-<span class="sd">        Passed to :func:`gplately.generate_distance_grids` (Step 2). If</span>
+<span class="sd">        Passed to :func:`gplately.generate_passive_margin_distance_grids` (Step 2). If</span>
 <span class="sd">        `continent_obstacle_features` is given, distances are routed *around* continents</span>
 <span class="sd">        instead of taking a great-circle straight line -- see that function's docstring.</span>
 
 <span class="sd">        Note the asymmetry with the command line: ``gplately paleobathymetry`` routes around</span>
-<span class="sd">        continents by *default*, as the original workflow does, by sourcing the geometries</span>
-<span class="sd">        from the plate model. This function takes features rather than a model, so it has no</span>
-<span class="sd">        way to do that, and a straight line is all it can default to.</span>
+<span class="sd">        continents by *default*, taking the geometries from the plate model. This function</span>
+<span class="sd">        takes features rather than a model, so it has no way to do that, and a straight line</span>
+<span class="sd">        is all it can default to.</span>
 <span class="sd">    continent_polygon_features, contouring_kwargs, contours_as_obstacles</span>
-<span class="sd">        Passed to :func:`gplately.generate_distance_grids` (Step 2); see its docstring.</span>
-<span class="sd">        `continent_polygon_features` are continental polygons to contour into continents, as the</span>
-<span class="sd">        original workflow's ``use_continent_contouring`` does: the passive margins found</span>
-<span class="sd">        become Step 2's proximity features and, unless `contours_as_obstacles` is false,</span>
-<span class="sd">        the continent contours its continent obstacles (instead of `proximity_features` and</span>
-<span class="sd">        `continent_obstacle_features`, which cannot be given with them). Needed for deep</span>
-<span class="sd">        time, beyond about 250 Ma, where present-day continent-ocean boundaries miss</span>
-<span class="sd">        pre-Pangea passive margins. `contouring_kwargs` are options for</span>
+<span class="sd">        Passed to :func:`gplately.generate_passive_margin_distance_grids` (Step 2); see its</span>
+<span class="sd">        docstring. `continent_polygon_features` are continental polygons to contour into</span>
+<span class="sd">        continents: the passive margins found become Step 2's proximity features and, unless</span>
+<span class="sd">        `contours_as_obstacles` is false, the continent contours its continent obstacles</span>
+<span class="sd">        (instead of `proximity_features` and `continent_obstacle_features`, which cannot be</span>
+<span class="sd">        given with them). Needed for deep time, beyond about 250 Ma, where present-day</span>
+<span class="sd">        continent-ocean boundaries miss pre-Pangea passive margins. `contouring_kwargs` are</span>
+<span class="sd">        options for</span>
 <span class="sd">        :func:`gplately.generate_passive_margins` (its thresholds, say). The continents are</span>
 <span class="sd">        contoured at every `time_increment`, back as far as Step 2 reconstructs, once the</span>
 <span class="sd">        checks that could stop the run (Step 5's among them) have passed. Given an</span>
@@ -332,7 +343,7 @@
 <span class="sd">    distance_grids : dict, optional</span>
 <span class="sd">        Step 2's grids from an earlier run, to use instead of computing them again (Step 2</span>
 <span class="sd">        is by far the slowest step, except Step 5): what</span>
-<span class="sd">        :func:`gplately.generate_distance_grids` returns, mapping each time to a</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids` returns, mapping each time to a</span>
 <span class="sd">        ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its</span>
 <span class="sd">        time comes). They must be at `grid_spacing`. An age grid whose time has none is</span>
 <span class="sd">        skipped, as Step 2 skips one with no ocean points; none for any of them is an</span>
@@ -380,7 +391,7 @@
 <span class="sd">    nprocs, max_memory_usage_in_gb</span>
 <span class="sd">        The most processes to use (default all CPUs but one), and the most memory (default</span>
 <span class="sd">        75% of what this process may use), in Step 2 (see</span>
-<span class="sd">        :func:`gplately.generate_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids`) and Step 5 (see `pybacktrack`). Steps 1, 3</span>
 <span class="sd">        and 4 run in this process, on each age grid as Step 2 finishes it, while later age</span>
 <span class="sd">        grids are still being computed.</span>
 <span class="sd">    pybacktrack_kwargs : dict, optional</span>
@@ -401,10 +412,10 @@
 <span class="sd">        tuple (or, if `return_grids` is false, to the filename written): 1-D</span>
 <span class="sd">        longitude/latitude coordinate arrays and a 2-D ``(lat, lon)`` array of</span>
 <span class="sd">        paleobathymetry in metres, negative downwards. It is NaN wherever Step 2's distance</span>
-<span class="sd">        grid is (see :func:`gplately.generate_distance_grids`). Reflects Step 4's output even when</span>
-<span class="sd">        `pybacktrack` is true (Step 5's merged grids are written to</span>
-<span class="sd">        ``&lt;output_directory&gt;/PaleobathymetryPyBacktrack/`` but not re-loaded into the returned</span>
-<span class="sd">        dict, to avoid a second, potentially large, disk read).</span>
+<span class="sd">        grid is (see :func:`gplately.generate_passive_margin_distance_grids`). Reflects Step</span>
+<span class="sd">        4's output even when `pybacktrack` is true (Step 5's merged grids are written to</span>
+<span class="sd">        ``&lt;output_directory&gt;/PaleobathymetryPyBacktrack/`` but not re-loaded into the</span>
+<span class="sd">        returned dict, to avoid a second, potentially large, disk read).</span>
 <span class="sd">    """</span>
     <span class="n">distance_output_dir</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"Distances"</span><span class="p">)</span> <span class="k">if</span> <span class="n">output_directory</span> <span class="k">else</span> <span class="kc">None</span>
@@ -465,7 +476,7 @@
     <span class="c1"># Every Step 5 prerequisite is checked here rather than at the Step 5 call at the end</span>
     <span class="c1"># of this function, so that a request Step 5 cannot satisfy is rejected before Steps</span>
     <span class="c1"># 1-4 spend hours producing grids it will not be able to merge.</span>
-    <span class="n">pybacktrack_time_increment</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">pybacktrack</span><span class="p">:</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -517,7 +528,7 @@
         <span class="k">if</span> <span class="n">set_here</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"pybacktrack_kwargs cannot set </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">set_here</span><span class="p">)</span><span class="si">}</span><span class="s2">: Step 5 sets them "</span>
-                <span class="s2">"itself, from simple_paleobathymetry()'s own parameters (its memory limit is "</span>
+                <span class="s2">"itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "</span>
                 <span class="s2">"max_memory_usage_in_gb)."</span>
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">pybacktrack_kwargs</span> <span class="ow">and</span> <span class="s2">"use_all_cpus"</span> <span class="ow">in</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
@@ -525,12 +536,13 @@
 
         <span class="c1"># pyBacktrack generates output at one increment between two times, rather than at a</span>
         <span class="c1"># list of times, so the times it is asked for must be describable that way.</span>
-        <span class="n">pybacktrack_time_increment</span> <span class="o">=</span> <span class="n">uniform_time_step</span><span class="p">(</span>
+        <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="n">uniform_time_step</span><span class="p">(</span>
             <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
         <span class="p">)</span>
 
     <span class="c1"># Forward the caller's value unresolved to each step, so that when it is None each</span>
-    <span class="c1"># output keeps the default that reproduces its own original workflow -- in particular</span>
+    <span class="c1"># output keeps the default that reproduces the filenames of the workflow it was ported</span>
+    <span class="c1"># from -- in particular</span>
     <span class="c1"># the distance grids carry one decimal place of time where these grids carry none.</span>
     <span class="c1"># Resolving it here instead would rename the distance grids that the</span>
     <span class="c1"># 'generate-sediment-grids' subcommand later goes looking for.</span>
@@ -634,7 +646,9 @@
                 <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
                 <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
             <span class="p">)</span>
-            <span class="n">paleobathymetry_m</span> <span class="o">=</span> <span class="n">paleobathymetry</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span><span class="p">)</span>
+            <span class="n">paleobathymetry_m</span> <span class="o">=</span> <span class="n">add_sediment_to_basement_depth</span><span class="p">(</span>
+                <span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">sediment_thickness_m</span>
+            <span class="p">)</span>
 
             <span class="n">output_path</span> <span class="o">=</span> <span class="kc">None</span>
             <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
@@ -677,12 +691,11 @@
                 <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">grid_spacing</span><span class="p">,</span>
                 <span class="n">oldest_time</span><span class="o">=</span><span class="n">times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span>
                 <span class="n">youngest_time</span><span class="o">=</span><span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-                <span class="c1"># pyBacktrack's time_increment is the increment its *output* is generated at,</span>
-                <span class="c1"># between youngest_time and oldest_time -- not the increment Step 2 steps the</span>
-                <span class="c1"># reconstruction by. Passing the latter makes pyBacktrack generate a different</span>
-                <span class="c1"># set of times than Steps 1-4 did, and then look for Step 4 grids at times that</span>
-                <span class="c1"># were never written.</span>
-                <span class="n">time_increment</span><span class="o">=</span><span class="n">pybacktrack_time_increment</span><span class="p">,</span>
+                <span class="c1"># The spacing of the times Steps 1-4 produced grids for -- not the increment</span>
+                <span class="c1"># Step 2 reconstructs by. Passing the latter makes pyBacktrack generate a</span>
+                <span class="c1"># different set of times than Steps 1-4 did, and then look for Step 4 grids at</span>
+                <span class="c1"># times that were never written.</span>
+                <span class="n">time_step</span><span class="o">=</span><span class="n">pybacktrack_time_step</span><span class="p">,</span>
                 <span class="n">age_depth_model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
                 <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
                 <span class="n">anchor_plate_id</span><span class="o">=</span><span class="n">anchor_plate_id</span><span class="p">,</span>

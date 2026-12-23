@@ -100,12 +100,11 @@
 <span class="c1">#    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.</span>
 <span class="c1">#</span>
 
-<span class="sd">"""Merge pyBacktrack's paleobathymetry with :func:`gplately.simple_paleobathymetry`'s output.</span>
+<span class="sd">"""Merge pyBacktrack's paleobathymetry with :func:`gplately.generate_paleobathymetry_grids`'s output.</span>
 
-<span class="sd">This is Step 5 of EarthByte's `simple_paleobathymetry</span>
-<span class="sd">&lt;https://github.com/EarthByte/simple_paleobathymetry&gt;`__ workflow (`gplately#447</span>
+<span class="sd">This is Step 5 of the paleobathymetry workflow (`gplately#447</span>
 <span class="sd">&lt;https://github.com/GPlates/gplately/issues/447&gt;`__). Steps 1-4</span>
-<span class="sd">(:func:`gplately.simple_paleobathymetry`) only reconstruct **oceanic**</span>
+<span class="sd">(:func:`gplately.generate_paleobathymetry_grids`) only reconstruct **oceanic**</span>
 <span class="sd">crust that is defined in the seafloor-age grids; they leave submerged continental crust, and</span>
 <span class="sd">ocean crust that has since subducted (and so no longer appears in a present-day age grid), as</span>
 <span class="sd">NaN.</span>
@@ -238,11 +237,11 @@
 <span class="w">    </span><span class="sd">"""How to split `times` between pyBacktrack calls, and how many worker processes to use.</span>
 
 <span class="sd">    A call's memory is the grid's, the host process's and each worker's (fixed), plus the</span>
-<span class="sd">    results of every time in it, which shrink with age (fewer points). For each number of workers up to `max_workers`</span>
-<span class="sd">    (and no more than the CPUs, which more could not speed up), the times are taken in order</span>
-<span class="sd">    and each call filled with as many as fit; of those plans, the one estimated to finish</span>
-<span class="sd">    soonest. More workers backtrack faster but leave room for fewer times per call, and each</span>
-<span class="sd">    call repeats pyBacktrack's setup.</span>
+<span class="sd">    results of every time in it, which shrink with age (fewer points). For each number of</span>
+<span class="sd">    workers up to `max_workers` (and no more than the CPUs, which more could not speed up),</span>
+<span class="sd">    the times are taken in order and each call filled with as many as fit; of those plans,</span>
+<span class="sd">    the one estimated to finish soonest. More workers backtrack faster but leave room for</span>
+<span class="sd">    fewer times per call, and each call repeats pyBacktrack's setup.</span>
 
 <span class="sd">    Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times</span>
 <span class="sd">    (in order), and `fits` is false if even one time on one worker is estimated to exceed</span>
@@ -315,7 +314,7 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_import_pybacktrack</span><span class="p">():</span>
 <span class="w">    </span><span class="sd">"""Import pyBacktrack, or raise ImportError if it is missing or older than 1.5.</span>
 
-<span class="sd">    Called by :func:`gplately.simple_paleobathymetry` before Steps 1-4 run, so that an</span>
+<span class="sd">    Called by :func:`gplately.generate_paleobathymetry_grids` before Steps 1-4 run, so that an</span>
 <span class="sd">    unusable pyBacktrack is reported then rather than when Step 5 starts.</span>
 <span class="sd">    """</span>
     <span class="k">try</span><span class="p">:</span>
@@ -427,7 +426,7 @@
     <span class="n">grid_spacing_degrees</span><span class="p">,</span>
     <span class="n">oldest_time</span><span class="p">,</span>
     <span class="n">youngest_time</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
-    <span class="n">time_increment</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+    <span class="n">time_step</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
     <span class="n">age_depth_model</span><span class="o">=</span><span class="s2">"gdh1"</span><span class="p">,</span>
     <span class="n">anchor_plate_id</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
     <span class="n">use_all_cpus</span><span class="o">=-</span><span class="mi">2</span><span class="p">,</span>
@@ -440,7 +439,7 @@
 
 <span class="sd">    A wrapper around ``pybacktrack.reconstruct_paleo_bathymetry_grids()``'s merge support,</span>
 <span class="sd">    using the same plate model / ocean age-depth model / grid settings as Steps 1-4 so the two</span>
-<span class="sd">    paleobathymetry sources stay aligned (see the *simple_paleobathymetry* README's Step 5).</span>
+<span class="sd">    paleobathymetry sources stay aligned.</span>
 
 <span class="sd">    pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1</span>
 <span class="sd">    degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so this calls it on chunks of the</span>
@@ -459,7 +458,7 @@
 <span class="sd">    merge_paleobathymetry_filename_format : str</span>
 <span class="sd">        A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid</span>
 <span class="sd">        for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by</span>
-<span class="sd">        :func:`gplately.simple_paleobathymetry` when given an</span>
+<span class="sd">        :func:`gplately.generate_paleobathymetry_grids` when given an</span>
 <span class="sd">        `output_directory`.</span>
 <span class="sd">    rotation_filenames : str or list of str</span>
 <span class="sd">        Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --</span>
@@ -468,20 +467,20 @@
 <span class="sd">    static_polygon_filename : str</span>
 <span class="sd">        Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.</span>
 <span class="sd">    present_day_age_grid_filename : str</span>
-<span class="sd">        The seafloor-age grid at 0 Ma (regardless of the time range being computed -- pyBacktrack</span>
-<span class="sd">        backtracks from the present day).</span>
+<span class="sd">        The seafloor-age grid at 0 Ma (regardless of the time range being computed --</span>
+<span class="sd">        pyBacktrack backtracks from the present day).</span>
 <span class="sd">    grid_spacing_degrees : float</span>
 <span class="sd">        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must</span>
 <span class="sd">        divide 180 degrees into a whole number of intervals.</span>
 <span class="sd">    oldest_time, youngest_time : float</span>
 <span class="sd">        Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no</span>
 <span class="sd">        default: the times have to be known to split them between calls.)</span>
-<span class="sd">    time_increment : float, default: 1</span>
-<span class="sd">        The increment (Myr) that pyBacktrack generates its output at, between `youngest_time`</span>
-<span class="sd">        and `oldest_time`. This is the *output* time step -- the spacing of the times Steps</span>
-<span class="sd">        1-4 produced grids for -- and not the increment Step 2 stepped its reconstruction by</span>
-<span class="sd">        (:func:`gplately.generate_distance_grids`'s `time_increment`), which is a different</span>
-<span class="sd">        quantity and is usually finer.</span>
+<span class="sd">    time_step : float, default: 1</span>
+<span class="sd">        The spacing (Myr) of the times, from `youngest_time` to `oldest_time`: the times Steps</span>
+<span class="sd">        1-4 produced grids for, which pyBacktrack generates again from this (its</span>
+<span class="sd">        ``time_increment``). Not the increment Step 2 reconstructs by</span>
+<span class="sd">        (:func:`gplately.generate_passive_margin_distance_grids`'s `time_increment`), which is</span>
+<span class="sd">        usually finer.</span>
 <span class="sd">    age_depth_model : str, default: "gdh1"</span>
 <span class="sd">        Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias</span>
 <span class="sd">        :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`</span>
@@ -505,24 +504,26 @@
 <span class="sd">        The memory (GB) pyBacktrack may use, counting this process's. Defaults to 75% of the</span>
 <span class="sd">        memory available (the machine's, or less if a cgroup or SLURM job limits it).</span>
 <span class="sd">    decimal_places_in_time : int, optional</span>
-<span class="sd">        Decimal places of the reconstruction time in both the output filenames and the ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids. Defaults to 0,</span>
-<span class="sd">        reproducing the filenames of the workflow this was ported from. Times that are not</span>
-<span class="sd">        distinct at this resolution would overwrite each other, so a clash raises</span>
-<span class="sd">        `ValueError` rather than silently discarding grids -- raise this value when using a</span>
-<span class="sd">        fractional time step. It is the same rule as pyBacktrack's</span>
+<span class="sd">        Decimal places of the reconstruction time in both the output filenames and the</span>
+<span class="sd">        ``merge_paleobathymetry_filename_format`` names used to find the Steps 1-4 grids.</span>
+<span class="sd">        Defaults to 0, reproducing the filenames of the workflow this was ported from. Times</span>
+<span class="sd">        that are not distinct at this resolution would overwrite each other, so a clash</span>
+<span class="sd">        raises `ValueError` rather than silently discarding grids -- raise this value when</span>
+<span class="sd">        using a fractional time step. It is the same rule as pyBacktrack's</span>
 <span class="sd">        ``output_file_decimal_places_in_time``.</span>
 <span class="sd">    **pybacktrack_kwargs</span>
 <span class="sd">        Extra keyword arguments passed to ``pybacktrack.reconstruct_paleo_bathymetry_grids()``</span>
-<span class="sd">        (e.g. to override its bundled lithology/topography/sediment-thickness/crustal-thickness</span>
-<span class="sd">        data -- see its docstring). By default pyBacktrack's own bundled global data is used, as</span>
-<span class="sd">        recommended by pyBacktrack's documentation when swapping in a different plate model.</span>
-<span class="sd">        Not those of its arguments this sets itself from the parameters above (such as</span>
+<span class="sd">        (e.g. to override its bundled</span>
+<span class="sd">        lithology/topography/sediment-thickness/crustal-thickness data -- see its</span>
+<span class="sd">        docstring). By default pyBacktrack's own bundled global data is used, as recommended</span>
+<span class="sd">        by pyBacktrack's documentation when swapping in a different plate model. Not those</span>
+<span class="sd">        of its arguments this sets itself from the parameters above (such as</span>
 <span class="sd">        ``age_grid_filename``, ``ocean_age_to_depth_model`` and</span>
 <span class="sd">        ``output_file_decimal_places_in_time``): those are a `TypeError`. The memory plan</span>
-<span class="sd">        assumes pyBacktrack's bundled sediment-thickness grid, which has values at about 70% of</span>
-<span class="sd">        the points; with another ``total_sediment_thickness_filename``, it assumes all of them.</span>
-<span class="sd">        ``output_rift_stretching_factor_grid_filename``, a present-day grid, is written by the</span>
-<span class="sd">        first call only.</span>
+<span class="sd">        assumes pyBacktrack's bundled sediment-thickness grid, which has values at about 70%</span>
+<span class="sd">        of the points; with another ``total_sediment_thickness_filename``, it assumes all of</span>
+<span class="sd">        them. ``output_rift_stretching_factor_grid_filename``, a present-day grid, is</span>
+<span class="sd">        written by the first call only.</span>
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
@@ -533,7 +534,7 @@
 <span class="sd">        bool or an integer.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not</span>
-<span class="sd">        positive or does not divide 180 degrees; `time_increment` is not positive; a time is</span>
+<span class="sd">        positive or does not divide 180 degrees; `time_step` is not positive; a time is</span>
 <span class="sd">        negative, or `oldest_time` is younger than</span>
 <span class="sd">        `youngest_time`; two of the times would have the same filename at</span>
 <span class="sd">        `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.</span>
@@ -544,6 +545,12 @@
 <span class="sd">    reconstructing paleobathymetry on oceanic and continental crust. *Geochemistry, Geophysics,</span>
 <span class="sd">    Geosystems*, 19, 1898-1909, doi: 10.1029/2017GC007313.</span>
 <span class="sd">    """</span>
+    <span class="k">if</span> <span class="s2">"time_increment"</span> <span class="ow">in</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
+        <span class="c1"># pyBacktrack's name for it, and this function's before 2.1 was released.</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"merge_pybacktrack_paleobathymetry() takes the spacing of the times as "</span>
+            <span class="s2">"time_step, not time_increment (which pyBacktrack is given from time_step)."</span>
+        <span class="p">)</span>
     <span class="n">set_here</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">set_here</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
@@ -580,12 +587,11 @@
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="sa">f</span><span class="s2">"oldest_time (</span><span class="si">{</span><span class="n">oldest_time</span><span class="si">}</span><span class="s2">) is younger than youngest_time (</span><span class="si">{</span><span class="n">youngest_time</span><span class="si">}</span><span class="s2">)"</span>
         <span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">time_increment</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"time_increment should be positive"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">time_step</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"time_step should be positive"</span><span class="p">)</span>
     <span class="c1"># The times pyBacktrack generates from these (in its reconstruct_paleo_bathymetry_grids).</span>
     <span class="n">times</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_increment</span><span class="p">)</span>
+        <span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span><span class="p">)</span>
     <span class="p">]</span>
     <span class="c1"># Each time's grid is written to, and merged with, a file named by the time to</span>
     <span class="c1"># `decimal_places_in_time`: times that round to the same name would overwrite each</span>
@@ -633,7 +639,7 @@
             <span class="c1"># pyBacktrack regenerates the chunk's times from these, as above.</span>
             <span class="n">oldest_time</span><span class="o">=</span><span class="n">chunk</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span>
             <span class="n">youngest_time</span><span class="o">=</span><span class="n">chunk</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
-            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_increment</span><span class="p">,</span>
+            <span class="n">time_increment</span><span class="o">=</span><span class="n">time_step</span><span class="p">,</span>
             <span class="n">age_grid_filename</span><span class="o">=</span><span class="n">present_day_age_grid_filename</span><span class="p">,</span>
             <span class="n">rotation_filenames</span><span class="o">=</span><span class="n">rotation_filenames</span><span class="p">,</span>
             <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>

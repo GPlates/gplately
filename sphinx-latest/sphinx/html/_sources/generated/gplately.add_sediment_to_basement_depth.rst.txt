@@ -1,0 +1,6 @@
+﻿gplately.add\_sediment\_to\_basement\_depth
+===========================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: add_sediment_to_basement_depth

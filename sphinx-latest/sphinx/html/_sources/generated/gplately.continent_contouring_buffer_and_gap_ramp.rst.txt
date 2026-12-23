@@ -1,0 +1,6 @@
+﻿gplately.continent\_contouring\_buffer\_and\_gap\_ramp
+======================================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: continent_contouring_buffer_and_gap_ramp

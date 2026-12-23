@@ -1,6 +1,0 @@
-﻿gplately.generate\_distance\_grids
-==================================
-
-.. currentmodule:: gplately
-
-.. autofunction:: generate_distance_grids

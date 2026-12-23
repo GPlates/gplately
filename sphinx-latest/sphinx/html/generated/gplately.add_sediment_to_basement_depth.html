@@ -6,7 +6,7 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>gplately.generate_input_points_grid &mdash; gplately 2.1.0rc0 documentation</title>
+  <title>gplately.add_sediment_to_basement_depth &mdash; gplately 2.1.0rc0 documentation</title>
       <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="../_static/css/theme.css?v=9edc463e" />
 
@@ -20,8 +20,8 @@
     <script src="../_static/js/theme.js"></script>
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
-    <link rel="next" title="gplately.generate_continent_contours" href="gplately.generate_continent_contours.html" />
-    <link rel="prev" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html" /> 
+    <link rel="next" title="gplately.merge_pybacktrack_paleobathymetry" href="gplately.merge_pybacktrack_paleobathymetry.html" />
+    <link rel="prev" title="gplately.sediment_isostatic_correction" href="gplately.sediment_isostatic_correction.html" /> 
 </head>
 
 <body class="wy-body-for-nav"> 
@@ -57,24 +57,22 @@
 <li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
 <li class="toctree-l1 current"><a class="reference internal" href="../functions.html">Functions</a><ul class="current">
 <li class="toctree-l2 current"><a class="reference internal" href="../functions.html#paleobathymetry">Paleobathymetry</a><ul class="current">
-<li class="toctree-l3"><a class="reference internal" href="gplately.simple_paleobathymetry.html">gplately.simple_paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_paleobathymetry_grids.html">gplately.generate_paleobathymetry_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html">gplately.generate_passive_margin_distance_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</a></li>
-<li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.generate_input_points_grid</a><ul>
-<li class="toctree-l4"><a class="reference internal" href="#gplately.generate_input_points_grid"><code class="docutils literal notranslate"><span class="pre">generate_input_points_grid()</span></code></a></li>
-</ul>
-</li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_continent_contours.html">gplately.generate_continent_contours</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.buffer_and_gap_ramp.html">gplately.buffer_and_gap_ramp</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.continent_contouring_buffer_and_gap_ramp.html">gplately.continent_contouring_buffer_and_gap_ramp</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_sediment_thickness_grids.html">gplately.generate_sediment_thickness_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html">gplately.dutkiewicz_2017_sediment_thickness</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
+<li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.add_sediment_to_basement_depth</a><ul>
+<li class="toctree-l4"><a class="reference internal" href="#gplately.add_sediment_to_basement_depth"><code class="docutils literal notranslate"><span class="pre">add_sediment_to_basement_depth()</span></code></a></li>
+</ul>
+</li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
 </ul>
 </li>
@@ -104,9 +102,9 @@
   <ul class="wy-breadcrumbs">
       <li><a href="../index.html" class="icon icon-home" aria-label="Home"></a></li>
           <li class="breadcrumb-item"><a href="../functions.html">Functions</a></li>
-      <li class="breadcrumb-item active">gplately.generate_input_points_grid</li>
+      <li class="breadcrumb-item active">gplately.add_sediment_to_basement_depth</li>
       <li class="wy-breadcrumbs-aside">
-            <a href="../_sources/generated/gplately.generate_input_points_grid.rst.txt" rel="nofollow"> View page source</a>
+            <a href="../_sources/generated/gplately.add_sediment_to_basement_depth.rst.txt" rel="nofollow"> View page source</a>
       </li>
   </ul>
   <hr/>
@@ -114,27 +112,33 @@
           <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
            <div itemprop="articleBody">
              
-  <section id="gplately-generate-input-points-grid">
-<h1>gplately.generate_input_points_grid<a class="headerlink" href="#gplately-generate-input-points-grid" title="Link to this heading"></a></h1>
+  <section id="gplately-add-sediment-to-basement-depth">
+<h1>gplately.add_sediment_to_basement_depth<a class="headerlink" href="#gplately-add-sediment-to-basement-depth" title="Link to this heading"></a></h1>
 <dl class="py function">
-<dt class="sig sig-object py" id="gplately.generate_input_points_grid">
-<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">generate_input_points_grid</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">grid_spacing_degrees</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/grids/distance_grids.html#generate_input_points_grid"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.generate_input_points_grid" title="Link to this definition"></a></dt>
-<dd><p>Generate a global, gridline-registered lon/lat point grid at the given spacing.</p>
+<dt class="sig sig-object py" id="gplately.add_sediment_to_basement_depth">
+<span class="sig-prename descclassname"><span class="pre">gplately.</span></span><span class="sig-name descname"><span class="pre">add_sediment_to_basement_depth</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">basement_depth_m</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sediment_thickness_m</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/lib/paleobathymetry.html#add_sediment_to_basement_depth"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.add_sediment_to_basement_depth" title="Link to this definition"></a></dt>
+<dd><p>Combine basement depth and sediment thickness into isostatically-compensated paleobathymetry.</p>
+<p><code class="docutils literal notranslate"><span class="pre">paleobathymetry</span> <span class="pre">=</span> <span class="pre">basement_depth</span> <span class="pre">+</span> <span class="pre">sediment_thickness</span> <span class="pre">-</span> <span class="pre">isostatic_correction</span></code> (see
+<a class="reference internal" href="gplately.sediment_isostatic_correction.html#gplately.sediment_isostatic_correction" title="gplately.sediment_isostatic_correction"><code class="xref py py-func docutils literal notranslate"><span class="pre">sediment_isostatic_correction()</span></code></a>). This describes oceanic crust only – crust whose
+age is defined in the seafloor-age grid that <code class="docutils literal notranslate"><span class="pre">basement_depth_m</span></code> was derived from (see
+<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a>); it does not cover submerged continental crust or crust that
+has since subducted (Step 5, <a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry" title="gplately.merge_pybacktrack_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.merge_pybacktrack_paleobathymetry()</span></code></a>, adds
+those).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Spacing between points, in degrees. Must be positive, and divide 180 degrees into a
-whole number of intervals.</p>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>basement_depth_m</strong> (<em>array_like</em>) – Depth to igneous basement in metres, negative downwards
+(<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a>).</p></li>
+<li><p><strong>sediment_thickness_m</strong> (<em>array_like</em>) – Sediment thickness in metres, positive (e.g.
+<a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">dutkiewicz_2017_sediment_thickness()</span></code></a>).</p></li>
+</ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p><ul class="simple">
-<li><p><strong>lon_1d, lat_1d</strong> (<em>numpy.ndarray</em>) – 1-D coordinate arrays, from -180 to 180 and from -90 to 90, both endpoints included.</p></li>
-<li><p><strong>lon_flat, lat_flat</strong> (<em>numpy.ndarray</em>) – The corresponding flattened (lon, lat) coordinates of every point in the grid, in
-row-major (lat-major) order matching a <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code>-shaped 2-D grid.</p></li>
-</ul>
-</p>
+<dd class="field-even"><p>Paleobathymetry (depth of the sediment-covered ocean floor) in metres, negative
+downwards.</p>
 </dd>
-<dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <cite>grid_spacing_degrees</cite> is not positive, or does not divide 180 degrees.</p>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>numpy.ndarray</p>
 </dd>
 </dl>
 </dd></dl>
@@ -145,8 +149,8 @@ row-major (lat-major) order matching a <code class="docutils literal notranslate
            </div>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
-        <a href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html" class="btn btn-neutral float-left" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="gplately.generate_continent_contours.html" class="btn btn-neutral float-right" title="gplately.generate_continent_contours" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="gplately.sediment_isostatic_correction.html" class="btn btn-neutral float-left" title="gplately.sediment_isostatic_correction" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="gplately.merge_pybacktrack_paleobathymetry.html" class="btn btn-neutral float-right" title="gplately.merge_pybacktrack_paleobathymetry" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>

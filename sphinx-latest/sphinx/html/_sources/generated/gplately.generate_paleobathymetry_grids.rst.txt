@@ -1,0 +1,6 @@
+﻿gplately.generate\_paleobathymetry\_grids
+=========================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: generate_paleobathymetry_grids

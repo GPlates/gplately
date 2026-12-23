@@ -1,6 +1,0 @@
-﻿gplately.generate\_input\_points\_grid
-======================================
-
-.. currentmodule:: gplately
-
-.. autofunction:: generate_input_points_grid

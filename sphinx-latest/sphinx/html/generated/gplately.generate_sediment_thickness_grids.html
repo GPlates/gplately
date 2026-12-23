@@ -21,7 +21,7 @@
     <link rel="index" title="Index" href="../genindex.html" />
     <link rel="search" title="Search" href="../search.html" />
     <link rel="next" title="gplately.dutkiewicz_2017_sediment_thickness" href="gplately.dutkiewicz_2017_sediment_thickness.html" />
-    <link rel="prev" title="gplately.passive_margin_polylines" href="gplately.passive_margin_polylines.html" /> 
+    <link rel="prev" title="gplately.continent_contouring_buffer_and_gap_ramp" href="gplately.continent_contouring_buffer_and_gap_ramp.html" /> 
 </head>
 
 <body class="wy-body-for-nav"> 
@@ -57,16 +57,14 @@
 <li class="toctree-l1"><a class="reference internal" href="../api.html">Main Classes</a></li>
 <li class="toctree-l1 current"><a class="reference internal" href="../functions.html">Functions</a><ul class="current">
 <li class="toctree-l2 current"><a class="reference internal" href="../functions.html#paleobathymetry">Paleobathymetry</a><ul class="current">
-<li class="toctree-l3"><a class="reference internal" href="gplately.simple_paleobathymetry.html">gplately.simple_paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_paleobathymetry_grids.html">gplately.generate_paleobathymetry_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html">gplately.generate_passive_margin_distance_grids</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_continent_contours.html">gplately.generate_continent_contours</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.buffer_and_gap_ramp.html">gplately.buffer_and_gap_ramp</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.passive_margin_polylines.html">gplately.passive_margin_polylines</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.continent_contouring_buffer_and_gap_ramp.html">gplately.continent_contouring_buffer_and_gap_ramp</a></li>
 <li class="toctree-l3 current"><a class="current reference internal" href="#">gplately.generate_sediment_thickness_grids</a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#gplately.generate_sediment_thickness_grids"><code class="docutils literal notranslate"><span class="pre">generate_sediment_thickness_grids()</span></code></a></li>
 </ul>
@@ -74,7 +72,7 @@
 <li class="toctree-l3"><a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html">gplately.dutkiewicz_2017_sediment_thickness</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS.html">gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.sediment_isostatic_correction.html">gplately.sediment_isostatic_correction</a></li>
-<li class="toctree-l3"><a class="reference internal" href="gplately.paleobathymetry.html">gplately.paleobathymetry</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.add_sediment_to_basement_depth.html">gplately.add_sediment_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html">gplately.merge_pybacktrack_paleobathymetry</a></li>
 </ul>
 </li>
@@ -125,8 +123,9 @@
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>age_grid_filenames_and_times</strong> (<em>sequence</em><em> of </em><em>(</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>)</em>) – <code class="docutils literal notranslate"><span class="pre">(age_grid_filename,</span> <span class="pre">time)</span></code> pairs, as passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_distance_grids()</span></code></a>.</p></li>
-<li><p><strong>distance_grids</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>) – The return value of <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_distance_grids()</span></code></a>: maps time to a
+<li><p><strong>age_grid_filenames_and_times</strong> (<em>sequence</em><em> of </em><em>(</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>)</em>) – <code class="docutils literal notranslate"><span class="pre">(age_grid_filename,</span> <span class="pre">time)</span></code> pairs, as passed to
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a>.</p></li>
+<li><p><strong>distance_grids</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>) – The return value of <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a>: maps time to a
 <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">distance_km)</span></code> tuple (with <code class="docutils literal notranslate"><span class="pre">return_grids=True</span></code>, its default), or to the
 filename of a distance grid (with <code class="docutils literal notranslate"><span class="pre">return_grids=False</span></code>), on the grid that the output
 sediment-thickness grid will also be on. A file is read when its time comes, so only
@@ -163,7 +162,7 @@ the filename written): 1-D longitude/latitude coordinate arrays and a 2-D
            </div>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
-        <a href="gplately.passive_margin_polylines.html" class="btn btn-neutral float-left" title="gplately.passive_margin_polylines" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="gplately.continent_contouring_buffer_and_gap_ramp.html" class="btn btn-neutral float-left" title="gplately.continent_contouring_buffer_and_gap_ramp" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
         <a href="gplately.dutkiewicz_2017_sediment_thickness.html" class="btn btn-neutral float-right" title="gplately.dutkiewicz_2017_sediment_thickness" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 

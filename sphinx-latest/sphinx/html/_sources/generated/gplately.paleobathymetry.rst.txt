@@ -1,6 +1,0 @@
-﻿gplately.paleobathymetry
-========================
-
-.. currentmodule:: gplately
-
-.. autofunction:: paleobathymetry

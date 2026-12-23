@@ -1,0 +1,6 @@
+﻿gplately.generate\_passive\_margin\_distance\_grids
+===================================================
+
+.. currentmodule:: gplately
+
+.. autofunction:: generate_passive_margin_distance_grids

@@ -1,6 +1,0 @@
-﻿gplately.buffer\_and\_gap\_ramp
-===============================
-
-.. currentmodule:: gplately
-
-.. autofunction:: buffer_and_gap_ramp

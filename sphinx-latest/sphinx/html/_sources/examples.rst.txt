@@ -92,7 +92,7 @@ Workflows
    Demonstrates how to convert the reference frame of grids.
 - `16 - Paleobathymetry`_
    Reconstructs paleobathymetry from seafloor-age grids: first in one call to
-   :py:func:`gplately.simple_paleobathymetry`, then one step at a time (basement depth, distance to passive margins
+   :py:func:`gplately.generate_paleobathymetry_grids`, then one step at a time (basement depth, distance to passive margins
    in a straight line and routed around continents, sediment thickness), and last the optional merge with pyBacktrack.
 
 .. _`01 - Getting Started`: ../../notebook-html/01-GettingStarted.html

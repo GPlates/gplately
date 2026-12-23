@@ -1,6 +1,0 @@
-﻿gplately.passive\_margin\_polylines
-===================================
-
-.. currentmodule:: gplately
-
-.. autofunction:: passive_margin_polylines
