@@ -1,0 +1,7 @@
+﻿gplately.PRESENT\_DAY\_PASSIVE\_MARGINS\_FILENAME
+=================================================
+
+.. currentmodule:: gplately
+
+.. autodata:: PRESENT_DAY_PASSIVE_MARGINS_FILENAME
+   :no-value:

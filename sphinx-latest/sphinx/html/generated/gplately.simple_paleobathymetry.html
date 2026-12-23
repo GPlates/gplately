@@ -64,6 +64,7 @@
 <li class="toctree-l3"><a class="reference internal" href="gplately.age_to_basement_depth.html">gplately.age_to_basement_depth</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html">gplately.AGE_DEPTH_MODELS</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_distance_grids.html">gplately.generate_distance_grids</a></li>
+<li class="toctree-l3"><a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_input_points_grid.html">gplately.generate_input_points_grid</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_continent_contours.html">gplately.generate_continent_contours</a></li>
 <li class="toctree-l3"><a class="reference internal" href="gplately.generate_passive_margins.html">gplately.generate_passive_margins</a></li>
@@ -135,48 +136,48 @@ also cover submerged continental crust and crust that has since subducted.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>rotation_model</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>proximity_features</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>topological_features</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>age_grid_filenames_and_times</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>time_increment</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>max_reconstruction_time</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>anchor_plate_id</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>clamp_distance_km</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>proximity_feature_types</strong> – Passed to <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary line
-segments (not polygons – see the <em>simple_paleobathymetry</em> README’s Step 2 for why),
-and default to the ones <em>simple_paleobathymetry</em> ships. <cite>topological_features</cite> is
+segments (not polygons – see <a class="reference internal" href="gplately.generate_distance_grids.html#gplately.generate_distance_grids" title="gplately.generate_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_distance_grids()</span></code></a> for why), and
+default to <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.1</em>) – Spacing (degrees) of every grid this produces: Steps 1-4’s, and Step 5’s. The
 default matches the original workflow’s output spacing, and the age grids that
