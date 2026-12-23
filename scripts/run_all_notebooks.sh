@@ -16,6 +16,7 @@ notebooks=(
   13-ReconstructingZirconData
   14-RuleBasedGPMLProcessingPipeline
   15-ConvertGridReferenceFrame
+  16-Paleobathymetry
   Examples/01-HelloWorld
   Examples/02-PlateModelManager
   Examples/03-PlotWithCartopy

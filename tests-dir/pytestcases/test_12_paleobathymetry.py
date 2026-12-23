@@ -6947,11 +6947,20 @@ def test_step_2_is_closed_when_a_later_step_fails(
 
 
 def test_the_default_proximity_features_are_the_passive_margins_shipped():
-    """simple_paleobathymetry's own default dataset, which no plate model provides."""
+    """The passive margins GPlately ships, which no plate model provides: the public constant
+    names them, and Step 2 measures to them by default."""
     from importlib.resources import files
+
+    from gplately.grids import distance_grids as distance_grids_module
 
     data = files("gplately").joinpath("data")
     path = data.joinpath("Global_EarthByte_GPlates_PresentDay_COBs.gpmlz")
+    assert gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME == str(path)
+    assert os.path.isabs(gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME)
+    assert (
+        distance_grids_module.PRESENT_DAY_PASSIVE_MARGINS_FILENAME
+        is gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME
+    )
     assert data.joinpath("Global_EarthByte_GPlates_PresentDay_COBs.README.md").is_file()
     features = list(pygplates.FeatureCollection(str(path)))
     assert len(features) == 695

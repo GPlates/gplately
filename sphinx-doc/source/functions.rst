@@ -32,6 +32,7 @@ Step 2 -- distance to the nearest passive continental margin:
    :toctree: generated
 
    gplately.generate_distance_grids
+   gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME
    gplately.generate_input_points_grid
    gplately.generate_continent_contours
    gplately.generate_passive_margins

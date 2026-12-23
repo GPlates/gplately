@@ -72,9 +72,15 @@ from ._utils import (
 from ..lib import shortest_path
 from ..ptt.utils.proximity_query import find_closest_geometries_to_points
 
-# The default proximity target: present-day passive-margin continent-ocean-boundary line
-# segments, as simple_paleobathymetry ships (see the README beside it in gplately/data).
-_DEFAULT_PROXIMITY_FEATURES_FILENAME = str(
+#: The present-day passive-margin continent-ocean-boundary (COB) line segments that GPlately
+#: ships (Müller et al., 2016, made compatible with Zahirovic et al., 2022), as an absolute
+#: filename. Step 2 (:func:`gplately.generate_distance_grids`, and so
+#: :func:`gplately.simple_paleobathymetry`) measures distances to them unless given proximity
+#: features of its own. They suit most EarthByte Mesozoic-Cenozoic plate models published up to
+#: 2022, but not those with substantially altered continent-ocean boundaries (the Clennett and
+#: Alfonso families), nor passive margins from before Pangea's breakup (beyond about 250 Ma).
+#: See ``gplately/data/Global_EarthByte_GPlates_PresentDay_COBs.README.md``.
+PRESENT_DAY_PASSIVE_MARGINS_FILENAME = str(
     files("gplately").joinpath("data", "Global_EarthByte_GPlates_PresentDay_COBs.gpmlz")
 )
 # They do not capture passive margins from before Pangea's breakup.
@@ -88,6 +94,7 @@ _DEFAULT_PLATE_BOUNDARY_OBSTACLE_FEATURE_TYPES = (
 logger = logging.getLogger("gplately")
 
 __all__ = [
+    "PRESENT_DAY_PASSIVE_MARGINS_FILENAME",
     "generate_input_points_grid",
     "generate_distance_grids",
 ]
@@ -1367,9 +1374,10 @@ def generate_distance_grids(
         :func:`gplately.generate_passive_margins`. Must be line (or point) geometries, and
         not topological plate boundaries. Polygons are refused: a continent outline runs
         along active margins as well as passive ones, so measuring to it gives plausible
-        numbers that mean the wrong thing. Defaults to the present-day passive-margin line
-        segments that *simple_paleobathymetry* uses by default and GPlately ships (Müller et
-        al., 2016, made compatible with Zahirovic et al., 2022; see
+        numbers that mean the wrong thing. Defaults to
+        :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`, the present-day passive-margin
+        line segments that GPlately ships (Müller et al., 2016, made compatible with Zahirovic
+        et al., 2022; see
         ``gplately/data/Global_EarthByte_GPlates_PresentDay_COBs.README.md``). They suit most
         EarthByte Mesozoic-Cenozoic plate models published up to 2022, but not those with
         substantially altered continent-ocean boundaries (the Clennett and Alfonso
@@ -1708,9 +1716,9 @@ def _distance_grids(
                 "continent-ocean-boundary line segments (%s): Muller et al. (2016), made "
                 "compatible with Zahirovic et al. (2022). Give proximity features of your own "
                 "for plate models these do not match, or for before about 250 Ma.",
-                _DEFAULT_PROXIMITY_FEATURES_FILENAME,
+                PRESENT_DAY_PASSIVE_MARGINS_FILENAME,
             )
-            proximity_features = _DEFAULT_PROXIMITY_FEATURES_FILENAME
+            proximity_features = PRESENT_DAY_PASSIVE_MARGINS_FILENAME
         proximity_feature_list = pygplates.FeaturesFunctionArgument(
             proximity_features
         ).get_features()
