@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -7863,13 +7864,15 @@ def _step_5_arguments(tmp_path, synthetic_age_grid_filename, times, **kwargs):
 
 
 @pytest.mark.parametrize(
-    "times, time_increment, decimal_places_in_time, generated",
+    "times, time_increment, decimal_places_in_time, in_first_call",
     [
         # The documented case: Step 4 would write _0.5Ma.nc, pyBacktrack look for _0.4Ma.nc.
-        ([0.0, 0.15, 0.3, 0.45], 0.15, 1, "0.44999999999999996"),
-        # Only in a later call, whose times pyBacktrack generates again from its first:
-        # 16.5 (named 16) comes out 16.500000000000004 (named 17) from 5.5.
-        ([round(1.1 * step, 9) for step in range(31)], 1.1, 0, "16.500000000000004"),
+        ([0.0, 0.15, 0.3, 0.45], 0.15, 1, True),
+        # Only in a later call, whose times pyBacktrack generates again from its first: 16.5
+        # (named 16) comes out 16.500000000000004 (named 17) from 1.1, say. Which time is
+        # the first to differ depends on the computer: NumPy's arange() rounds once for each
+        # time where its multiply and add are fused (macOS on Apple silicon), twice elsewhere.
+        ([round(1.1 * step, 9) for step in range(31)], 1.1, 0, False),
     ],
 )
 def test_times_pybacktrack_would_name_differently_are_refused_before_steps_1_to_4(
@@ -7879,7 +7882,7 @@ def test_times_pybacktrack_would_name_differently_are_refused_before_steps_1_to_
     times,
     time_increment,
     decimal_places_in_time,
-    generated,
+    in_first_call,
 ):
     """pyBacktrack is given the first and last time of a call and their spacing, and
     generates the times between again. On a rounding boundary of the decimal places, one can
@@ -7899,7 +7902,22 @@ def test_times_pybacktrack_would_name_differently_are_refused_before_steps_1_to_
         generate_paleobathymetry_grids(
             decimal_places_in_time=decimal_places_in_time, **arguments
         )
-    assert f"would get {generated} Ma" in str(error.value)
+    time, name, generated_time, generated_name = re.search(
+        r"the grid for (\S+) Ma is named for (\S+) Ma, but pyBacktrack, .* would get "
+        r"(\S+) Ma and look for (\S+) Ma",
+        str(error.value),
+    ).groups()
+    assert float(time) in times
+    assert name == f"{float(time):.{decimal_places_in_time}f}"
+    assert generated_name == f"{float(generated_time):.{decimal_places_in_time}f}"
+    assert generated_name != name
+    # It is a time NumPy generates on this computer, in the first call or only in a later one.
+    all_times = np.arange(times[0], times[-1] + 1e-6, time_increment)
+    assert (float(generated_time) in all_times) == in_first_call
+    assert any(
+        float(generated_time) in np.arange(first, times[-1] + 1e-6, time_increment)
+        for first in all_times
+    )
     assert f"decimal_places_in_time={decimal_places_in_time + 1}" in str(error.value)
     # One more decimal place, and the question does not arise: on to Step 2.
     with pytest.raises(AssertionError, match="Step 2 ran"):
