@@ -169,9 +169,10 @@ paleobathymetry (pb)
 
 Generate paleobathymetry grids from seafloor-age grids: seafloor age → basement depth (Step 1),
 distance to the nearest passive continental margin (Step 2), predicted sediment thickness (Step 3),
-and isostatically-compensated paleobathymetry (Step 4). Optionally also merges in pyBacktrack's
-present-day paleobathymetry (Step 5) to cover submerged continental crust and crust that has since
-subducted.
+and isostatically-compensated paleobathymetry (Step 4), wherever each time's age grid has ocean
+floor (ocean floor that has since been subducted included). Optionally also merges these with
+pyBacktrack's paleobathymetry of the crust that exists today (Step 5), which adds submerged
+continental crust, and replaces Step 4's values on ocean floor that survives to the present day.
 
 👉 generate paleobathymetry grids from 10 Ma to 0 Ma for the `muller2025` reconstruction model
 
@@ -183,6 +184,10 @@ The grids are at 0.1 degrees (``-r/--grid-spacing``); Step 2
 computes distances at 0.5 degrees (``--internal-grid-spacing``) and filters them up to that.
 Both spacings must divide 180 degrees into a whole number of intervals.
 
+The age grids are the plate model's, or with ``--age-grid-template`` files of your own (the
+model, if also given, still supplies the other files). They must be global (gridline- or
+pixel-registered): a regional age grid is refused.
+
 Distances are measured to passive continental margins. Unless ``--proximity-features`` gives
 them, these are the present-day passive-margin continent-ocean-boundary (COB) line segments that
 GPlately ships (Müller et al., 2016, made compatible with Zahirovic et al., 2022). ``--proximity-feature-types`` restricts the proximity features to
@@ -193,7 +198,7 @@ continent geometries from the plate model's Coastlines layer (or from
 ``--continent-obstacles``). Pass ``--no-route-around-continents`` for straight-line
 great-circle distances, which are much faster but are not what the workflow computes.
 
-👉 straight-line distances, and merge in pyBacktrack's present-day paleobathymetry
+👉 straight-line distances, and merge with pyBacktrack's paleobathymetry (Step 5)
 
 .. code:: console
 
@@ -304,6 +309,15 @@ a memory limit, as ``gplately paleobathymetry`` does.
 .. code:: console
 
    $ gplately gpm output -m muller2025 -e 0 -s 100
+
+Each time's passive margins are valid for its own time step only. To give them to
+``generate-distance-grids`` or ``paleobathymetry`` as ``--proximity-features``, make them at
+every time step those take: ``--time-step`` equal to their ``--time-increment``, and
+``--max-time`` as far back as they reconstruct ocean points, which is the age of the oldest ocean
+floor in the age grids (or their ``--max-reconstruction-time``), far past their own
+``--max-time``. At a time step with no passive margins, they record every ocean point at the
+greatest distance there is, and warn of it. Their ``--contour-continents`` contours at the right
+time steps as part of the run.
 
 For deep time, ``--buffer-and-gap-ramp`` expands each contoured continent by a distance that
 ramps down through Pangea's assembly (2.5 degrees before 300 Ma, down to 0 by 250 Ma, less for

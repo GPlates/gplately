@@ -78,6 +78,17 @@ def time_index_at_or_after(time, time_increment):
     return int(math.ceil(multiples))
 
 
+def check_times_are_not_negative(times):
+    """Raise `ValueError` if one of the age grids' `times` is negative, or not a number."""
+    for time in times:
+        # (Not `time < 0`: NaN is refused too.)
+        if not time >= 0:
+            raise ValueError(
+                f"An age grid's time must not be negative, but one is {time!r} Ma: times "
+                "are ages, in Ma before present."
+            )
+
+
 def check_time_increment_covers_times(times, time_increment):
     """Validate `time_increment` for a backward reconstruction over `times`.
 

@@ -19,18 +19,18 @@
 
 This is Step 5 of the paleobathymetry workflow (`gplately#447
 <https://github.com/GPlates/gplately/issues/447>`__). Steps 1-4
-(:func:`gplately.generate_paleobathymetry_grids`) only reconstruct **oceanic**
-crust that is defined in the seafloor-age grids; they leave submerged continental crust, and
-ocean crust that has since subducted (and so no longer appears in a present-day age grid), as
-NaN.
+(:func:`gplately.generate_paleobathymetry_grids`) give the paleobathymetry of **oceanic**
+crust: wherever each time's seafloor-age grid has an age, which includes the ocean floor of
+that time that has since been subducted. They leave submerged continental crust as NaN.
 
 `pyBacktrack <https://github.com/EarthByte/pyBacktrack>`__ (Muller, Cannon, Williams &
 Dutkiewicz, 2018) fills that gap: it backtracks/backstrips a uniform grid of synthetic drill
 sites on *present-day* crust -- including submerged continental crust -- back through time. It
 cannot generate paleobathymetry for crust that no longer exists today (already subducted), so
-this module merges in the Steps 1-4 grids to fill those regions (pyBacktrack's own
-``merge_paleo_bathymetry_filename_format`` support: its reconstructed values take precedence on
-crust that still exists today, the merged-in grids fill in the rest).
+this module merges the two (pyBacktrack's own ``merge_paleo_bathymetry_filename_format``
+support): pyBacktrack's values wherever it has them -- on submerged continental crust, which
+Steps 1-4 lack, and on ocean floor that survives to the present day, where they replace Step
+4's -- and the Steps 1-4 grids everywhere else, the subducted ocean floor above all.
 
 This module requires the optional `pybacktrack <https://github.com/EarthByte/pyBacktrack>`__
 package, version 1.5 or later (not a gplately dependency -- ``pip install "pybacktrack>=1.5"``
@@ -38,13 +38,16 @@ or ``conda install -c conda-forge "pybacktrack>=1.5"``), imported lazily inside
 :func:`merge_pybacktrack_paleobathymetry` so that importing gplately never requires it.
 """
 
+import difflib
 import functools
+import inspect
 import logging
 import math
 import numbers
 import os
 import re
 from importlib.metadata import PackageNotFoundError, version
+from string import Template
 
 import numpy as np
 from packaging.version import Version
@@ -52,10 +55,16 @@ from packaging.version import Version
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
+    format_time_in_filename,
     intervals_in_180_degrees,
     resolve_decimal_places_in_time,
 )
-from ..lib.paleobathymetry import age_to_basement_depth
+from ..lib.paleobathymetry import (
+    _age_depth_model_name,
+    _age_to_basement_depth_scalar,
+    age_to_basement_depth,
+)
+from ._grids import _check_present_day_age_grid_is_global
 
 logger = logging.getLogger("gplately")
 
@@ -158,6 +167,9 @@ def _plan_pybacktrack_calls(
     the one estimated to finish soonest. More workers backtrack faster but leave room for
     fewer times per call, and each call repeats pyBacktrack's setup.
 
+    `grid_spacing` is the spacing pyBacktrack is given (see `_pybacktrack_grid_spacing`), from
+    which it counts its points.
+
     Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times
     (in order), and `fits` is false if even one time on one worker is estimated to exceed
     `budget_bytes` (when `chunks` has one time each).
@@ -259,7 +271,6 @@ def _import_pybacktrack():
 __all__ = ["merge_pybacktrack_paleobathymetry", "ocean_age_to_depth_function"]
 
 
-@functools.lru_cache(maxsize=1 << 16)
 def _ocean_age_to_depth(age, age_depth_model, richards_table_filename):
     """pyBacktrack's ocean age -> depth callback, backed by gplately's own conversion.
 
@@ -268,17 +279,14 @@ def _ocean_age_to_depth(age, age_depth_model, richards_table_filename):
 
     pyBacktrack measures depth positive-down; this module measures it negative-down.
 
-    Memoised on the exact age, with no rounding, so the values are identical either way.
-    pyBacktrack calls this once per ocean point per decompaction step, and age grids repeat
-    their values heavily, while each call otherwise goes through the array machinery of
-    :func:`gplately.age_to_basement_depth` for a single scalar.
+    pyBacktrack calls this once per ocean point per decompaction step, each with its own
+    age (an age grid hardly repeats a value: 3.0 million distinct ones among Muller et al.
+    (2019)'s 3.2 million ocean nodes at 0 Ma, so remembering results would not pay). So it
+    converts one age without the array machinery of :func:`gplately.age_to_basement_depth`,
+    which costs many times the conversion itself -- to the same value, exactly.
     """
-    return -float(
-        age_to_basement_depth(
-            float(age),
-            model=age_depth_model,
-            richards_table_filename=richards_table_filename,
-        )
+    return -_age_to_basement_depth_scalar(
+        float(age), age_depth_model, richards_table_filename
     )
 
 
@@ -320,7 +328,9 @@ def ocean_age_to_depth_function(age_depth_model, richards_table_filename=None):
     )
     return functools.partial(
         _ocean_age_to_depth,
-        age_depth_model=age_depth_model,
+        # The model's own name, found once, here: another spelling of it would be looked
+        # up at every call.
+        age_depth_model=_age_depth_model_name(age_depth_model),
         richards_table_filename=richards_table_filename,
     )
 
@@ -357,9 +367,15 @@ def merge_pybacktrack_paleobathymetry(
     pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1
     degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so this calls it on chunks of the
     times that fit `max_memory_usage_in_gb`. Each worker process also needs about 0.3 GB of
-    its own, and each call repeats pyBacktrack's setup (two to four minutes at 0.1 degrees),
-    so the number of processes (up to `use_all_cpus`) and how the times are split between
-    calls are chosen together, as the combination estimated to finish soonest.
+    its own, and each call repeats pyBacktrack's setup (at 0.1 degrees, about two and a half
+    minutes plus ten divided between the processes: three to four minutes on 8 or more, over
+    twelve on one), so the number of processes (up to `use_all_cpus`) and how the times are
+    split between calls are chosen together, as the combination estimated to finish soonest.
+
+    The grids are written by pyBacktrack (through GMT) with longitudes from 0 to 360 and
+    32-bit values, where Steps 1-4 write theirs with longitudes from -180 to 180 and 64-bit
+    values: the same nodes, labelled differently. :func:`gplately.read_netcdf_grid` reads
+    both onto -180 to 180.
 
     Parameters
     ----------
@@ -367,12 +383,14 @@ def merge_pybacktrack_paleobathymetry(
         Passed straight through to pyBacktrack: either a plain path prefix (output files are
         named ``<output_file_prefix>_<time>.nc``), or a `Python Template string
         <https://docs.python.org/3/library/string.html#template-strings>`__ containing
-        ``${time}`` (e.g. ``"output/paleobathymetry_${time}Ma.nc"``).
+        ``${time}`` (e.g. ``"output/paleobathymetry_${time}Ma.nc"``), anywhere in the path.
+        pyBacktrack then fills in the time with :meth:`str.format`, so a ``{`` or ``}`` that
+        is part of the path must be doubled (and, in a template, a ``$`` too).
     merge_paleobathymetry_filename_format : str
         A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid
         for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by
         :func:`gplately.generate_paleobathymetry_grids` when given an
-        `output_directory`.
+        `output_directory`. Braces and ``$`` as for `output_file_prefix`.
     rotation_filenames : str or list of str
         Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --
         pyBacktrack builds its own rotation model internally and does not accept an already
@@ -381,10 +399,14 @@ def merge_pybacktrack_paleobathymetry(
         Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.
     present_day_age_grid_filename : str
         The seafloor-age grid at 0 Ma (regardless of the time range being computed --
-        pyBacktrack backtracks from the present day).
+        pyBacktrack backtracks from the present day). It must be global, as pyBacktrack's
+        grid of points is (checked here if it is a netCDF file this can read the
+        coordinates of).
     grid_spacing_degrees : float
         Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must
-        divide 180 degrees into a whole number of intervals.
+        divide 180 degrees into a whole number of intervals (to within a millionth, as for
+        Steps 1-4, so that 0.01666667 is an arc-minute); pyBacktrack is given the spacing of
+        that whole number, so that its grid has the same nodes as theirs, poles included.
     oldest_time, youngest_time : float
         Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no
         default: the times have to be known to split them between calls.)
@@ -398,8 +420,9 @@ def merge_pybacktrack_paleobathymetry(
         Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias
         :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`
         used for Steps 1-4: pyBacktrack is given gplately's own conversion rather than one
-        of its built-in models (see :func:`ocean_age_to_depth_function`), so whichever is
-        chosen, both sides compute the same depths.
+        of its built-in models, so whichever is chosen, both sides compute the same depths.
+        (pyBacktrack's ``CROSBY_2007`` is not ``"crosby09"``, differing from it by up to
+        218 m, and it has no built-in for ``"parsons_sclater"``.)
     richards_table_filename : str, optional
         The ``"rhcw18"`` lookup table, if not the one gplately ships. Should match the one
         used for Steps 1-4, for the same reason.
@@ -443,14 +466,20 @@ def merge_pybacktrack_paleobathymetry(
     ImportError
         If the optional `pybacktrack` package is not installed, or is older than 1.5.
     TypeError
-        If `pybacktrack_kwargs` gives an argument this sets itself, or `use_all_cpus` is not a
-        bool or an integer.
+        If `pybacktrack_kwargs` gives an argument this sets itself, or one that
+        ``pybacktrack.reconstruct_paleo_bathymetry_grids()`` does not have, or `use_all_cpus`
+        is not a bool or an integer.
     ValueError
         If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not
         positive or does not divide 180 degrees; `time_step` is not positive; a time is
         negative, or `oldest_time` is younger than
         `youngest_time`; two of the times would have the same filename at
-        `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.
+        `decimal_places_in_time`, or a time would get a different name in one of the calls
+        than it has over the whole range (times on a rounding boundary of
+        `decimal_places_in_time`); `output_file_prefix` or
+        `merge_paleobathymetry_filename_format` has a brace that :meth:`str.format` cannot
+        read, or the latter has no ``${time}``; the present-day age grid is not global; or `max_memory_usage_in_gb` is not
+        a positive number.
 
     References
     ----------
@@ -470,7 +499,8 @@ def merge_pybacktrack_paleobathymetry(
             f"pybacktrack_kwargs cannot set {', '.join(set_here)}: "
             "merge_pybacktrack_paleobathymetry() sets them itself, from its own parameters."
         )
-    _import_pybacktrack()
+    # A misspelt name would otherwise be pyBacktrack's TypeError, in its own process.
+    _check_pybacktrack_kwargs(_import_pybacktrack(), pybacktrack_kwargs)
 
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
@@ -487,8 +517,9 @@ def merge_pybacktrack_paleobathymetry(
 
     # pyBacktrack's own checks, made before working out its times from them.
     # Not pyBacktrack's own check: it would stretch a spacing that does not divide 180
-    # degrees, as Steps 1-4 refuse to.
-    intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
+    # degrees, as Steps 1-4 refuse to. And the spacing it is given is that of the whole
+    # number of intervals, so that it makes the grid Steps 1-4 made.
+    pybacktrack_grid_spacing = _pybacktrack_grid_spacing(grid_spacing_degrees)
     if oldest_time is None:
         raise ValueError(
             "oldest_time is required: the times have to be known to split them between "
@@ -503,21 +534,29 @@ def merge_pybacktrack_paleobathymetry(
     if not time_step > 0:
         raise ValueError("time_step should be positive")
     # The times pyBacktrack generates from these (in its reconstruct_paleo_bathymetry_grids).
-    times = [
-        float(time) for time in np.arange(youngest_time, oldest_time + 1e-6, time_step)
-    ]
+    times = _pybacktrack_times(youngest_time, oldest_time, time_step)
     # Each time's grid is written to, and merged with, a file named by the time to
     # `decimal_places_in_time`: times that round to the same name would overwrite each
     # other (and, in different calls, could not even be noticed by pyBacktrack).
     check_times_are_distinct_in_filenames(
         times, decimal_places_in_time, _filename_template(output_file_prefix)
     )
+    # pyBacktrack fills in the time with str.format(), at the end of each call: a brace it
+    # cannot read is found now instead.
+    _check_pybacktrack_filename_format("output_file_prefix", output_file_prefix)
+    _check_pybacktrack_filename_format(
+        "merge_paleobathymetry_filename_format",
+        merge_paleobathymetry_filename_format,
+        must_be_a_template=True,
+    )
+    # pyBacktrack's grid of points is global, and its ocean is where this grid has an age.
+    _check_present_day_age_grid_is_global(present_day_age_grid_filename)
 
     # Planned once: pyBacktrack runs in a process of its own for each call (below), so what
     # this process uses does not change between calls.
     chunks, num_cpus, fits = _plan_pybacktrack_calls(
         times,
-        grid_spacing_degrees,
+        pybacktrack_grid_spacing,
         max_cpus,
         budget_bytes,
         # pyBacktrack backtracks the points where the sediment-thickness grid has a value. Of
@@ -542,13 +581,18 @@ def merge_pybacktrack_paleobathymetry(
             limit_bytes / 1e9,
         )
 
+    # Each call generates its times again, from its first: checked before any call that they
+    # come out with the names they have above.
+    for chunk in chunks:
+        _check_pybacktrack_call_times(chunk, time_step, decimal_places_in_time)
+
     for chunk_index, chunk in enumerate(chunks):
         chunk_kwargs = dict(pybacktrack_kwargs)
         if chunk_index > 0:
             # A present-day grid, the same from every call: written by the first.
             chunk_kwargs.pop("output_rift_stretching_factor_grid_filename", None)
         pybacktrack_call_kwargs = dict(
-            grid_spacing_degrees=grid_spacing_degrees,
+            grid_spacing_degrees=pybacktrack_grid_spacing,
             # pyBacktrack regenerates the chunk's times from these, as above.
             oldest_time=chunk[-1],
             youngest_time=chunk[0],
@@ -584,14 +628,218 @@ def merge_pybacktrack_paleobathymetry(
         )
 
 
+# -----------------------------------------------------------------------------------------
+# Work-arounds for pyBacktrack 1.5. The plan is to remove them when pyBacktrack 1.6 makes
+# them unnecessary (and GPlately requires it):
+#
+# * _pybacktrack_grid_spacing: pyBacktrack 1.5 takes floor(180 / spacing) + 1 latitudes, so
+#   a spacing a hair above a whole number of intervals loses it a row and a column. (1.6 is
+#   planned to refuse or round such a spacing.)
+# * _pybacktrack_times, _check_generated_times, _rounding_boundary_error,
+#   _check_pybacktrack_call_times and _check_pybacktrack_times: 1.5 is given a first time, a
+#   last time and an increment, and generates the times between, which can differ in their
+#   last bits from the times Step 4 named its grids for. (1.6 is planned to take the times
+#   themselves.)
+# * _pybacktrack_filename_format, _check_pybacktrack_filename_format and
+#   _literal_in_template: 1.5 fills in the time of a file prefix with str.format(), which
+#   reads every brace of the path. (1.6 is planned to substitute "${time}" and nothing
+#   else. _filename_template, which words messages, would then make its template itself.)
+# * _ocean_age_to_depth and ocean_age_to_depth_function, above, and
+#   gplately.lib.paleobathymetry._age_to_basement_depth_scalar: 1.5 converts one age at a
+#   time, with a function it is given or a model of its own, which are not all of
+#   GPlately's. (1.6 is planned to take arrays of ages, and to have the models.)
+#
+# _check_pybacktrack_kwargs, after them, is not one: it stays, to report a misspelt argument
+# before Steps 1-4 run.
+# -----------------------------------------------------------------------------------------
+
+# As pyBacktrack decides whether a file prefix is a template: "${time}", or "$time" followed
+# by a character that cannot continue a name.
+_TIME_TEMPLATE = re.compile(r"(\$\{time\}|\$time[^A-Za-z0-9_])")
+
+
+def _pybacktrack_filename_format(file_prefix, time_format):
+    """The ``str.format()`` string pyBacktrack makes of `file_prefix` (as it makes it), with
+    `time_format` where each time goes."""
+    if _TIME_TEMPLATE.search(file_prefix):
+        return Template(file_prefix).safe_substitute(time=time_format)
+    return f"{file_prefix}_{time_format}.nc"
+
+
 def _filename_template(output_file_prefix):
-    """`output_file_prefix`'s filenames, with ``{}`` where the time goes (for messages)."""
-    name = os.path.basename(output_file_prefix).replace("{", "{{").replace("}", "}}")
-    # As pyBacktrack decides whether it is a template: "${time}", or "$time" followed by a
-    # character that cannot continue a name.
-    if re.search(r"(\$\{time\}|\$time[^A-Za-z0-9_])", output_file_prefix):
-        return re.sub(r"\$\{\{time\}\}|\$time(?![A-Za-z0-9_])", "{}", name)
-    return name + "_{}.nc"
+    """`output_file_prefix`'s filenames, with ``{0}`` where the time goes (for messages,
+    and it may go in more than one place): the name alone, or the whole path if the time is
+    in one of its directories."""
+    # (A character no path has, to find again.)
+    path = _pybacktrack_filename_format(output_file_prefix, "\0")
+    name = os.path.basename(path)
+    if "\0" not in name:
+        name = path
+    return name.replace("{", "{{").replace("}", "}}").replace("\0", "{0}")
+
+
+def _check_pybacktrack_filename_format(name, file_prefix, must_be_a_template=False):
+    """Raise ValueError if pyBacktrack could not fill in the time in `file_prefix` (the
+    argument `name`), as it does with ``str.format()``; or if it has no ``${time}`` for it
+    and `must_be_a_template` (pyBacktrack appends the time to an output prefix that has
+    none, but refuses a merge format that has none, once it has backtracked)."""
+    if must_be_a_template and not _TIME_TEMPLATE.search(file_prefix):
+        raise ValueError(
+            f"{name} ({file_prefix!r}) must have '${{time}}' where the time goes: it names "
+            "the Steps 1-4 grid of each time."
+        )
+    try:
+        _pybacktrack_filename_format(file_prefix, "{time:.0f}").format(time=0.0)
+    except (IndexError, KeyError, ValueError):
+        raise ValueError(
+            f"{name} ({file_prefix!r}) has a '{{' or '}}' that pyBacktrack, which fills in "
+            "the time with str.format(), cannot read: double each one that is part of the "
+            "path ('{{' and '}}')."
+        ) from None
+
+
+def _literal_in_template(path):
+    """`path` (a directory, say) as it must be written in a file prefix that is a template
+    for pyBacktrack to mean itself: its ``$`` doubled for ``string.Template``, and its braces
+    for ``str.format()``."""
+    return os.fspath(path).replace("$", "$$").replace("{", "{{").replace("}", "}}")
+
+
+def _pybacktrack_grid_spacing(grid_spacing_degrees):
+    """The grid spacing to give pyBacktrack for `grid_spacing_degrees`, which is checked as
+    Steps 1-4 check theirs.
+
+    pyBacktrack takes ``floor(180 / spacing) + 1`` latitudes (and ``floor(360 / spacing) + 1``
+    longitudes), so a spacing a hair above a whole number of intervals -- 0.01666667 for an
+    arc-minute, which Steps 1-4 take as one -- loses it the row at the North Pole and the
+    column at 180, which its merged grids then have as NaN. It is given 180 over the whole
+    number of intervals instead: the spacing itself wherever that is exact (0.1, 0.25), and
+    a hair less where that division rounds up.
+    """
+    intervals = intervals_in_180_degrees("grid_spacing_degrees", grid_spacing_degrees)
+    spacing = 180.0 / intervals
+    while (
+        math.floor(180.0 / spacing) < intervals
+        or math.floor(360.0 / spacing) < 2 * intervals
+    ):
+        spacing = math.nextafter(spacing, 0.0)
+    return spacing
+
+
+def _pybacktrack_times(youngest_time, oldest_time, time_step):
+    """The times pyBacktrack generates for a call (in its reconstruct_paleo_bathymetry)."""
+    return [
+        float(time) for time in np.arange(youngest_time, oldest_time + 1e-6, time_step)
+    ]
+
+
+def _check_generated_times(times, generated_times, time_step, decimal_places_in_time):
+    """Raise ValueError unless `generated_times`, which a pyBacktrack call would generate
+    for `times`, are as many and have their names (as filenames have them)."""
+    if len(generated_times) != len(times):
+        raise ValueError(
+            f"pyBacktrack would generate {len(generated_times)} time(s) from "
+            f"{times[0]!r} to {times[-1]!r} Ma every {time_step!r} Myr, not the "
+            f"{len(times)} expected: use a time step that divides the range of times."
+        )
+    times = np.asarray(times, dtype=float)
+    generated_times = np.asarray(generated_times, dtype=float)
+    # Only those that differ can have another name, and of those that differ in their last
+    # bits, only one next to a rounding boundary of the decimal places (within far more than
+    # those bits, and than the error in working this out): few or none, where comparing
+    # every name of a long, fractional series of times, for each call, would take seconds.
+    scaled = np.abs(times) * 10.0**decimal_places_in_time
+    next_to_boundary = np.abs(scaled - np.floor(scaled) - 0.5) < 1e-6 + 1e-9 * scaled
+    far_apart = np.abs(generated_times - times) > 1e-9 * np.maximum(1.0, np.abs(times))
+    for index in np.flatnonzero(
+        (generated_times != times) & (next_to_boundary | far_apart)
+    ):
+        time, generated_time = float(times[index]), float(generated_times[index])
+        name = format_time_in_filename(time, decimal_places_in_time)
+        generated_name = format_time_in_filename(generated_time, decimal_places_in_time)
+        if generated_name != name:
+            raise _rounding_boundary_error(
+                time, name, generated_time, generated_name, decimal_places_in_time
+            )
+
+
+def _rounding_boundary_error(time, name, generated_time, generated_name, places):
+    return ValueError(
+        f"Step 5 cannot use {places} decimal place(s) of time in filenames for these "
+        f"times: the grid for {time!r} Ma is named for {name} Ma, but pyBacktrack, which "
+        "generates the times again from the first time of each of its calls and the time "
+        f"step, would get {generated_time!r} Ma and look for {generated_name} Ma. The times "
+        "fall on a rounding boundary: pass decimal_places_in_time="
+        f"{places + 1} (or higher), or use times that need fewer decimal places."
+    )
+
+
+def _check_pybacktrack_call_times(times, time_step, decimal_places_in_time):
+    """Raise ValueError unless a pyBacktrack call from the first of `times` to the last
+    generates times with their names (as filenames have them)."""
+    _check_generated_times(
+        times,
+        np.arange(times[0], times[-1] + 1e-6, time_step),
+        time_step,
+        decimal_places_in_time,
+    )
+
+
+def _check_pybacktrack_times(times, time_step, decimal_places_in_time):
+    """Raise ValueError unless pyBacktrack would find a Step 4 grid for each of `times`
+    (sorted, `time_step` apart), however Step 5 splits them between its calls.
+
+    Step 4 names each grid by its time, to `decimal_places_in_time`. pyBacktrack is given
+    the first and last time of a call and the time step, and generates the times between
+    again, which can differ from `times` in their last bits: enough, for a time on a
+    rounding boundary of `decimal_places_in_time` (0.45 at one decimal place, or 16.5 at
+    none), to give it another name. Which calls there will be is decided when Step 5 runs
+    (by the memory there is then), so every time is tried as the first of a call.
+    """
+    times = np.array(sorted(set(times)), dtype=float)
+    if times.size < 2:
+        return
+    # One call for them all, as merge_pybacktrack_paleobathymetry() works them out ...
+    all_generated_times = np.arange(times[0], times[-1] + 1e-6, time_step)
+    _check_generated_times(
+        times, all_generated_times, time_step, decimal_places_in_time
+    )
+    # ... and a call from each of those on.
+    for first in range(1, times.size - 1):
+        generated_times = np.arange(
+            all_generated_times[first], all_generated_times[-1] + 1e-6, time_step
+        )
+        _check_generated_times(
+            times[first:], generated_times, time_step, decimal_places_in_time
+        )
+
+
+def _check_pybacktrack_kwargs(pybacktrack, pybacktrack_kwargs):
+    """Raise TypeError if `pybacktrack_kwargs` has a name that is not an argument of
+    ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: a misspelt one, say."""
+    function = getattr(pybacktrack, "reconstruct_paleo_bathymetry_grids", None)
+    if function is None or not pybacktrack_kwargs:
+        return
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return
+    if any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return
+    unknown = sorted(set(pybacktrack_kwargs) - set(parameters))
+    if unknown:
+        suggestions = [
+            f"{name} (did you mean {close[0]}?)" if close else name
+            for name in unknown
+            for close in [difflib.get_close_matches(name, parameters, n=1)]
+        ]
+        raise TypeError(
+            "pybacktrack.reconstruct_paleo_bathymetry_grids() has no argument named "
+            f"{', '.join(suggestions)}: pybacktrack_kwargs are passed on to it."
+        )
 
 
 def _reconstruct_paleo_bathymetry_grids(*args, **kwargs):

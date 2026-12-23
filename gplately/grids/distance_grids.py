@@ -56,11 +56,12 @@ from importlib.resources import files
 import numpy as np
 import pygplates
 
-from ._grids import _sample_age_grid, read_netcdf_grid, sample_grid, write_netcdf_grid
+from ._grids import _sample_age_grid_file, write_netcdf_grid
 from ._utils import (
     DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME,
     check_time_increment_covers_times,
     check_times_are_distinct_in_filenames,
+    check_times_are_not_negative,
     time_index_at_or_after,
     distance_grid_filename,
     format_spacing_in_filename,
@@ -581,6 +582,75 @@ def _features_at(features, time, time_increment):
     return features
 
 
+def _times_without_valid_features(features, times):
+    """Those of `times` at which none of `features` is valid (by its valid time)."""
+    # Many features share a valid time (the passive margins of one time step, say).
+    valid_times = {feature.get_valid_time() for feature in features}
+    begin_times = np.array([begin for begin, _ in valid_times], dtype=float)
+    end_times = np.array([end for _, end in valid_times], dtype=float)
+    times_array = np.asarray(times, dtype=float)
+    # (Distant past is infinity, distant future minus infinity.)
+    has_valid_feature = (
+        (begin_times[:, np.newaxis] >= times_array[np.newaxis, :])
+        & (end_times[:, np.newaxis] <= times_array[np.newaxis, :])
+    ).any(axis=0)
+    return [time for time, has in zip(times, has_valid_feature) if not has]
+
+
+def _check_proximity_features_cover_step_2(proximity_features, extent, time_increment):
+    """Warn if none of the proximity features given is valid at some of Step 2's time steps,
+    and refuse if at all of them, as `_contour_for_step_2` does for those it contours.
+
+    Features are reconstructed only at times they are valid at, so such a time step has
+    nothing to measure to: every ocean point is recorded at the greatest distance, with no
+    other sign of it. Passive margins from generate_passive_margins() are each valid for one
+    time step, so this is what happens with those made only at the age grids' times (Step 2
+    reconstructs far past the oldest of them), or further apart than Step 2's steps.
+    """
+    times = _contour_times(extent, time_increment)
+    without = _times_without_valid_features(proximity_features, times)
+    if not without:
+        return
+    advice = (
+        "Passive margins from gplately.generate_passive_margins() (or 'gplately "
+        "generate-passive-margins') are each valid for one time step, so Step 2 needs "
+        f"them at every time step it takes: every {time_increment:g} Myr (its "
+        f"time_increment, which their time_step should equal) from {times[0]:g} Ma back to "
+        f"{times[-1]:g} Ma, the oldest time it reconstructs ocean points to, not only at "
+        "the age grids' times. Or have Step 2 contour the continents itself "
+        "(continent_polygon_features, or --contour-continents), which does that"
+    )
+    if len(without) == len(times):
+        raise ValueError(
+            "None of the proximity features given is valid at any of Step 2's "
+            f"{len(times)} time step(s) ({_times_text(times)} Ma), by their valid times, "
+            f"so there is nothing to measure distances to. {advice}."
+        )
+    logger.warning(
+        "Step 2: none of the proximity features given is valid at %d of its %d time steps "
+        "(%s Ma), by their valid times. At those, every ocean point is recorded at the "
+        "greatest distance there is (half the Earth's circumference), raising its mean. "
+        "%s.",
+        len(without),
+        len(times),
+        _times_text(without),
+        advice,
+    )
+
+
+def _check_clamp_distance_km(clamp_distance_km):
+    """Raise ValueError unless `clamp_distance_km` is None (no clamp) or positive."""
+    if clamp_distance_km is not None and not (
+        isinstance(clamp_distance_km, numbers.Real)
+        and not isinstance(clamp_distance_km, (bool, np.bool_))
+        and clamp_distance_km > 0
+    ):
+        raise ValueError(
+            "clamp_distance_km must be positive, or None for no clamp, not "
+            f"{clamp_distance_km!r}: every mean distance would be clamped to it."
+        )
+
+
 def _checked_step_2_arguments(
     age_grid_filenames_and_times,
     *,
@@ -625,6 +695,7 @@ def _checked_step_2_arguments(
     check_max_memory_usage_in_gb(max_memory_usage_in_gb)
 
     age_grid_times = [time for _, time in age_grid_filenames_and_times]
+    check_times_are_not_negative(age_grid_times)
     check_time_increment_covers_times(age_grid_times, time_increment)
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DISTANCE_GRID_DECIMAL_PLACES_IN_TIME
@@ -789,11 +860,9 @@ def _step_2_extent_of(
 
 
 def _age_grid_ocean_points(age_grid_filename, lon_flat, lat_flat):
-    """The points (indices into the flattened grid) where an age grid has an age, and the ages."""
-    age_grid, grid_lon, grid_lat = read_netcdf_grid(
-        age_grid_filename, return_grids=True
-    )
-    ages = _sample_age_grid(lon_flat, lat_flat, age_grid, grid_lon, grid_lat)
+    """The points (indices into the flattened grid) where an age grid has an age, and the
+    ages. The age grid must be global (ValueError otherwise)."""
+    ages = _sample_age_grid_file(age_grid_filename, lon_flat, lat_flat)
     flat_indices = np.flatnonzero(np.isfinite(ages))
     return flat_indices, ages[flat_indices]
 
@@ -1109,8 +1178,10 @@ def _plan_distance_tasks(
     Then memory. A process holds a task's points (every point of its age grids at once), the
     extra while stepping its largest age grid back, and its results; and the results of a
     finished task can wait in the main process until it gets to them, so they count twice. If
-    the processes would exceed `budget_bytes`, fewer run (and the tasks are chosen again for
-    that many); if even one is too big, its tasks take fewer age grids.
+    the processes would exceed `budget_bytes`, as many run as fit with tasks of that size,
+    and their tasks are then made as big as still fit (up to the size chosen for that many
+    processes). If only one fits, or not even one, one process takes as many age grids per
+    task as fit.
 
     Parameters
     ----------
@@ -1158,29 +1229,35 @@ def _plan_distance_tasks(
             )
         return math.ceil(num_age_grids / num_workers)
 
-    workers = max_workers
-    while True:
-        batch_size = batch_size_for(workers)
-        num_workers = min(workers, math.ceil(num_age_grids / batch_size))
+    batch_size = batch_size_for(max_workers)
+    num_workers = min(max_workers, math.ceil(num_age_grids / batch_size))
+    process_bytes = bytes_per_process(batch_size)
+    if num_workers * process_bytes <= budget_bytes:
+        return _DistanceTaskPlan(batch_size, num_workers, process_bytes, budget_bytes)
+
+    # Fewer processes: as many as fit with tasks of this size. (Not the tasks chosen for
+    # that many, which are bigger and need more memory each, so that fewer still would fit:
+    # choosing again and again could end on one process where several fit.)
+    num_workers = int(budget_bytes // process_bytes)
+    if num_workers >= 2:
+        # Then tasks as big as still fit, for the sharing, while each process has one.
+        for larger_batch_size in range(batch_size_for(num_workers), batch_size, -1):
+            larger_process_bytes = bytes_per_process(larger_batch_size)
+            if (
+                math.ceil(num_age_grids / larger_batch_size) >= num_workers
+                and num_workers * larger_process_bytes <= budget_bytes
+            ):
+                batch_size, process_bytes = larger_batch_size, larger_process_bytes
+                break
+        return _DistanceTaskPlan(batch_size, num_workers, process_bytes, budget_bytes)
+
+    # One process: every age grid in one task, or if that is too big, smaller tasks.
+    batch_size = num_age_grids
+    process_bytes = bytes_per_process(batch_size)
+    while batch_size > 1 and process_bytes > budget_bytes:
+        batch_size -= 1
         process_bytes = bytes_per_process(batch_size)
-        if num_workers * process_bytes <= budget_bytes:
-            return _DistanceTaskPlan(
-                batch_size, num_workers, process_bytes, budget_bytes
-            )
-        fitting_workers = int(budget_bytes // process_bytes)
-        if 1 <= fitting_workers < num_workers:
-            # Fewer processes, each with the tasks chosen for that many. (Strictly fewer
-            # each time round, so this ends.)
-            workers = fitting_workers
-            continue
-        if num_workers > 1:
-            workers = 1
-            continue
-        # One process, and even its task is too big: smaller tasks.
-        while batch_size > 1 and process_bytes > budget_bytes:
-            batch_size -= 1
-            process_bytes = bytes_per_process(batch_size)
-        return _DistanceTaskPlan(batch_size, 1, process_bytes, budget_bytes)
+    return _DistanceTaskPlan(batch_size, 1, process_bytes, budget_bytes)
 
 
 def _generous_task_fixed_bytes(setup):
@@ -1254,24 +1331,39 @@ def _choose_distance_tasks(
             # In a worker, so that the worker's own interpreter and imports are counted, and
             # with the thread limits the tasks' workers will have.
             with worker_processes(1, unconstrained.num_workers) as executor:
-                _, task_fixed_bytes, held, step = executor.submit(
+                memory_at_start, memory_after_setup, held, step = executor.submit(
                     _measure_task_memory, setup, largest_filename, largest_time
                 ).result()
+            task_fixed_bytes = memory_after_setup
         else:
             memory_at_start, memory_after_setup, held, step = _measure_task_memory(
                 setup, largest_filename, largest_time
             )
             # The features are already loaded here, so this is what a task adds.
             task_fixed_bytes = max(0, memory_after_setup - memory_at_start)
+        measured_costs = (
+            _MEMORY_SAFETY_FACTOR * max(held, _MIN_HELD_BYTES_PER_POINT),
+            _MEMORY_SAFETY_FACTOR * max(step, _MIN_STEP_BYTES_PER_POINT),
+            result_bytes_per_age_grid,
+        )
         plan = _plan_distance_tasks(
             point_counts,
             max_workers,
             budget_bytes,
             _MEMORY_SAFETY_FACTOR * task_fixed_bytes,
-            _MEMORY_SAFETY_FACTOR * max(held, _MIN_HELD_BYTES_PER_POINT),
-            _MEMORY_SAFETY_FACTOR * max(step, _MIN_STEP_BYTES_PER_POINT),
-            result_bytes_per_age_grid,
+            *measured_costs,
         )
+        if plan.num_workers == 1 and unconstrained.num_workers > 1:
+            # One process is this one (no worker is started for it), where the features are
+            # already loaded and a task costs only what it adds: planned again with that,
+            # rather than with a worker's whole cost (and a warning that it may not fit).
+            plan = _plan_distance_tasks(
+                point_counts,
+                1,
+                budget_bytes,
+                _MEMORY_SAFETY_FACTOR * max(0, memory_after_setup - memory_at_start),
+                *measured_costs,
+            )
         measured = True
 
     logger.info(
@@ -1399,13 +1491,24 @@ def generate_passive_margin_distance_grids(
         EarthByte Mesozoic-Cenozoic plate models published up to 2022, but not those with
         substantially altered continent-ocean boundaries (the Clennett and Alfonso
         families), nor passive margins from before Pangea's breakup (beyond about 250 Ma).
+
+        A feature is measured to only at the times it is valid at. So features with valid
+        times, as :func:`gplately.generate_passive_margins`'s have (each for its own time
+        step), must between them be valid at every time step taken here: every
+        `time_increment` from the youngest age grid's time back to the oldest time any
+        ocean point is reconstructed to (its formation, or `max_reconstruction_time`), which
+        is far past the oldest age grid's time. At a time step with none, every ocean point
+        is recorded at the greatest distance there is: that is warned of, and refused if no
+        time step has any. (`continent_polygon_features` makes them at those time steps.)
     topological_features : any argument accepted by pygplates.FeaturesFunctionArgument
         The topological plate boundary / network features used to reconstruct ocean points
         backward through time.
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
-        non-ocean and excluded.
+        non-ocean and excluded. An age grid must be global (360 degrees of longitude,
+        and latitudes to within half a cell of both poles; gridline- or pixel-registered):
+        a regional one is refused. Times must not be negative.
     grid_spacing : float, default: 0.1
         Spacing (degrees) of the returned (and written) mean-distance grids. It must
         divide 180 degrees into a whole number of intervals, as must
@@ -1449,9 +1552,11 @@ def generate_passive_margin_distance_grids(
         `rotation_model` is already a :class:`pygplates.RotationModel`, overriding that
         model's own default anchor plate.
     clamp_distance_km : float, optional
-        If given, mean distances above this are clamped to it (the sediment-thickness
-        relationship in :func:`generate_sediment_thickness_grids` is only calibrated over a
-        finite distance range; see its docstring).
+        If given, mean distances above this (km) are clamped to it, in the grids returned
+        and written. It must be positive; ``None`` (the default) does not clamp them. (The
+        sediment-thickness relationship of Step 3 is fitted over distances up to 3000 km,
+        and clamps the distances it is given to that by itself, whatever this is: see
+        :func:`gplately.dutkiewicz_2017_sediment_thickness`'s ``max_distance_km``.)
     proximity_feature_types : sequence of str, optional
         If given, restrict `proximity_features` to these qualified feature type names (e.g.
         ``["gpml:PassiveContinentalBoundary"]``) before measuring distance.
@@ -1567,7 +1672,8 @@ def generate_passive_margin_distance_grids(
         ``(lat, lon)`` array of lifetime-mean distance in kilometres. It is NaN where the
         age grid has no data and, when filtering up from `internal_grid_spacing`, at the
         few ocean points with no computed point within 1.2 internal spacings -- narrow seas
-        the coarser grid misses (about 0.1% of the ocean at the defaults). An age grid with
+        the coarser grid misses (a few hundred nodes, under 0.01% of the ocean, at the
+        defaults). An age grid with
         no input points inside it at all is warned about and skipped, so it has no entry
         here and no output file -- callers should not assume every time in
         `age_grid_filenames_and_times` is present.
@@ -1580,9 +1686,11 @@ def generate_passive_margin_distance_grids(
         `shortest_path_grid_subdivision_depth` is not a whole number of at least 1, if
         `return_grids` is false without `output_directory`, if
         `time_increment` is not positive, if some time in
-        `age_grid_filenames_and_times` is not a multiple of it, if two of those times would
-        be written to the same file, if `proximity_features` is empty or contains
-        polygons, if no topologies resolve at the youngest age grid's time (so nothing could
+        `age_grid_filenames_and_times` is negative or not a multiple of it, if two of those
+        times would be written to the same file, if an age grid is not global, if
+        `clamp_distance_km` is not positive, if
+        `proximity_features` is empty, contains polygons, or has none valid at any time step,
+        if no topologies resolve at the youngest age grid's time (so nothing could
         be reconstructed), if `continent_polygon_features` is given with
         `proximity_features`, `proximity_feature_types` or `continent_obstacle_features`, if
         `contouring_kwargs`
@@ -1713,6 +1821,7 @@ def _distance_grids(
         max_memory_usage_in_gb=max_memory_usage_in_gb,
         shortest_path_grid_subdivision_depth=shortest_path_grid_subdivision_depth,
     )
+    _check_clamp_distance_km(clamp_distance_km)
 
     rotation_model = pygplates.RotationModel(
         rotation_model, default_anchor_plate_id=anchor_plate_id
@@ -1858,6 +1967,18 @@ def _distance_grids(
         "point_spacing": point_spacing,
     }
 
+    # Proximity features that were given (the default ones are present-day passive margins,
+    # whose reach back in time is reported above; contoured ones are checked when contoured)
+    # must be valid at the time steps Step 2 takes, or there is nothing to measure to.
+    if (
+        proximity_feature_list is not None
+        and not using_default_proximity_features
+        and age_grid_point_counts
+    ):
+        _check_proximity_features_cover_step_2(
+            proximity_feature_list, extent, time_increment
+        )
+
     if output_directory:
         os.makedirs(output_directory, exist_ok=True)
 
@@ -1870,27 +1991,17 @@ def _distance_grids(
                 mean_distance_km,
             )
         if upscale:
-            age_grid, grid_lon, grid_lat = read_netcdf_grid(
-                age_grid_filename, return_grids=True
-            )
             # Nearest, not linear: linear sampling makes NaN spread one cell into the ocean
             # around it. On an age grid at the output spacing the output points are its own
             # nodes, so this is exactly the age grid's ocean.
             output_is_ocean = np.isfinite(
-                sample_grid(
+                _sample_age_grid_file(
+                    age_grid_filename,
                     output_lon_flat,
                     output_lat_flat,
-                    age_grid,
-                    method="nearest",
-                    extent=(
-                        float(grid_lon[0]),
-                        float(grid_lon[-1]),
-                        float(grid_lat[0]),
-                        float(grid_lat[-1]),
-                    ),
+                    nearest_only=True,
                 )
             )
-            del age_grid
             mean_distance_km = _upscale_mean_distances(
                 mean_distance_km,
                 lon_flat,

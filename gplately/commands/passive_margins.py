@@ -18,14 +18,18 @@
 import argparse
 import logging
 
-from ..grids.passive_margins import generate_passive_margins
+from ..grids.passive_margins import _generate_passive_margins
 from ._contouring_args import (
     _add_contouring_command_arguments,
     _add_passive_margin_arguments,
     _contouring_kwargs,
     _resolve_continent_files,
 )
-from ._common_args import _plate_model, _time_range
+from ._common_args import (
+    _decimal_places_advice_as_the_flag,
+    _plate_model,
+    _time_range,
+)
 
 _logger = logging.getLogger("gplately")
 
@@ -53,19 +57,23 @@ def _run_generate_passive_margins(args):
     _logger.info(f"Using rotation files: {rotation_files}")
     _logger.info(f"Using topology files: {topology_files}")
 
-    generate_passive_margins(
-        rotation_model=rotation_files,
-        continent_polygon_features=continent_files,
-        topological_features=topology_files,
-        times=times,
-        anchor_plate_id=args.anchor_plate_id or 0,
-        time_step=args.time_step,
-        output_directory=args.output_dir,
-        decimal_places_in_time=args.decimal_places_in_time,
-        nprocs=args.nprocs,
-        max_memory_usage_in_gb=args.max_memory_usage_in_gb,
-        **contouring_kwargs,
-    )
+    # gplately.generate_passive_margins(), but each continent mask is written and let go,
+    # where that keeps every one to return (6.5 MB a time at 0.1 degrees).
+    with _decimal_places_advice_as_the_flag():
+        _generate_passive_margins(
+            rotation_model=rotation_files,
+            continent_polygon_features=continent_files,
+            topological_features=topology_files,
+            times=times,
+            contouring_options=contouring_kwargs,
+            anchor_plate_id=args.anchor_plate_id or 0,
+            time_step=args.time_step,
+            output_directory=args.output_dir,
+            decimal_places_in_time=args.decimal_places_in_time,
+            nprocs=args.nprocs,
+            max_memory_usage_in_gb=args.max_memory_usage_in_gb,
+            keep_continent_masks=False,
+        )
     _logger.info(
         f"Passive margins, continent contours and subduction zones written to "
         f"{args.output_dir}"
@@ -90,6 +98,15 @@ def add_parser(parser):
             "    gplately gpm output_dir -m muller2025 -e 0 -s 100\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Each time's passive margins are valid for its own time step. To give them to\n"
+            "'generate-distance-grids' or 'paleobathymetry' as --proximity-features, make\n"
+            "them at every time step those take: --time-step equal to their\n"
+            "--time-increment, and --max-time as far back as they reconstruct ocean points,\n"
+            "which is the age of the oldest ocean floor in the age grids (or their\n"
+            "--max-reconstruction-time), far past their own --max-time. Their\n"
+            "--contour-continents does this as part of the run."
+        ),
     )
     cmd.set_defaults(func=_run_generate_passive_margins)
     _add_passive_margin_command_arguments(cmd)

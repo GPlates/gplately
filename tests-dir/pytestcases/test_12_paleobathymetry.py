@@ -1,10 +1,15 @@
 import argparse
+import atexit
+import functools
 import inspect
 import logging
 import math
 import os
 import pathlib
+import re
+import shutil
 import sys
+import tempfile
 
 import netCDF4
 import numpy as np
@@ -861,7 +866,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     continents (wherever the age grid has no age) -- even at the age grid's own nodes, once rounding moves a point off its node. So
     there the nearest node's age is taken: a point has an age wherever its nearest node does,
     and elsewhere the linear interpolation as before. Steps 1-4 all sample this way."""
-    from gplately.grids._grids import _sample_age_grid, sample_grid, write_netcdf_grid
+    from gplately.grids._grids import sample_grid, write_netcdf_grid
     from gplately.grids.distance_grids import _age_grid_ocean_points
 
     grid_lon = np.linspace(-180.0, 180.0, 37)
@@ -875,7 +880,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     off_lon, off_lat = lon_2d + 1e-9, lat_2d - 1e-9
     linear = sample_grid(off_lon, off_lat, age, method="linear", extent="global")
     assert np.isfinite(linear).sum() < (~is_continent).sum()
-    ages = _sample_age_grid(off_lon, off_lat, age, grid_lon, grid_lat)
+    ages = sample_grid(off_lon, off_lat, age, nearest_where_nan=True)
     np.testing.assert_array_equal(np.isfinite(ages), ~is_continent)
     np.testing.assert_allclose(ages[~is_continent], age[~is_continent], rtol=1e-9)
 
@@ -883,7 +888,7 @@ def test_ages_beside_the_continents_come_from_the_nearest_node(tmp_path):
     # node's age if that is ocean, and none if it is continent.
     points_lon = np.array([-95.0, -6.0, 4.0])
     points_lat = np.array([-45.0, 10.0, 10.0])
-    ages = _sample_age_grid(points_lon, points_lat, age, grid_lon, grid_lat)
+    ages = sample_grid(points_lon, points_lat, age, nearest_where_nan=True)
     assert ages[0] == pytest.approx(100.0 + 0.1 * -95.0 + 0.2 * -45.0)
     assert ages[1] == pytest.approx(100.0 + 0.1 * -10.0 + 0.2 * 10.0)
     assert np.isnan(ages[2])
@@ -1914,12 +1919,39 @@ def test_several_processes_share_widely_only_when_none_is_left_idle():
 
 
 def test_too_little_memory_runs_fewer_processes_first():
-    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. With
-    # four processes the tasks are chosen again (13 age grids, 0.79 GB, which fits three),
-    # and with three (17 age grids, 0.86 GB) they fit.
+    # 15 processes with 7 age grids each need about 0.7 GB apiece, and 3 GB fits four. Four
+    # run, on tasks as big as still fit: 10 age grids (0.745 GB), not the 13 chosen for four
+    # processes with memory to spare (0.79 GB, which only three fit).
     plan = _plan([125_000] * 101, max_workers=15, budget_gb=3.0)
-    assert (plan.batch_size, plan.num_workers) == (17, 3)
+    assert (plan.batch_size, plan.num_workers) == (10, 4)
     assert plan.fits
+
+
+def test_too_little_memory_does_not_drop_to_one_process_when_several_fit():
+    """Choosing the tasks again for each smaller number of processes made them bigger each
+    time (two tasks per process), so that fewer and fewer fit: one process, with a very
+    large task, where three fit."""
+    # 251 age grids at 0.5 degrees on 8 processes, with 4 GB to spare (an 8 GB laptop):
+    # 16 per task at 1.2 GB, of which three fit.
+    plan = _plan(
+        [156_000] * 251,
+        max_workers=8,
+        budget_gb=4.0,
+        fixed_gb=0.6,
+        held=200,
+        step=1000,
+        result_bytes_per_age_grid=8 * 721 * 361,
+    )
+    assert plan.fits
+    assert plan.num_workers == 3
+    # Tasks no smaller than those chosen for 8 processes, and each process has one.
+    assert 16 <= plan.batch_size <= 42
+    # With room for only one, it takes them all in one task if that fits ...
+    plan = _plan([125_000] * 8, max_workers=8, budget_gb=1.0)
+    assert (plan.batch_size, plan.num_workers) == (8, 1) and plan.fits
+    # ... and with room for the 15, nothing changes.
+    plan = _plan([125_000] * 101, max_workers=15, budget_gb=64)
+    assert (plan.batch_size, plan.num_workers) == (7, 15)
 
 
 def test_then_smaller_tasks_if_even_one_task_is_too_big():
@@ -2611,7 +2643,7 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
     monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         passive_margins_cmd,
-        "generate_passive_margins",
+        "_generate_passive_margins",
         lambda **kwargs: captured.update(kwargs),
     )
 
@@ -2623,6 +2655,14 @@ def test_passive_margins_cli_merges_cratons_only_into_the_models_continents(
 
     assert captured["continent_polygon_features"] == expected_continent_files
     assert (captured["nprocs"], captured["max_memory_usage_in_gb"]) == (-2, None)
+    # Written, not kept to be returned: the command returns nothing.
+    assert captured["keep_continent_masks"] is False
+    assert captured["contouring_options"] == {
+        "point_spacing_degrees": 0.25,
+        "area_threshold_square_kms": 0.0,
+        "exclusion_area_threshold_square_kms": 800000.0,
+        "max_distance_of_subduction_from_active_margin_kms": 500.0,
+    }
 
 
 def test_an_all_nan_age_grid_produces_no_output(
@@ -3004,13 +3044,24 @@ class _FakePyBacktrack:
         monkeypatch.setattr(module, "_call_in_worker_process", record_in_worker)
 
 
+@functools.lru_cache(maxsize=None)
+def _global_age_grid_filename():
+    """A (coarse) global age grid, for Step 5's present-day age grid where pyBacktrack is
+    faked: Step 5 checks, before it calls pyBacktrack, that it is there and global."""
+    directory = tempfile.mkdtemp(prefix="gplately-test-age-grid-")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    age_grid_filename = os.path.join(directory, "age_0Ma.nc")
+    gplately.write_netcdf_grid(age_grid_filename, np.full((19, 37), 10.0))
+    return age_grid_filename
+
+
 def _merge_with_fake_pybacktrack(**kwargs):
+    kwargs.setdefault("present_day_age_grid_filename", _global_age_grid_filename())
     return merge_pybacktrack_paleobathymetry(
         output_file_prefix="out/paleobathymetry_${time}Ma.nc",
         merge_paleobathymetry_filename_format="paleobathymetry_${time}Ma.nc",
         rotation_filenames="rotations.rot",
         static_polygon_filename="static_polygons.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
         **kwargs,
     )
 
@@ -3191,12 +3242,18 @@ def test_pybacktracks_present_day_grid_is_written_by_the_first_call_only(monkeyp
 @pytest.mark.parametrize(
     "output_file_prefix, template",
     [
-        ("out/bathymetry_${time}Ma.nc", "bathymetry_{}Ma.nc"),
-        ("out/bathymetry_$time.nc", "bathymetry_{}.nc"),
+        ("out/bathymetry_${time}Ma.nc", "bathymetry_{0}Ma.nc"),
+        ("out/bathymetry_$time.nc", "bathymetry_{0}.nc"),
         # Not a template to pyBacktrack: "$time" at the end, or followed by more of a name.
-        ("out/bathymetry_$time", "bathymetry_$time_{}.nc"),
-        ("out/bathymetry_$timeMa", "bathymetry_$timeMa_{}.nc"),
-        ("out/bathymetry", "bathymetry_{}.nc"),
+        ("out/bathymetry_$time", "bathymetry_$time_{0}.nc"),
+        ("out/bathymetry_$timeMa", "bathymetry_$timeMa_{0}.nc"),
+        ("out/bathymetry", "bathymetry_{0}.nc"),
+        # The time in a directory, and twice.
+        ("out/${time}Ma/bathymetry.nc", "out/{0}Ma/bathymetry.nc"),
+        ("out/bathymetry_${time}_${time}.nc", "bathymetry_{0}_{0}.nc"),
+        # A brace that is part of the name stays one, in a message.
+        ("out/{{a}}/bathymetry_${time}.nc", "bathymetry_{0}.nc"),
+        ("out/bathymetry_{{a}}", "bathymetry_{{{{a}}}}_{0}.nc"),
     ],
 )
 def test_clashing_times_are_reported_with_pybacktracks_filenames(
@@ -3489,7 +3546,8 @@ def test_cli_rejects_colliding_times_before_reading_distance_grids(
         output_dir=str(tmp_path),
         decimal_places_in_time=None,
     )
-    with pytest.raises(ValueError, match="decimal_places_in_time"):
+    # (The library's advice, "pass decimal_places_in_time=1", in the command line's terms.)
+    with pytest.raises(ValueError, match="pass --decimal-places-in-time 1 "):
         sediment_grids_cmd._run_generate_sediment_grids(args)
 
 
@@ -3566,7 +3624,7 @@ def test_decimal_places_forwarded_to_both_pybacktrack_parameters(
         merge_paleobathymetry_filename_format="in/paleobathymetry_${time}Ma.nc",
         rotation_filenames="rotations.rot",
         static_polygon_filename="static_polygons.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
+        present_day_age_grid_filename=_global_age_grid_filename(),
         grid_spacing_degrees=0.5,
         oldest_time=2.0,
         decimal_places_in_time=decimal_places,
@@ -3644,10 +3702,9 @@ def test_generate_paleobathymetry_grids_sediment_thickness_kwargs_can_override_m
     gplately_muller_static_geometries,
     synthetic_age_grid_filename,
 ):
-    # generate_paleobathymetry_grids() always passes clamp_distance_km through to
-    # generate_sediment_thickness_grids() as max_distance_km; a caller-supplied
-    # sediment_thickness_kwargs["max_distance_km"] (a documented override) must not collide
-    # with that and raise "got multiple values for keyword argument".
+    # Step 3's distance limit is its own (max_distance_km, 3000 km unless
+    # sediment_thickness_kwargs gives another), apart from clamp_distance_km, which clamps
+    # Step 2's distance grids: giving both is not a clash.
     rotation_model, topology_features, _ = gplately_muller_reconstruction_files
     _, _, cobs = gplately_muller_static_geometries
 
@@ -3867,14 +3924,43 @@ def test_crosby09_is_not_pybacktracks_crosby_2007():
     assert abs(ours[0] - built_in[0]) > 25.0  # they differ at the ridge crest too
 
 
-def test_the_age_to_depth_callable_is_memoised():
-    """Called once per ocean point per decompaction step, so repeats should be cheap."""
-    function = ocean_age_to_depth_function("rhcw18")
-    first = function(37.5)
-    info_before = ocean_age_to_depth_function("rhcw18").func.cache_info()
-    assert function(37.5) == first
-    info_after = ocean_age_to_depth_function("rhcw18").func.cache_info()
-    assert info_after.hits > info_before.hits
+@pytest.mark.parametrize("model", AGE_DEPTH_MODELS)
+def test_the_age_to_depth_callable_converts_one_age_without_arrays(model, monkeypatch):
+    """pyBacktrack calls it once per ocean point per decompaction step, each with an age of
+    its own, so it converts one age without the array machinery of age_to_basement_depth()
+    (several times the cost of the conversion) -- to exactly the same value, at every branch
+    of every model, or Step 5's grids would change."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    rng = np.random.default_rng(12)
+    ages = np.concatenate(
+        [
+            rng.uniform(-5.0, 400.0, 5000),
+            # Each model's branches, and a hair either side of them.
+            [0.0, -0.0, -1e-300, 1e-300, 20.0, 70.0, 75.0, 160.0, 1000.0],
+            np.nextafter([20.0, 70.0, 75.0, 160.0], 0.0),
+            np.nextafter([20.0, 70.0, 75.0, 160.0], 1000.0),
+            # The last age of the shipped RHCW18 table.
+            [0.3000010466711368e3],
+        ]
+    )
+    from_arrays = -age_to_basement_depth(ages, model=model)
+    function = ocean_age_to_depth_function(model)
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("the array conversion was used for one age")
+
+    # (An alias gives the same function of age.)
+    stein_stein, gdh1 = (
+        ocean_age_to_depth_function(name) for name in ("stein_stein", "gdh1")
+    )
+
+    monkeypatch.setattr(module, "age_to_basement_depth", fail_if_called)
+    one_at_a_time = np.array([function(float(age)) for age in ages])
+    np.testing.assert_array_equal(one_at_a_time, from_arrays)
+    assert all(type(function(float(age))) is float for age in ages[:10])
+    assert np.isnan(function(float("nan")))
+    assert stein_stein(50.0) == gdh1(50.0)
 
 
 def test_missing_pybacktrack_reported_before_steps_1_to_4_run(
@@ -4532,8 +4618,11 @@ def test_threshold_functions_are_converted_keeping_their_arguments():
         _in_engine_units("area_kms", lambda time, continent: 1.0, 2.0)
     with pytest.raises(TypeError, match="1 to 3"):
         _in_engine_units("distance_kms", lambda a, b, c, d: 1.0, 2.0, max_arguments=3)
-    for bad in (-1.0, float("nan")):
-        with pytest.raises(ValueError, match="must not be negative"):
+    with pytest.raises(ValueError, match="must not be negative, not -1.0"):
+        _in_engine_units("distance_kms", -1.0, 2.0)
+    # (Not "must not be negative", which neither is.)
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="distance_kms must be a finite number"):
             _in_engine_units("distance_kms", bad, 2.0)
     for bad in (True, "100"):
         with pytest.raises(TypeError, match="must be a number"):
@@ -6526,7 +6615,7 @@ def test_generate_continent_contours_command(monkeypatch):
     monkeypatch.setattr(common_args_cmd, "PlateModelManager", FakePlateModelManager)
     monkeypatch.setattr(
         continent_contours_cmd,
-        "generate_continent_contours",
+        "_generate_continent_contours",
         lambda **kwargs: passed.update(kwargs),
     )
     args = parser.parse_args(
@@ -6554,11 +6643,14 @@ def test_generate_continent_contours_command(monkeypatch):
     ]
     assert passed["times"] == [0.0, 10.0, 20.0]
     assert passed["time_step"] == 10.0
-    assert passed["point_spacing_degrees"] == 1.0
-    assert passed["buffer_and_gap_distance_kms"].pre_pangea_time == 300.0
+    options = passed["contouring_options"]
+    assert options["point_spacing_degrees"] == 1.0
+    assert options["buffer_and_gap_distance_kms"].pre_pangea_time == 300.0
     assert passed["anchor_plate_id"] == 701
     assert passed["output_directory"] == "outdir"
     assert "topological_features" not in passed
+    # Each continent mask is written and let go, not kept to be returned.
+    assert passed["keep_continent_masks"] is False
 
     # A bad value is reported before anything is fetched, in terms of the flags.
     monkeypatch.setattr(continent_contours_cmd, "_plate_model", None)
@@ -6646,7 +6738,7 @@ def test_pybacktrack_always_runs_in_a_separate_process(
         merge_paleobathymetry_filename_format=str(tmp_path / "p_${time}Ma.nc"),
         rotation_filenames="rotations.rot",
         static_polygon_filename="static.gpml",
-        present_day_age_grid_filename="age_0Ma.nc",
+        present_day_age_grid_filename=_global_age_grid_filename(),
         grid_spacing_degrees=1.0,
         oldest_time=10.0,
         use_all_cpus=use_all_cpus,
@@ -6995,6 +7087,1467 @@ def test_step_2_is_closed_when_a_later_step_fails(
             output_directory=str(tmp_path),
         )
     assert closed == [True]
+
+
+# =============================================================================
+# What the final audit of the workflow found
+# =============================================================================
+
+# -- Age grids must be global -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "grid_lon, grid_lat, is_global",
+    [
+        # Gridline-registered: the first and last columns are the same meridian.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19), True),
+        (np.linspace(0.0, 360.0, 37), np.linspace(-90.0, 90.0, 19), True),
+        # North first.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(90.0, -90.0, 19), True),
+        # Without the repeated column.
+        (np.linspace(-180.0, 170.0, 36), np.linspace(-90.0, 90.0, 19), True),
+        # Pixel-registered: rows and columns at the centres of the cells.
+        (np.linspace(-175.0, 175.0, 36), np.linspace(-85.0, 85.0, 18), True),
+        (np.linspace(5.0, 355.0, 36), np.linspace(85.0, -85.0, 18), True),
+        # With coordinates stored as 32-bit numbers, which are not quite 179.95 and 89.95.
+        (
+            np.linspace(-179.95, 179.95, 3600).astype("float32"),
+            np.linspace(-89.95, 89.95, 1800).astype("float32"),
+            True,
+        ),
+        # Regional.
+        (np.linspace(40.0, 100.0, 7), np.linspace(-40.0, 0.0, 5), False),
+        # All the way round, but not to the poles; and to the poles, but not all the way.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(-80.0, 80.0, 17), False),
+        (np.linspace(-180.0, 150.0, 34), np.linspace(-90.0, 90.0, 19), False),
+        (np.linspace(-180.0, 180.0, 37), np.linspace(0.0, 90.0, 10), False),
+    ],
+)
+def test_which_age_grids_are_global(tmp_path, grid_lon, grid_lat, is_global):
+    from gplately.grids._grids import _check_age_grid_is_global, _sample_age_grid_file
+
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "ages.nc",
+        grid_lon,
+        grid_lat,
+        np.full((grid_lat.size, grid_lon.size), 7.0),
+    )
+    points = np.array([0.0, 180.0, -180.0, 37.0]), np.array([0.0, 90.0, -90.0, -41.0])
+    if is_global:
+        # Read from the file (its coordinates alone), and given them.
+        _check_age_grid_is_global(age_grid_filename)
+        _check_age_grid_is_global(age_grid_filename, grid_lon, grid_lat)
+        # It has ages everywhere, the poles and the dateline included.
+        np.testing.assert_array_equal(
+            _sample_age_grid_file(age_grid_filename, *points), np.full(4, 7.0)
+        )
+    else:
+        for arguments in ((), (grid_lon, grid_lat)):
+            with pytest.raises(ValueError, match="ages.nc' is not global: it has"):
+                _check_age_grid_is_global(age_grid_filename, *arguments)
+        with pytest.raises(ValueError, match="is not global"):
+            _sample_age_grid_file(age_grid_filename, *points)
+
+
+def test_a_pixel_registered_age_grid_on_0_to_360_is_sampled_at_its_own_columns(
+    tmp_path,
+):
+    """Reading it puts in a column at -180, half a cell before the next: taken as evenly
+    spaced with the rest, every column was sampled up to half a cell off."""
+    from gplately.grids._grids import _sample_age_grid_file
+
+    grid_lon = np.arange(5.0, 360.0, 10.0)
+    grid_lat = np.arange(-85.0, 90.0, 10.0)
+    # The age at each longitude is how far it is from 180 (so 175 Ma either side of 0).
+    age = np.repeat(np.abs(grid_lon - 180.0)[np.newaxis, :], grid_lat.size, axis=0)
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "ages.nc", grid_lon, grid_lat, age
+    )
+    lon = np.array([-175.0, -170.0, -95.0, 0.0, 5.0, 90.0, 172.0, 180.0, -180.0])
+    np.testing.assert_allclose(
+        _sample_age_grid_file(age_grid_filename, lon, np.full(lon.size, 20.0)),
+        [5.0, 10.0, 85.0, 175.0, 175.0, 90.0, 8.0, 5.0, 5.0],
+        atol=1e-4,
+    )
+
+
+def test_an_age_grid_in_two_pieces_is_not_global():
+    """A regional grid across the dateline on longitudes of 0 to 360 is read as two pieces
+    at either end of -180 to 180: all the way round, to look at its first and last columns.
+    """
+    from gplately.grids._grids import _check_age_grid_is_global
+
+    with pytest.raises(ValueError, match="is not global"):
+        _check_age_grid_is_global(
+            "ages.nc",
+            np.array([-180.0, -170.0, -160.0, -150.0, 150.0, 160.0, 170.0, 180.0]),
+            np.linspace(-90.0, 90.0, 19),
+        )
+
+
+def test_an_age_grid_that_is_not_global_is_refused_by_every_step(
+    monkeypatch,
+    tmp_path,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+):
+    """It was sampled as if it wrapped round the globe: repeated all over it, in Step 2's
+    ocean points and in the ages of Steps 1, 3 and 4. The workflow is global (and
+    pyBacktrack's grids are), so it is refused, before any grid is made."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+    from gplately.grids._grids import write_netcdf_grid
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+    # 40 to 100 E, 40 S to 0, every 10 degrees.
+    regional = str(tmp_path / "regional_ages.nc")
+    write_netcdf_grid(regional, np.full((5, 7), 3.0), extent=(40.0, 100.0, -40.0, 0.0))
+    # (After a global one, which is fine.)
+    age_grids = [(synthetic_age_grid_filename, 0.0), (regional, 1.0)]
+    refused = pytest.raises(ValueError, match="regional_ages.nc' is not global")
+
+    # Step 2.
+    with refused:
+        generate_passive_margin_distance_grids(
+            rotation_model,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=age_grids,
+            grid_spacing=10.0,
+            internal_grid_spacing=None,
+            max_reconstruction_time=2,
+            output_directory=str(tmp_path / "distances"),
+        )
+    # Step 3.
+    with refused:
+        generate_sediment_thickness_grids(
+            age_grids,
+            _flat_distance_grids([0.0, 1.0]),
+            output_directory=str(tmp_path / "sediment"),
+        )
+    # Steps 1, 3 and 4, on distance grids from an earlier run.
+    with refused:
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=age_grids,
+            distance_grids=_flat_distance_grids([0.0, 1.0]),
+            grid_spacing=10.0,
+            output_directory=str(tmp_path / "paleobathymetry"),
+        )
+    # No grid of the global age grid before it was written first.
+    assert [
+        path for path in tmp_path.rglob("*.nc") if path.name != "regional_ages.nc"
+    ] == []
+
+    # Step 5's present-day age grid: before Steps 1-4 ...
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with refused:
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(tmp_path, synthetic_age_grid_filename, [0.0])
+            | {"present_day_age_grid_filename": regional}
+        )
+    # ... and from merge_pybacktrack_paleobathymetry() itself, before pyBacktrack is called.
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    with refused:
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            oldest_time=1.0,
+            present_day_age_grid_filename=regional,
+        )
+    assert pybacktrack.calls == []
+
+
+def test_a_pixel_registered_age_grid_gives_each_pole_its_own_rows_ages(tmp_path):
+    """Its first and last rows are half a cell from the poles. Sampling wrapped round the
+    poles, so each pole's row of the output had the mean of the two rows' ages."""
+    grid_lon = np.arange(-175.0, 176.0, 10.0)
+    grid_lat = np.arange(-85.0, 86.0, 10.0)
+    # 5 Ma in the southernmost row, to 90 Ma in the northernmost.
+    age = np.repeat(((grid_lat + 95.0) / 2.0)[:, np.newaxis], grid_lon.size, axis=1)
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "pixel_ages.nc", grid_lon, grid_lat, age
+    )
+    _, _, depth = generate_paleobathymetry_grids(
+        None,
+        age_grid_filenames_and_times=[(age_grid_filename, 0.0)],
+        distance_grids=_flat_distance_grids([0.0]),
+        grid_spacing=10.0,
+    )[0.0]
+
+    def depth_at(age):
+        return add_sediment_to_basement_depth(
+            age_to_basement_depth(age), dutkiewicz_2017_sediment_thickness(age, 500.0)
+        )
+
+    assert np.isfinite(depth).all()
+    np.testing.assert_allclose(depth[0], depth_at(5.0))
+    np.testing.assert_allclose(depth[-1], depth_at(90.0))
+    # And across the dateline, the same as beside it.
+    np.testing.assert_allclose(depth[:, 0], depth[:, 1])
+    np.testing.assert_allclose(depth[:, -1], depth[:, 0])
+
+
+# -- Proximity features that are not valid at Step 2's time steps -------------------
+
+
+def _margin_valid(begin_time, end_time):
+    feature = pygplates.Feature()
+    feature.set_geometry(pygplates.PolylineOnSphere([(0.0, -30.0), (40.0, -30.0)]))
+    feature.set_reconstruction_plate_id(0)
+    feature.set_valid_time(begin_time, end_time)
+    return feature
+
+
+def test_time_steps_with_no_valid_feature_are_found():
+    from gplately.grids.distance_grids import _times_without_valid_features
+
+    times = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    always = pygplates.Feature()
+    assert _times_without_valid_features([always], times) == []
+    assert _times_without_valid_features([_margin_valid(2.0, 0.0)], times) == [
+        3.0,
+        4.0,
+        5.0,
+    ]
+    # Each valid for its own time step, as generate_passive_margins() makes them: every 2
+    # Myr with a time step of 1 leaves the steps between with none.
+    margins = [
+        _margin_valid(time + 0.5 - _VALID_TIME_EPSILON, time - 0.5)
+        for time in (0.0, 2.0, 4.0)
+    ]
+    assert _times_without_valid_features(margins, times) == [1.0, 3.0, 5.0]
+    assert _times_without_valid_features(margins + [always], times) == []
+
+
+def test_step_2_warns_of_time_steps_its_proximity_features_are_not_valid_at(
+    gplately_caplog,
+    synthetic_age_grid_filename,
+    gplately_muller_reconstruction_files,
+):
+    """Features are reconstructed only where valid, so a time step with none has nothing to
+    measure to, and every ocean point was recorded at the greatest distance there is with no
+    message: passive margins made only at the age grids' times (Step 2 reconstructs far past
+    them), or further apart than Step 2's steps."""
+    from gplately.grids import distance_grids as distance_grids_module
+
+    rotation_model, topology_features, _ = gplately_muller_reconstruction_files
+
+    def step_2(proximity_features):
+        gplately_caplog.clear()
+        # Reconstructed from 0 Ma back to 5 Ma: six time steps.
+        _, grids = distance_grids_module._distance_grids(
+            rotation_model,
+            proximity_features=proximity_features,
+            topological_features=topology_features,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            grid_spacing=10.0,
+            internal_grid_spacing=None,
+            max_reconstruction_time=5,
+        )
+        grids.close()
+        return [
+            record.getMessage()
+            for record in gplately_caplog.records
+            if record.levelname == "WARNING"
+        ]
+
+    # Margins that stop at 2 Ma.
+    (warning,) = step_2([_margin_valid(2.0, 0.0)])
+    assert (
+        "none of the proximity features given is valid at 3 of its 6 time steps "
+        "(3, 4, 5 Ma)"
+    ) in warning
+    assert "every 1 Myr" in warning and "from 0 Ma back to 5 Ma" in warning
+    # Margins every 2 Myr, each valid for 1 Myr.
+    (warning,) = step_2(
+        [
+            _margin_valid(time + 0.5 - _VALID_TIME_EPSILON, time - 0.5)
+            for time in (0.0, 2.0, 4.0)
+        ]
+    )
+    assert "valid at 3 of its 6 time steps (1, 3, 5 Ma)" in warning
+    # Valid throughout (or with no valid time at all): nothing to say.
+    assert step_2([_margin_valid(5.0, 0.0)]) == []
+    assert step_2([_margin_valid(float("inf"), float("-inf"))]) == []
+    # None valid at any step: nothing to measure to at all, as with no features.
+    with pytest.raises(
+        ValueError, match="None of the proximity features given is valid at any"
+    ):
+        step_2([_margin_valid(100.0, 50.0)])
+
+
+# -- Step 2's own arguments ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("time", [-2.0, float("nan")])
+def test_a_negative_age_grid_time_is_refused(time):
+    with pytest.raises(ValueError, match="age grid's time must not be negative"):
+        generate_passive_margin_distance_grids(
+            "does-not-exist.rot",
+            topological_features="does-not-exist.gpml",
+            age_grid_filenames_and_times=[("does-not-exist.nc", time)],
+        )
+
+
+@pytest.mark.parametrize("clamp_distance_km", [0, 0.0, -1.0, float("nan"), "3000"])
+def test_a_clamp_that_is_not_positive_is_refused(clamp_distance_km):
+    """0 clamped every mean distance to 0: a grid of zeros."""
+    with pytest.raises(ValueError, match="clamp_distance_km must be positive"):
+        generate_passive_margin_distance_grids(
+            "does-not-exist.rot",
+            topological_features="does-not-exist.gpml",
+            age_grid_filenames_and_times=[("does-not-exist.nc", 0.0)],
+            clamp_distance_km=clamp_distance_km,
+        )
+
+
+def test_cli_clamp_distance_is_positive_or_none():
+    for add_parser, name in (
+        (distance_grids_cmd.add_parser, "generate-distance-grids"),
+        (paleobathymetry_cmd.add_parser, "paleobathymetry"),
+    ):
+        parser = _build_subparser(add_parser)
+        assert parser.parse_args([name, "out"]).clamp_distance_km == 3000.0
+        for value, clamp in (("2500", 2500.0), ("none", None), ("inf", None)):
+            args = parser.parse_args([name, "out", "--clamp-distance-km", value])
+            assert args.clamp_distance_km == clamp
+        for value in ("0", "-5", "nan", "off"):
+            with pytest.raises(SystemExit):
+                parser.parse_args([name, "out", "--clamp-distance-km", value])
+
+
+def test_one_process_is_planned_with_what_a_task_adds_to_this_one(
+    monkeypatch, gplately_caplog
+):
+    """A task's memory is measured in a worker, whose whole memory a task on a worker costs.
+    A plan that ends on one process runs in this one, where the features are loaded already:
+    sized with a worker's cost it took fewer age grids per task, and warned that Step 2 may
+    exceed a limit it fits."""
+    import contextlib
+
+    from gplately.grids import distance_grids as distance_grids_module
+    from gplately.utils import compute_resources
+
+    class InThisProcess:
+        def submit(self, function, *args):
+            class Result:
+                def result(self):
+                    return function(*args)
+
+            return Result()
+
+    @contextlib.contextmanager
+    def fake_worker_processes(*args):
+        yield InThisProcess()
+
+    # A worker with 1.0 GB before a task is set up and 1.4 GB after: 0.4 GB added.
+    monkeypatch.setattr(
+        distance_grids_module,
+        "_measure_task_memory",
+        lambda setup, filename, time: (1.0e9, 1.4e9, 120.0, 650.0),
+    )
+    monkeypatch.setattr(compute_resources, "worker_processes", fake_worker_processes)
+    monkeypatch.setattr(compute_resources, "process_memory_bytes", lambda: 0)
+    counts = [(f"age_{time}.nc", float(time), 125_000) for time in range(30)]
+
+    # 1.5 GB: not even one worker (1.75 GB with the safety factor), but this process can.
+    plan, tasks = distance_grids_module._choose_distance_tasks(
+        {}, counts, 4, 1.5, num_points=260_000, num_output_points=0
+    )
+    assert plan.num_workers == 1 and plan.fits
+    assert plan.task_bytes < 1.5e9
+    assert (plan.batch_size, len(tasks)) == (30, 1)
+    assert "may exceed the memory limit" not in gplately_caplog.text
+
+    # With room for workers, a task is still sized with a worker's whole cost.
+    plan, _ = distance_grids_module._choose_distance_tasks(
+        {}, counts, 4, 6.0, num_points=260_000, num_output_points=0
+    )
+    assert plan.num_workers > 1 and plan.task_bytes > 1.75e9
+
+
+# -- The driver: Step 3's distance limit, and what it is given ----------------------
+
+
+def _driver_with_distances(monkeypatch, distance_km, seen=None):
+    """generate_paleobathymetry_grids() with Step 2 replaced by a grid of `distance_km`."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+
+    def fake_distance_grids(rotation_model, *, age_grid_filenames_and_times, **kwargs):
+        if seen is not None:
+            seen.update(kwargs)
+        return [], (
+            (filename, time, lon, lat, np.full((lat.size, lon.size), distance_km), None)
+            for filename, time in age_grid_filenames_and_times
+        )
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fake_distance_grids)
+
+
+def test_clamp_distance_km_does_not_set_step_3s_distance_limit(
+    monkeypatch, synthetic_age_grid_filename
+):
+    """The sediment-thickness relationship was fitted over distances up to 3000 km, and Step
+    3 clamps to that itself. Step 2's clamp also set it, so that with no clamp, or a larger
+    one, Step 3 evaluated its polynomial beyond its range."""
+    seen = {}
+    _driver_with_distances(monkeypatch, 3600.0, seen)
+
+    def run(**kwargs):
+        return generate_paleobathymetry_grids(
+            "rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            grid_spacing=10.0,
+            **kwargs,
+        )[0.0][2]
+
+    default = run()
+    assert seen["clamp_distance_km"] == 3000.0
+    for clamp_distance_km in (None, 5000.0, 1000.0):
+        np.testing.assert_array_equal(run(clamp_distance_km=clamp_distance_km), default)
+        # (Passed on to Step 2, whose grids it clamps.)
+        assert seen["clamp_distance_km"] == clamp_distance_km
+    # Step 3's limit is set through its own arguments.
+    further = run(sediment_thickness_kwargs={"max_distance_km": 5000.0})
+    ocean = np.isfinite(default)
+    assert ocean.any() and np.all(further[ocean] < default[ocean])
+    assert np.max(default[ocean] - further[ocean]) > 1.0
+
+
+@pytest.mark.parametrize(
+    "sediment_thickness_kwargs, error",
+    [
+        # (predicting-sediment-thickness's name for mean_distance_km.)
+        ({"mean_distance": 1835.0}, TypeError),
+        ({"polynomial_coefficients": (1.0,) * 9}, IndexError),
+    ],
+)
+def test_sediment_thickness_kwargs_are_checked_before_step_2_runs(
+    monkeypatch, synthetic_age_grid_filename, sediment_thickness_kwargs, error
+):
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with pytest.raises(error):
+        generate_paleobathymetry_grids(
+            "rotations.rot",
+            topological_features="topologies.gpml",
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            sediment_thickness_kwargs=sediment_thickness_kwargs,
+        )
+
+
+@pytest.mark.parametrize(
+    "nprocs, error", [(0, ValueError), (2.5, TypeError), ("2", TypeError)]
+)
+def test_nprocs_is_checked_when_step_2_does_not_run(
+    monkeypatch, synthetic_age_grid_filename, nprocs, error
+):
+    """Given distance grids, Step 5 was the first to look at it: after Steps 1, 3 and 4 (and
+    it took 0 for one process)."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("the distance grids were taken up")
+
+    monkeypatch.setattr(paleobathymetry_module, "_given_distance_grids", fail_if_called)
+    with pytest.raises(error, match="nprocs"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids=_flat_distance_grids([0.0]),
+            grid_spacing=10.0,
+            nprocs=nprocs,
+        )
+
+
+def _distance_grid_on(lon, lat):
+    return lon, lat, np.full((len(lat), len(lon)), 500.0)
+
+
+@pytest.mark.parametrize(
+    "lon, lat",
+    [
+        # North-up, as GDAL writes grids.
+        (np.linspace(-180.0, 180.0, 37), np.linspace(90.0, -90.0, 19)),
+        # Regional.
+        (np.linspace(0.0, 90.0, 10), np.linspace(0.0, 40.0, 5)),
+        # Pixel-registered.
+        (np.linspace(-175.0, 175.0, 36), np.linspace(-85.0, 85.0, 18)),
+        # On longitudes of 0 to 360.
+        (np.linspace(0.0, 360.0, 37), np.linspace(-90.0, 90.0, 19)),
+    ],
+)
+def test_a_distance_grid_that_is_not_on_step_2s_grid_is_refused(
+    synthetic_age_grid_filename, tmp_path, lon, lat
+):
+    """The grids made from it are written as the global grid Step 2 produces, whatever its
+    own coordinates: a north-up one upside down, a regional one stretched over the globe.
+    """
+    with pytest.raises(ValueError, match="not on the global grid Step 2 produces"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids={0.0: _distance_grid_on(lon, lat)},
+            grid_spacing=10.0,
+            output_directory=str(tmp_path),
+        )
+    with pytest.raises(ValueError, match="not on the global grid Step 2 produces"):
+        generate_sediment_thickness_grids(
+            [(synthetic_age_grid_filename, 0.0)],
+            {0.0: _distance_grid_on(lon, lat)},
+            output_directory=str(tmp_path),
+        )
+    assert list(tmp_path.iterdir()) in ([], [tmp_path / "SedimentThickness"])
+
+
+def test_distance_grids_are_checked_before_any_grid_is_made(
+    synthetic_age_grid_filename, tmp_path
+):
+    """One that is not on Step 2's grid was refused when its time came, after the grids of
+    the times before it had been made and written."""
+    lon = np.linspace(-180.0, 180.0, 37)
+    north_up = _distance_grid_on(lon, np.linspace(90.0, -90.0, 19))
+    north_up_filename = _write_age_grid_verbatim(tmp_path / "distance.nc", *north_up)
+    age_grids = [(synthetic_age_grid_filename, time) for time in (0.0, 1.0)]
+    for last in (north_up, north_up_filename):
+        distance_grids = _flat_distance_grids([0.0]) | {1.0: last}
+        with pytest.raises(ValueError, match="for 1.0 Ma is not on the global grid"):
+            generate_paleobathymetry_grids(
+                None,
+                age_grid_filenames_and_times=age_grids,
+                distance_grids=distance_grids,
+                grid_spacing=10.0,
+                output_directory=str(tmp_path / "paleobathymetry"),
+            )
+        with pytest.raises(ValueError, match="for 1.0 Ma is not on the global grid"):
+            generate_sediment_thickness_grids(
+                age_grids, distance_grids, output_directory=str(tmp_path / "sediment")
+            )
+    assert [path.name for path in tmp_path.rglob("*.nc")] == ["distance.nc"]
+
+
+def test_a_negative_time_is_refused_when_step_2_does_not_run(
+    synthetic_age_grid_filename, tmp_path
+):
+    age_grids = [(synthetic_age_grid_filename, time) for time in (0.0, -1.0)]
+    with pytest.raises(ValueError, match="age grid's time must not be negative"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=age_grids,
+            distance_grids=_flat_distance_grids([0.0, -1.0]),
+            grid_spacing=10.0,
+            output_directory=str(tmp_path),
+        )
+    with pytest.raises(ValueError, match="age grid's time must not be negative"):
+        generate_sediment_thickness_grids(
+            age_grids,
+            _flat_distance_grids([0.0, -1.0]),
+            output_directory=str(tmp_path),
+        )
+    assert list(tmp_path.rglob("*.nc")) == []
+
+
+def test_a_north_up_distance_grid_file_is_refused(
+    synthetic_age_grid_filename, tmp_path
+):
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(90.0, -90.0, 19)
+    distance_filename = _write_age_grid_verbatim(
+        tmp_path / "distance.nc", lon, lat, np.full((19, 37), 500.0)
+    )
+    with pytest.raises(ValueError, match="latitudes from 90 to -90"):
+        generate_paleobathymetry_grids(
+            None,
+            age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+            distance_grids={0.0: distance_filename},
+            grid_spacing=10.0,
+        )
+
+
+# -- Masked arrays ------------------------------------------------------------------
+
+
+def test_masked_values_are_no_value_to_the_formulas():
+    """np.asarray() returns what lies under a mask (a fill value such as -9999 or 9.97e36),
+    which was taken for an age, a distance or a depth."""
+    masked = np.ma.masked_array([50.0, -9999.0, 9.96921e36], mask=[False, True, True])
+    plain = np.array([50.0, np.nan, np.nan])
+
+    for model in AGE_DEPTH_MODELS:
+        depth = age_to_basement_depth(masked, model=model)
+        assert not np.ma.isMaskedArray(depth)
+        np.testing.assert_array_equal(depth, age_to_basement_depth(plain, model=model))
+    for age, distance in ((masked, np.full(3, 500.0)), (np.full(3, 50.0), masked)):
+        thickness = dutkiewicz_2017_sediment_thickness(age, distance)
+        assert not np.ma.isMaskedArray(thickness)
+        np.testing.assert_array_equal(np.isnan(thickness), [False, True, True])
+    np.testing.assert_array_equal(
+        np.isnan(sediment_isostatic_correction(masked)), [False, True, True]
+    )
+    for basement, sediment in (
+        (masked, np.full(3, 100.0)),
+        (-np.full(3, 4000.0), masked),
+    ):
+        np.testing.assert_array_equal(
+            np.isnan(add_sediment_to_basement_depth(basement, sediment)),
+            [False, True, True],
+        )
+    # Integer masked arrays too, and nothing masked.
+    np.testing.assert_array_equal(
+        np.isnan(
+            age_to_basement_depth(np.ma.masked_array([50, 60], mask=[True, False]))
+        ),
+        [True, False],
+    )
+    np.testing.assert_array_equal(
+        age_to_basement_depth(np.ma.masked_array([50.0, 60.0])),
+        age_to_basement_depth([50.0, 60.0]),
+    )
+
+
+@pytest.mark.parametrize("fill_value", [-9999.0, None])
+def test_a_distance_grid_files_missing_values_give_no_sediment(
+    synthetic_age_grid_filename, tmp_path, fill_value
+):
+    """A distance grid whose missing values are a fill value, not NaN (as any file written
+    with ``significant_digits`` has them), is read as a masked array: the fill value was
+    taken for a distance, giving 7.8e218 m of sediment for -9999, or 120 m for the netCDF
+    default."""
+    lon = np.linspace(-180.0, 180.0, 37)
+    lat = np.linspace(-90.0, 90.0, 19)
+    distance = np.full((19, 37), 500.0)
+    no_distance = np.zeros((19, 37), dtype=bool)
+    no_distance[5:8, 10:20] = True
+    distance_filename = str(tmp_path / "distance.nc")
+    with netCDF4.Dataset(distance_filename, "w") as cdf:
+        cdf.createDimension("lon", lon.size)
+        cdf.createDimension("lat", lat.size)
+        cdf.createVariable("lon", "f8", ("lon",))[:] = lon
+        cdf.createVariable("lat", "f8", ("lat",))[:] = lat
+        z = cdf.createVariable("z", "f8", ("lat", "lon"), fill_value=fill_value)
+        z[:, :] = np.ma.masked_array(distance, mask=no_distance)
+
+    age = gplately.read_netcdf_grid(synthetic_age_grid_filename)
+    expected = np.isfinite(np.ma.filled(age, np.nan)) & ~no_distance
+    _, _, thickness = generate_sediment_thickness_grids(
+        [(synthetic_age_grid_filename, 0.0)], {0.0: distance_filename}
+    )[0.0]
+    np.testing.assert_array_equal(np.isfinite(thickness), expected)
+    assert thickness[expected].max() < 1000.0
+    _, _, depth = generate_paleobathymetry_grids(
+        None,
+        age_grid_filenames_and_times=[(synthetic_age_grid_filename, 0.0)],
+        distance_grids={0.0: distance_filename},
+        grid_spacing=10.0,
+    )[0.0]
+    np.testing.assert_array_equal(np.isfinite(depth), expected)
+    assert depth[expected].min() > -7000.0
+
+
+# -- Step 5 ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "grid_spacing, intervals",
+    [
+        # Arc-minute spacings to 7 significant figures, which round up ...
+        (0.1666667, 1080),
+        (0.04166667, 4320),
+        (0.01666667, 10800),
+        (0.6666667, 270),
+        (5.000001, 36),
+        # ... or down ...
+        (0.0833333, 2160),
+        (0.3333333, 540),
+        # ... and exact ones, which are given as they are.
+        (0.1, 1800),
+        (0.25, 720),
+        (0.5, 360),
+        (10.0, 18),
+    ],
+)
+def test_pybacktrack_is_given_a_spacing_that_keeps_the_north_pole(
+    grid_spacing, intervals
+):
+    """pyBacktrack takes floor(180 / spacing) + 1 latitudes, so a spacing a hair above a
+    whole number of intervals (which Steps 1-4 take as that number) lost it the row at the
+    North Pole and the column at 180: NaN in its merged grids, where Step 4 has values.
+    """
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    spacing = _pybacktrack_grid_spacing(grid_spacing)
+    assert math.floor(180.0 / spacing) == intervals
+    assert math.floor(360.0 / spacing) == 2 * intervals
+    assert spacing == pytest.approx(grid_spacing, rel=1e-6)
+    if intervals * grid_spacing == 180.0:
+        assert spacing == grid_spacing
+    # Every whole number of intervals to an arc-second: the nodes Steps 1-4 have.
+    assert _generate_input_points_grid(grid_spacing)[1].size == intervals + 1
+
+
+def test_every_spacing_given_to_pybacktrack_keeps_its_grid():
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    for intervals in range(1, 21601, 7):
+        spacing = _pybacktrack_grid_spacing(180.0 / intervals)
+        assert math.floor(180.0 / spacing) == intervals
+        assert math.floor(360.0 / spacing) == 2 * intervals
+
+
+def test_step_5_passes_pybacktrack_and_its_memory_plan_that_spacing(monkeypatch):
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    passed = []
+    planned = []
+    plan = module._plan_pybacktrack_calls
+
+    def record_plan(times, grid_spacing, *args, **kwargs):
+        planned.append(grid_spacing)
+        return plan(times, grid_spacing, *args, **kwargs)
+
+    monkeypatch.setattr(module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(module, "_plan_pybacktrack_calls", record_plan)
+    monkeypatch.setattr(
+        module,
+        "_call_in_worker_process",
+        lambda function, output_file_prefix, processes_sharing_cpus, **kwargs: (
+            passed.append(kwargs["grid_spacing_degrees"])
+        ),
+    )
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=5.000001,
+        youngest_time=0.0,
+        oldest_time=1.0,
+        use_all_cpus=False,
+    )
+    assert passed == planned == [5.0]
+
+
+@requires_pybacktrack
+def test_pybacktracks_grid_at_that_spacing_reaches_the_north_pole():
+    import pybacktrack
+
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_grid_spacing
+
+    points = pybacktrack.generate_lon_lat_points(_pybacktrack_grid_spacing(5.000001))
+    assert len(points) == 73 * 37
+    assert max(lat for _, lat in points) == pytest.approx(90.0)
+    assert max(lon for lon, _ in points) == pytest.approx(180.0)
+    # As it was given before.
+    assert len(pybacktrack.generate_lon_lat_points(5.000001)) == 72 * 36
+
+
+def _step_5_arguments(tmp_path, synthetic_age_grid_filename, times, **kwargs):
+    return dict(
+        rotation_model="rotations.rot",
+        proximity_features="cobs.gpml",
+        topological_features="topologies.gpml",
+        age_grid_filenames_and_times=[
+            (synthetic_age_grid_filename, time) for time in times
+        ],
+        output_directory=str(tmp_path),
+        pybacktrack=True,
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename=synthetic_age_grid_filename,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "times, time_increment, decimal_places_in_time, in_first_call",
+    [
+        # The documented case: Step 4 would write _0.5Ma.nc, pyBacktrack look for _0.4Ma.nc.
+        ([0.0, 0.15, 0.3, 0.45], 0.15, 1, True),
+        # Only in a later call, whose times pyBacktrack generates again from its first: 16.5
+        # (named 16) comes out 16.500000000000004 (named 17) from 1.1, say. Which time is
+        # the first to differ depends on the computer: NumPy's arange() rounds once for each
+        # time where its multiply and add are fused (macOS on Apple silicon), twice elsewhere.
+        ([round(1.1 * step, 9) for step in range(31)], 1.1, 0, False),
+    ],
+)
+def test_times_pybacktrack_would_name_differently_are_refused_before_steps_1_to_4(
+    monkeypatch,
+    synthetic_age_grid_filename,
+    tmp_path,
+    times,
+    time_increment,
+    decimal_places_in_time,
+    in_first_call,
+):
+    """pyBacktrack is given the first and last time of a call and their spacing, and
+    generates the times between again. On a rounding boundary of the decimal places, one can
+    come out with another name: Step 5 then looked for a Step 4 grid that was not there,
+    after Steps 1-4 and the backtracking."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    arguments = _step_5_arguments(
+        tmp_path, synthetic_age_grid_filename, times, time_increment=time_increment
+    )
+    with pytest.raises(ValueError, match="rounding boundary") as error:
+        generate_paleobathymetry_grids(
+            decimal_places_in_time=decimal_places_in_time, **arguments
+        )
+    time, name, generated_time, generated_name = re.search(
+        r"the grid for (\S+) Ma is named for (\S+) Ma, but pyBacktrack, .* would get "
+        r"(\S+) Ma and look for (\S+) Ma",
+        str(error.value),
+    ).groups()
+    assert float(time) in times
+    assert name == f"{float(time):.{decimal_places_in_time}f}"
+    assert generated_name == f"{float(generated_time):.{decimal_places_in_time}f}"
+    assert generated_name != name
+    # It is a time NumPy generates on this computer, in the first call or only in a later one.
+    all_times = np.arange(times[0], times[-1] + 1e-6, time_increment)
+    assert (float(generated_time) in all_times) == in_first_call
+    assert any(
+        float(generated_time) in np.arange(first, times[-1] + 1e-6, time_increment)
+        for first in all_times
+    )
+    assert f"decimal_places_in_time={decimal_places_in_time + 1}" in str(error.value)
+    # One more decimal place, and the question does not arise: on to Step 2.
+    with pytest.raises(AssertionError, match="Step 2 ran"):
+        generate_paleobathymetry_grids(
+            decimal_places_in_time=decimal_places_in_time + 1, **arguments
+        )
+
+
+def test_the_check_of_pybacktracks_times_is_the_comparison_of_every_name():
+    """It compares only the names that could differ; so does it miss none."""
+    from gplately.grids.pybacktrack_paleobathymetry import _check_pybacktrack_times
+
+    def every_name_agrees(times, time_step, places):
+        generated = [float(t) for t in np.arange(times[0], times[-1] + 1e-6, time_step)]
+        calls = [(times, generated)] + [
+            (
+                times[first:],
+                [
+                    float(t)
+                    for t in np.arange(
+                        generated[first], generated[-1] + 1e-6, time_step
+                    )
+                ],
+            )
+            for first in range(1, len(times) - 1)
+        ]
+        return all(
+            len(expected) == len(call_times)
+            and all(
+                format_time_in_filename(a, places) == format_time_in_filename(b, places)
+                for a, b in zip(expected, call_times)
+            )
+            for expected, call_times in calls
+        )
+
+    refused = 0
+    for time_step in (0.1, 0.15, 0.25, 0.3, 0.5, 0.7, 1.1, 1.5, 2.5, 0.05, 1, 5):
+        for start in (0, 0.05, 0.5, 3.3, 100):
+            for places in (0, 1, 2):
+                times = [round(start + step * time_step, 9) for step in range(40)]
+                try:
+                    _check_pybacktrack_times(times, time_step, places)
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                    refused += 1
+                assert accepted == every_name_agrees(times, time_step, places), (
+                    time_step,
+                    start,
+                    places,
+                )
+    assert refused > 10
+    # Whole times, the usual case, at any number of them.
+    _check_pybacktrack_times([float(time) for time in range(0, 1001)], 1.0, 0)
+    _check_pybacktrack_times([0.0], 1.0, 0)
+
+
+def test_each_pybacktrack_call_is_checked_for_the_names_of_its_times(monkeypatch):
+    """Called directly, with the times in several calls: refused before the first."""
+    from gplately.grids import pybacktrack_paleobathymetry as module
+
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    monkeypatch.setattr(
+        module,
+        "_plan_pybacktrack_calls",
+        lambda times, *args, **kwargs: ([times[:5], times[5:]], 1, True),
+    )
+    with pytest.raises(ValueError, match="rounding boundary"):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            youngest_time=0.0,
+            oldest_time=33.0,
+            time_step=1.1,
+            decimal_places_in_time=0,
+        )
+    assert pybacktrack.calls == []
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=10.0,
+        youngest_time=0.0,
+        oldest_time=33.0,
+        time_step=1.1,
+        decimal_places_in_time=1,
+    )
+    assert [call[:2] for call in pybacktrack.calls] == [
+        (0.0, 4.4),
+        (5.5, pytest.approx(33.0)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "directory", ["runs/{8}", "runs/{name}", "runs/$time", "runs/${time}Ma", "runs/a$b"]
+)
+def test_step_5_is_given_the_output_directory_as_it_is(
+    monkeypatch, synthetic_age_grid_filename, tmp_path, directory
+):
+    """pyBacktrack makes a template of the path and then fills in the time with
+    str.format(): a brace in the output directory was an IndexError or a KeyError from it,
+    after Steps 1-4 and the backtracking (and a "$time" was taken for the time)."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+    from gplately.grids.pybacktrack_paleobathymetry import _pybacktrack_filename_format
+
+    _driver_with_distances(monkeypatch, 500.0)
+    passed = {}
+    monkeypatch.setattr(paleobathymetry_module, "_import_pybacktrack", lambda: None)
+    monkeypatch.setattr(
+        paleobathymetry_module,
+        "merge_pybacktrack_paleobathymetry",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    output_directory = os.path.join(str(tmp_path), *directory.split("/"))
+    generate_paleobathymetry_grids(
+        **_step_5_arguments(
+            tmp_path, synthetic_age_grid_filename, [0.0, 1.0], grid_spacing=10.0
+        )
+        | {"output_directory": output_directory}
+    )
+    assert os.path.isfile(os.path.join(output_directory, "paleobathymetry_1Ma.nc"))
+
+    # As pyBacktrack names its files, and finds Step 4's.
+    def filename(file_prefix):
+        return _pybacktrack_filename_format(file_prefix, "{time:.0f}").format(time=1.0)
+
+    assert filename(passed["merge_paleobathymetry_filename_format"]) == os.path.join(
+        output_directory, "paleobathymetry_1Ma.nc"
+    )
+    assert filename(passed["output_file_prefix"]) == os.path.join(
+        output_directory, "PaleobathymetryPyBacktrack", "paleobathymetry_1Ma.nc"
+    )
+
+
+def test_merge_refuses_a_file_prefix_pybacktrack_could_not_format(monkeypatch):
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    arguments = dict(
+        rotation_filenames="rotations.rot",
+        static_polygon_filename="static_polygons.gpml",
+        present_day_age_grid_filename=_global_age_grid_filename(),
+        grid_spacing_degrees=10.0,
+        oldest_time=1.0,
+    )
+    for output_file_prefix, merge_format, name in (
+        ("runs/{8}/pb", "pb_${time}Ma.nc", "output_file_prefix"),
+        ("runs/pb_${time}.nc", "runs/{name}/pb_${time}Ma.nc", "merge_paleobathymetry"),
+        ("runs/{/pb_${time}.nc", "pb_${time}Ma.nc", "output_file_prefix"),
+    ):
+        with pytest.raises(ValueError, match=f"^{name}.* has a '{{' or '}}'"):
+            merge_pybacktrack_paleobathymetry(
+                output_file_prefix=output_file_prefix,
+                merge_paleobathymetry_filename_format=merge_format,
+                **arguments,
+            )
+    assert pybacktrack.calls == []
+    # Doubled, a brace is part of the path.
+    merge_pybacktrack_paleobathymetry(
+        output_file_prefix="runs/{{8}}/pb",
+        merge_paleobathymetry_filename_format="runs/{{8}}/pb_${time}Ma.nc",
+        **arguments,
+    )
+    assert len(pybacktrack.calls) == 1
+
+
+def test_merge_refuses_a_merge_format_with_no_time_before_backtracking(monkeypatch):
+    """pyBacktrack appends the time to an output prefix that has no "${time}", but refuses
+    such a merge format: once it has backtracked."""
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    for merge_format in ("steps/paleobathymetry_{time}Ma.nc", "steps/paleobathymetry"):
+        with pytest.raises(
+            ValueError, match="^merge_paleobathymetry_filename_format .* must have"
+        ):
+            merge_pybacktrack_paleobathymetry(
+                output_file_prefix="out/paleobathymetry",
+                merge_paleobathymetry_filename_format=merge_format,
+                rotation_filenames="rotations.rot",
+                static_polygon_filename="static_polygons.gpml",
+                present_day_age_grid_filename=_global_age_grid_filename(),
+                grid_spacing_degrees=10.0,
+                oldest_time=1.0,
+            )
+    assert pybacktrack.calls == []
+
+
+@pytest.mark.parametrize("present_day_age_grid_filename", ["age.nc?z", "not-there.nc"])
+def test_a_present_day_age_grid_that_cannot_be_read_here_is_left_to_pybacktrack(
+    monkeypatch, present_day_age_grid_filename
+):
+    """GPlately does not read it: pyBacktrack does, through GMT, which reads grids (and
+    names) that netCDF4 does not. Only one whose coordinates can be read is checked."""
+    pybacktrack = _FakePyBacktrack(monkeypatch)
+    _merge_with_fake_pybacktrack(
+        grid_spacing_degrees=10.0,
+        oldest_time=1.0,
+        present_day_age_grid_filename=present_day_age_grid_filename,
+    )
+    assert len(pybacktrack.calls) == 1
+
+
+def test_the_time_may_be_in_a_directory_of_the_file_prefix_or_there_twice():
+    """Both are templates to pyBacktrack. The first was refused (as every time having the
+    same filename), and the second an IndexError."""
+    from gplately.grids._utils import check_times_are_distinct_in_filenames
+    from gplately.grids.pybacktrack_paleobathymetry import _filename_template
+
+    template = _filename_template("out/${time}Ma/paleobathymetry.nc")
+    check_times_are_distinct_in_filenames([0.0, 1.0], 0, template)
+    with pytest.raises(ValueError, match="'out/0Ma/paleobathymetry.nc'"):
+        check_times_are_distinct_in_filenames([0.0, 0.25], 0, template)
+    template = _filename_template("out/pb_${time}_${time}.nc")
+    check_times_are_distinct_in_filenames([0.0, 1.0], 0, template)
+    with pytest.raises(ValueError, match="'pb_0_0.nc'"):
+        check_times_are_distinct_in_filenames([0.0, 0.25], 0, template)
+
+
+@requires_pybacktrack
+def test_a_misspelt_pybacktrack_argument_is_reported_before_steps_1_to_4(
+    monkeypatch, synthetic_age_grid_filename, tmp_path
+):
+    """It was pyBacktrack's TypeError, when Step 5 started."""
+    from gplately.grids import paleobathymetry as paleobathymetry_module
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Step 2 ran")
+
+    monkeypatch.setattr(paleobathymetry_module, "_distance_grids", fail_if_called)
+    with pytest.raises(
+        TypeError,
+        match="no argument named sea_level \\(did you mean sea_level_model\\?\\), zzz",
+    ):
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(
+                tmp_path,
+                synthetic_age_grid_filename,
+                [0.0],
+                pybacktrack_kwargs={"sea_level": "Haq87_SealevelCurve", "zzz": 1},
+            )
+        )
+    # And from merge_pybacktrack_paleobathymetry(), called directly.
+    with pytest.raises(TypeError, match="no argument named sea_level "):
+        _merge_with_fake_pybacktrack(
+            grid_spacing_degrees=10.0,
+            oldest_time=1.0,
+            sea_level="Haq87_SealevelCurve",
+        )
+    # One of pyBacktrack's own is passed on.
+    with pytest.raises(AssertionError, match="Step 2 ran"):
+        generate_paleobathymetry_grids(
+            **_step_5_arguments(
+                tmp_path,
+                synthetic_age_grid_filename,
+                [0.0],
+                pybacktrack_kwargs={"sea_level_model": "Haq87_SealevelCurve"},
+            )
+        )
+
+
+# -- Contouring -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("time_step", [0.0, -1.0, 1e-4, float("nan"), None])
+def test_a_time_step_that_is_not_positive_is_refused_before_contouring(time_step):
+    """Each feature is valid for its time step: zero or less was an error with no message,
+    from pyGPlates, once the first times had been contoured."""
+    from gplately import generate_continent_contours
+
+    for function, kwargs in (
+        (generate_passive_margins, {"topological_features": "does-not-exist.gpml"}),
+        (generate_continent_contours, {}),
+    ):
+        with pytest.raises(ValueError, match="time_step must be positive"):
+            function(
+                "does-not-exist.rot",
+                continent_polygon_features="does-not-exist.gpml",
+                times=[0.0, 1.0],
+                time_step=time_step,
+                **kwargs,
+            )
+
+
+def test_continent_masks_can_be_written_without_being_kept(
+    monkeypatch,
+    tmp_path,
+    gplately_muller_reconstruction_files,
+    gplately_muller_static_geometries,
+):
+    """The commands return nothing, so they keep no mask once it is written (6.5 MB a time
+    at 0.1 degrees), and reserve no memory for them."""
+    from gplately.grids import continent_contouring as continent_contouring_module
+    from gplately.utils import compute_resources
+
+    rotation_model, _, _ = gplately_muller_reconstruction_files
+    _, continents, _ = gplately_muller_static_geometries
+    reserved = []
+    memory_limit_and_budget_bytes = compute_resources.memory_limit_and_budget_bytes
+
+    def record_reserve(max_memory_usage_in_gb=None, reserve_bytes=0):
+        reserved.append(reserve_bytes)
+        return memory_limit_and_budget_bytes(max_memory_usage_in_gb, reserve_bytes)
+
+    monkeypatch.setattr(
+        compute_resources, "memory_limit_and_budget_bytes", record_reserve
+    )
+    common = dict(
+        continent_polygon_features=continents,
+        times=[0.0, 10.0],
+        contouring_options={"point_spacing_degrees": 5.0},
+        anchor_plate_id=0,
+        time_step=10.0,
+        decimal_places_in_time=None,
+        nprocs=1,
+        max_memory_usage_in_gb=None,
+    )
+    kept = continent_contouring_module._generate_continent_contours(
+        rotation_model, output_directory=str(tmp_path / "kept"), **common
+    )
+    written = continent_contouring_module._generate_continent_contours(
+        rotation_model,
+        output_directory=str(tmp_path / "written"),
+        keep_continent_masks=False,
+        **common,
+    )
+    assert sorted(kept["continent_masks"]) == [0.0, 10.0]
+    assert written["continent_masks"] == {}
+    assert reserved == [73 * 37 * 2, 0]
+    for name in ("continent_mask_0.nc", "continent_mask_10.nc"):
+        np.testing.assert_array_equal(
+            gplately.read_netcdf_grid(str(tmp_path / "written" / name)),
+            gplately.read_netcdf_grid(str(tmp_path / "kept" / name)),
+        )
+    assert len(written["continent_contour_features"]) == len(
+        kept["continent_contour_features"]
+    )
+
+
+def test_a_threshold_that_is_not_a_finite_number_is_said_to_be_that():
+    """Not "must not be negative, not nan"."""
+    from gplately import continent_contouring_buffer_and_gap_ramp
+    from gplately.grids.passive_margins import _checked_contouring_options
+
+    for options in (
+        {"area_threshold_square_kms": float("nan")},
+        {"max_distance_of_subduction_from_active_margin_kms": float("inf")},
+    ):
+        with pytest.raises(ValueError, match="must be a finite number, not (nan|inf)"):
+            _checked_contouring_options(options)
+    with pytest.raises(ValueError, match="pre_pangea_time must be a finite number"):
+        continent_contouring_buffer_and_gap_ramp(pre_pangea_time=float("nan"))
+    with pytest.raises(ValueError, match="must not be negative, not -1.0"):
+        _checked_contouring_options(
+            {"max_distance_of_subduction_from_active_margin_kms": -1.0}
+        )
+
+
+def test_gcont_gives_the_librarys_advice_as_its_flag(tmp_path, muller_2019_model):
+    from gplately.commands import continent_contours as continent_contours_cmd
+
+    parser = _build_subparser(continent_contours_cmd.add_parser)
+    args = parser.parse_args(
+        [
+            "gcont",
+            str(tmp_path),
+            "--rotations",
+            *muller_2019_model.get_rotation_model(),
+            "--continents-to-contour",
+            *muller_2019_model.get_layer("ContinentalPolygons"),
+            "-s",
+            "1",
+            "--time-step",
+            "0.5",
+        ]
+    )
+    with pytest.raises(ValueError, match="pass --decimal-places-in-time 1 ") as error:
+        args.func(args)
+    assert "decimal_places_in_time=" not in str(error.value)
+
+
+# -- The commands' age grids --------------------------------------------------------
+
+
+class _PlateModelWithAgeGrids:
+    """A plate model whose age grids are named for times as `age_grid_format`."""
+
+    def __init__(self, age_grid_format="https://example.org/AgeGrid-{:.0f}.nc"):
+        self.model = {"TimeDepRasters": {"AgeGrids": age_grid_format}}
+        self.requested = []
+
+    def _resolve_raster_name(self, raster_name, reference_frame, generated_from):
+        return raster_name
+
+    def get_age_grid(self, time):
+        self.requested.append(time)
+        return self.model["TimeDepRasters"]["AgeGrids"].format(time).rsplit("/", 1)[-1]
+
+    def get_rotation_model(self):
+        return ["rotations.rot"]
+
+    def get_layer(self, name, return_none_if_not_exist=False):
+        return None if name == "StaticPolygons" else [f"{name.lower()}.gpml"]
+
+    def get_big_time(self):
+        return 250
+
+
+def _resolve_age_grids(monkeypatch, argv, plate_model=None):
+    monkeypatch.setattr(common_args_cmd, "_plate_model", lambda args: plate_model)
+    parser = _build_subparser(distance_grids_cmd.add_parser)
+    args = parser.parse_args(["generate-distance-grids", "outdir", *argv])
+    return common_args_cmd._resolve_age_grid_filenames_and_times(args)[0]
+
+
+def test_an_age_grid_template_takes_the_place_of_the_models_age_grids(monkeypatch):
+    """With both, the template was ignored without a word (and a model with no age grids of
+    its own could not be combined with local ones at all)."""
+    plate_model = _PlateModelWithAgeGrids()
+    age_grids = _resolve_age_grids(
+        monkeypatch,
+        ["-m", "a-model", "--age-grid-template", "mine/age_{time}Ma.nc", "-s", "2"],
+        plate_model,
+    )
+    assert age_grids == [
+        ("mine/age_0Ma.nc", 0.0),
+        ("mine/age_1Ma.nc", 1.0),
+        ("mine/age_2Ma.nc", 2.0),
+    ]
+    assert plate_model.requested == []
+    # Without one, the model's.
+    assert _resolve_age_grids(
+        monkeypatch, ["-m", "a-model", "-s", "1"], plate_model
+    ) == [
+        ("AgeGrid-0.nc", 0.0),
+        ("AgeGrid-1.nc", 1.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "template, names",
+    [
+        # A whole time is given as an integer: these were "age_5.0Ma.nc", and a crash.
+        ("age_{time}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:d}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:03d}Ma.nc", ["age_005Ma.nc", "age_010Ma.nc"]),
+        # As before.
+        ("age_{time:.0f}Ma.nc", ["age_5Ma.nc", "age_10Ma.nc"]),
+        ("age_{time:.1f}Ma.nc", ["age_5.0Ma.nc", "age_10.0Ma.nc"]),
+        ("age_{{{time}}}Ma.nc", ["age_{5}Ma.nc", "age_{10}Ma.nc"]),
+    ],
+)
+def test_an_age_grid_template_is_given_whole_times_as_integers(
+    monkeypatch, template, names
+):
+    age_grids = _resolve_age_grids(
+        monkeypatch,
+        ["--age-grid-template", template, "-e", "5", "-s", "10", "--time-step", "5"],
+    )
+    assert age_grids == [(names[0], 5.0), (names[1], 10.0)]
+
+
+def test_an_age_grid_template_that_cannot_name_the_times_is_refused(monkeypatch):
+    fractional = ["-s", "1", "--time-step", "0.5", "--time-increment", "0.5"]
+    assert _resolve_age_grids(
+        monkeypatch, ["--age-grid-template", "age_{time:.1f}.nc", *fractional]
+    ) == [("age_0.0.nc", 0.0), ("age_0.5.nc", 0.5), ("age_1.0.nc", 1.0)]
+    assert [
+        name
+        for name, _ in _resolve_age_grids(
+            monkeypatch, ["--age-grid-template", "age_{time}.nc", *fractional]
+        )
+    ] == ["age_0.nc", "age_0.5.nc", "age_1.nc"]
+    for template, message in (
+        ("age_{time:d}.nc", "cannot name the age grid for 0.5 Ma"),
+        # 0 and 0.5 Ma would both be "age_0.nc".
+        (
+            "age_{time:.0f}.nc",
+            "names the same age grid \\(age_0.nc\\) for 0 Ma and 0.5",
+        ),
+        ("age.nc", "names the same age grid"),
+        ("age_{t}.nc", "must have '{time}'"),
+        ("age_{}.nc", "must have '{time}'"),
+    ):
+        with pytest.raises(Exception, match=message):
+            _resolve_age_grids(
+                monkeypatch, ["--age-grid-template", template, *fractional]
+            )
+    # One time needs no time in the name.
+    assert _resolve_age_grids(
+        monkeypatch, ["--age-grid-template", "age.nc", "-s", "0"]
+    ) == [("age.nc", 0.0)]
+
+
+def test_times_a_models_age_grids_cannot_be_named_for_are_refused(monkeypatch):
+    """Most models name their age grids to no decimal places: 0.5 Ma was given the grid for
+    0 Ma, and 1.5 Ma the one for 2 Ma."""
+    fractional = ["-m", "a-model", "-s", "2", "--time-step", "0.5"]
+    plate_model = _PlateModelWithAgeGrids()
+    with pytest.raises(
+        Exception,
+        match="a-model has no age grid for 0.5 Ma: .*'AgeGrid-{:.0f}.nc'.* 0 Ma would",
+    ):
+        _resolve_age_grids(monkeypatch, fractional, plate_model)
+    assert plate_model.requested == []
+    # A model whose names have the decimal places does.
+    plate_model = _PlateModelWithAgeGrids("https://example.org/AgeGrid-{:.1f}.nc")
+    assert [
+        name for name, _ in _resolve_age_grids(monkeypatch, fractional, plate_model)
+    ] == [f"AgeGrid-{time:.1f}.nc" for time in (0.0, 0.5, 1.0, 1.5, 2.0)]
+    with pytest.raises(Exception, match="has no age grid for 0.25 Ma"):
+        _resolve_age_grids(
+            monkeypatch,
+            ["-m", "a-model", "-s", "1", "--time-step", "0.25"],
+            plate_model,
+        )
+
+    # If how it names them cannot be told, times that are not whole are refused.
+    class PlateModel:
+        def get_age_grid(self, time):
+            return f"AgeGrid-{time:.0f}.nc"
+
+    with pytest.raises(Exception, match="cannot tell whether its age grids are named"):
+        _resolve_age_grids(monkeypatch, fractional, PlateModel())
+
+    # A model with no age grids says so itself, rather than that their names cannot be told.
+    class PlateModelWithoutAgeGrids(_PlateModelWithAgeGrids):
+        def __init__(self):
+            self.model = {}
+
+        def get_age_grid(self, time):
+            raise Exception("No time-dependent rasters found in this model")
+
+    with pytest.raises(Exception, match="^No time-dependent rasters found"):
+        _resolve_age_grids(monkeypatch, fractional, PlateModelWithoutAgeGrids())
+
+    # Whole times are as before, whatever the model.
+    assert _resolve_age_grids(
+        monkeypatch, ["-m", "a-model", "-s", "1"], PlateModel()
+    ) == [
+        ("AgeGrid-0.nc", 0.0),
+        ("AgeGrid-1.nc", 1.0),
+    ]
+
+
+def _run_pb(monkeypatch, argv, plate_model=None):
+    """What 'paleobathymetry' passes generate_paleobathymetry_grids() for `argv`."""
+    monkeypatch.setattr(common_args_cmd, "_plate_model", lambda args: plate_model)
+    passed = {}
+    monkeypatch.setattr(
+        paleobathymetry_cmd,
+        "generate_paleobathymetry_grids",
+        lambda **kwargs: passed.update(kwargs),
+    )
+    parser = _build_subparser(paleobathymetry_cmd.add_parser)
+    paleobathymetry_cmd._run_paleobathymetry(
+        parser.parse_args(["paleobathymetry", "outdir", *argv])
+    )
+    return passed
+
+
+def test_pb_takes_step_5s_present_day_age_grid_from_the_template(monkeypatch, tmp_path):
+    """With a template, --present-day-age-grid was required (and with -m/--model too, the
+    model's was used, though the other age grids were not its own)."""
+    template = str(tmp_path / "age_{time}Ma.nc")
+    local_files = [
+        "--age-grid-template",
+        template,
+        "--static-polygons",
+        "static_polygons.gpml",
+        "--pybacktrack",
+        "-e",
+        "5",
+        "-s",
+        "6",
+    ]
+    files = ["--rotations", "rotations.rot", "--topologies", "topologies.gpml"]
+    plate_model = _PlateModelWithAgeGrids()
+
+    # It has to be there.
+    with pytest.raises(Exception, match="age_0Ma.nc\\) does not\\s+exist"):
+        _run_pb(monkeypatch, local_files + files)
+    (tmp_path / "age_0Ma.nc").write_text("")
+    for argv, model in (
+        (local_files + files, None),
+        (local_files + ["-m", "x"], plate_model),
+    ):
+        passed = _run_pb(monkeypatch, argv, model)
+        assert passed["present_day_age_grid_filename"] == str(tmp_path / "age_0Ma.nc")
+        assert [name for name, _ in passed["age_grid_filenames_and_times"]] == [
+            str(tmp_path / "age_5Ma.nc"),
+            str(tmp_path / "age_6Ma.nc"),
+        ]
+    assert plate_model.requested == []
+    # --present-day-age-grid still has the last word.
+    passed = _run_pb(
+        monkeypatch, local_files + files + ["--present-day-age-grid", "now.nc"]
+    )
+    assert passed["present_day_age_grid_filename"] == "now.nc"
+    # And without a template, the model's.
+    passed = _run_pb(
+        monkeypatch,
+        ["-m", "x", "--pybacktrack", "--static-polygons", "static_polygons.gpml"],
+        plate_model,
+    )
+    assert passed["present_day_age_grid_filename"] == "AgeGrid-0.nc"
+
+
+def test_pb_says_what_step_5_needs_of_a_model_without_static_polygons(monkeypatch):
+    """The model's own error for a missing layer came first."""
+
+    class PlateModel(_PlateModelWithAgeGrids):
+        def get_layer(self, name, return_none_if_not_exist=False):
+            if name == "StaticPolygons" and not return_none_if_not_exist:
+                raise LookupError("LayerNotFoundInModel")
+            return super().get_layer(name)
+
+    with pytest.raises(Exception, match="--pybacktrack requires --static-polygons"):
+        _run_pb(monkeypatch, ["-m", "x", "--pybacktrack"], PlateModel())
+
+
+def test_pb_names_the_routing_flag_it_refuses_as_it_was_given(monkeypatch, tmp_path):
+    for flag in ("--no-route-around-continents", "--route-around-continents"):
+        with pytest.raises(Exception, match=f"^{flag} is for computing Step 2"):
+            _run_pb(monkeypatch, ["--distance-grids-dir", str(tmp_path), flag])
+
+
+def test_the_fallback_to_straight_lines_says_where_coastlines_could_come_from(
+    gplately_caplog,
+):
+    """It said the model has no Coastlines layer when there was no model."""
+    parser = _build_subparser(distance_grids_cmd.add_parser)
+    args = parser.parse_args(["generate-distance-grids", "outdir"])
+    assert distance_grids_cmd._resolve_distance_grid_kwargs(args, None) == {}
+    assert "no -m/--model to take a Coastlines layer from" in gplately_caplog.text
+    gplately_caplog.clear()
+    assert _distance_grid_kwargs([], {}) == {}
+    assert "-m/--model's plate model has no Coastlines layer" in gplately_caplog.text
 
 
 # =============================================================================

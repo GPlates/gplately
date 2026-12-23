@@ -28,18 +28,26 @@ A port of the grid-level driver in EarthByte's `predicting-sediment-thickness
   :func:`gplately.dutkiewicz_2017_sediment_thickness`.
 """
 
+import math
 import os
 
 import numpy as np
 
-from ._grids import _sample_age_grid, read_netcdf_grid, write_netcdf_grid
+from ._grids import (
+    _check_age_grid_is_global,
+    _netcdf_grid_coordinates,
+    _sample_age_grid_file,
+    read_netcdf_grid,
+    write_netcdf_grid,
+)
 from ._utils import (
     DEFAULT_DECIMAL_PLACES_IN_TIME,
     check_times_are_distinct_in_filenames,
+    check_times_are_not_negative,
     format_time_in_filename,
     resolve_decimal_places_in_time,
 )
-from ..lib.paleobathymetry import dutkiewicz_2017_sediment_thickness
+from ..lib.paleobathymetry import _float_array, dutkiewicz_2017_sediment_thickness
 
 __all__ = ["generate_sediment_thickness_grids"]
 
@@ -66,12 +74,16 @@ def generate_sediment_thickness_grids(
     ----------
     age_grid_filenames_and_times : sequence of (str, float)
         ``(age_grid_filename, time)`` pairs, as passed to
-        :func:`generate_passive_margin_distance_grids`.
+        :func:`generate_passive_margin_distance_grids`. The age grids must be global, as
+        for that function.
     distance_grids : dict
         The return value of :func:`generate_passive_margin_distance_grids`: maps time to a
         ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the
         filename of a distance grid (with ``return_grids=False``), on the grid that the output
-        sediment-thickness grid will also be on. A file is read when its time comes, so only
+        sediment-thickness grid will also be on. That is the global grid
+        :func:`generate_passive_margin_distance_grids` produces: longitudes from -180 to 180
+        and latitudes from -90 to 90 (south first), both ends included. Any other is refused,
+        since the output is written as that grid. A file is read when its time comes, so only
         one distance grid need be in memory at a time.
     output_directory : str, optional
         If given, write each time's grid to
@@ -97,6 +109,15 @@ def generate_sediment_thickness_grids(
         Maps each time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is false, to
         the filename written): 1-D longitude/latitude coordinate arrays and a 2-D
         ``(lat, lon)`` array of predicted sediment thickness in metres.
+
+    Raises
+    ------
+    KeyError
+        If `distance_grids` has no grid for one of the times.
+    ValueError
+        If an age grid is not global or its time is negative, a distance grid is not on
+        the global grid described above, `return_grids` is false without
+        `output_directory`, or two of the times would be written to the same file.
     """
     if not return_grids and not output_directory:
         raise ValueError(
@@ -105,6 +126,7 @@ def generate_sediment_thickness_grids(
         )
     # Materialised because the filename check below walks it before the main loop does.
     age_grid_filenames_and_times = list(age_grid_filenames_and_times)
+    check_times_are_not_negative(time for _, time in age_grid_filenames_and_times)
 
     decimal_places_in_time = resolve_decimal_places_in_time(
         decimal_places_in_time, DEFAULT_DECIMAL_PLACES_IN_TIME
@@ -116,22 +138,16 @@ def generate_sediment_thickness_grids(
             "sediment_thickness_{}Ma.nc",
         )
         os.makedirs(output_directory, exist_ok=True)
+    # Before any grid is made: every time has a distance grid, on Step 2's grid, and every
+    # age grid is global.
+    _check_each_time_has_a_distance_grid(age_grid_filenames_and_times, distance_grids)
+    for age_grid_filename, time in age_grid_filenames_and_times:
+        _check_given_distance_grid(distance_grids[time], time)
+        _check_age_grid_is_global(age_grid_filename)
 
     results = {}
     for age_grid_filename, time in age_grid_filenames_and_times:
-        if time not in distance_grids:
-            raise KeyError(
-                f"No distance grid for time {time} (age grid {age_grid_filename!r}); "
-                "either a different age_grid_filenames_and_times was passed to "
-                "generate_passive_margin_distance_grids, or it skipped this age grid because none of the "
-                "input points fell inside it (check the log for a warning)."
-            )
-        if isinstance(distance_grids[time], (str, os.PathLike)):
-            distance_km, lon, lat = read_netcdf_grid(
-                distance_grids[time], return_grids=True
-            )
-        else:
-            lon, lat, distance_km = distance_grids[time]
+        lon, lat, distance_km = _distance_grid(distance_grids[time], time)
         sediment_thickness_m = dutkiewicz_2017_sediment_thickness(
             _sample_ages_on_grid(age_grid_filename, lon, lat),
             distance_km,
@@ -152,14 +168,112 @@ def generate_sediment_thickness_grids(
     return results
 
 
-def _sample_ages_on_grid(age_grid_filename, lon, lat):
-    """Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or
-    at the nearest node beside the continents: see `_sample_age_grid()`)."""
-    age_grid, grid_lon, grid_lat = read_netcdf_grid(
-        age_grid_filename, return_grids=True
+def _check_each_time_has_a_distance_grid(age_grid_filenames_and_times, distance_grids):
+    """Raise KeyError if `distance_grids` has no grid for the time of one of the age grids."""
+    for age_grid_filename, time in age_grid_filenames_and_times:
+        if time not in distance_grids:
+            raise KeyError(
+                f"No distance grid for time {time} (age grid {age_grid_filename!r}); "
+                "either a different age_grid_filenames_and_times was passed to "
+                "generate_passive_margin_distance_grids, or it skipped this age grid because none of the "
+                "input points fell inside it (check the log for a warning)."
+            )
+
+
+def _distance_grid(given, time, grid_spacing=None):
+    """The distance grid given for `time`, a ``(lon, lat, distance_km)`` tuple or a filename
+    to read, as ``(lon, lat, distance_km)``, with NaN wherever it has no distance (a masked
+    array's masked cells, as a grid read from a file has its missing ones). It must be on
+    the grid Step 2 produces (see `_check_distance_grid_is_on_step_2s_grid`).
+    """
+    if isinstance(given, (str, os.PathLike)):
+        distance_km, lon, lat = read_netcdf_grid(given, return_grids=True)
+    else:
+        lon, lat, distance_km = given
+    lon = np.asarray(lon)
+    lat = np.asarray(lat)
+    distance_km = _float_array(distance_km)
+    _check_distance_grid_is_on_step_2s_grid(lon, lat, distance_km, time, grid_spacing)
+    return lon, lat, distance_km
+
+
+def _check_given_distance_grid(given, time, grid_spacing=None):
+    """`_check_distance_grid_is_on_step_2s_grid` for the distance grid given for `time`,
+    before any grid is made, without reading the data of one given as a filename.
+
+    A file is checked by its coordinates alone (its shape is checked when it is read). One
+    on longitudes of 0 to 360 is left until then too: reading it realigns it.
+    """
+    if not isinstance(given, (str, os.PathLike)):
+        lon, lat, distance_km = given
+        _check_distance_grid_is_on_step_2s_grid(
+            np.asarray(lon), np.asarray(lat), distance_km, time, grid_spacing
+        )
+        return
+    lon, lat = (
+        np.ma.getdata(coordinates) for coordinates in _netcdf_grid_coordinates(given)
     )
+    if lon.size and np.max(lon) <= 180:
+        _check_distance_grid_is_on_step_2s_grid(lon, lat, None, time, grid_spacing)
+
+
+def _check_distance_grid_is_on_step_2s_grid(
+    lon, lat, distance_km, time, grid_spacing=None
+):
+    """Raise ValueError unless the distance grid for `time` is on the grid Step 2 produces.
+
+    The grids made from it are written as that grid (longitudes from -180 to 180, latitudes
+    from -90 to 90, south first, both ends included), so one that is not on it is refused: a
+    north-up, regional or pixel-registered one would be written with the wrong coordinates.
+    Given `grid_spacing`, it must be at that spacing too. `distance_km` may be None, for a
+    grid whose coordinates alone have been read.
+    """
+    shape = (lat.size, lon.size) if distance_km is None else np.shape(distance_km)
+    if (
+        lon.ndim != 1
+        or lat.ndim != 1
+        or lon.size < 2
+        or lat.size < 2
+        or shape != (lat.size, lon.size)
+        or not all(
+            math.isclose(actual, expected, abs_tol=1e-4)
+            for actual, expected in (
+                (lon[0], -180.0),
+                (lon[-1], 180.0),
+                (lat[0], -90.0),
+                (lat[-1], 90.0),
+            )
+        )
+    ):
+        raise ValueError(
+            f"The distance grid for {time} Ma is not on the global grid Step 2 produces "
+            "(longitudes from -180 to 180 and latitudes from -90 to 90, south first, both "
+            "ends included): it has "
+            + (
+                f"longitudes from {lon[0]:g} to {lon[-1]:g}, latitudes from {lat[0]:g} to "
+                f"{lat[-1]:g}"
+                if lon.size and lat.size and lon.ndim == lat.ndim == 1
+                else "no such axes"
+            )
+            + f" and shape {shape}. The grids made from it are written as that "
+            "grid, so it would be written with the wrong coordinates: resample it first."
+        )
+    if grid_spacing is not None:
+        spacing = (lon[-1] - lon[0]) / (lon.size - 1)
+        if not math.isclose(spacing, grid_spacing, rel_tol=1e-6):
+            raise ValueError(
+                f"The distance grid for {time} Ma is at {spacing:g} degrees, not "
+                f"grid_spacing ({grid_spacing:g}): Steps 3 and 4 produce grids on "
+                "Step 2's."
+            )
+
+
+def _sample_ages_on_grid(age_grid_filename, lon, lat):
+    """Sample an age grid (which must be global) at every node of the grid with 1-D axes
+    `lon`, `lat` (linearly, or at the nearest node beside the continents: see
+    `_sample_age_grid_file()`)."""
     lon_2d, lat_2d = np.meshgrid(lon, lat)
-    return _sample_age_grid(lon_2d, lat_2d, age_grid, grid_lon, grid_lat)
+    return _sample_age_grid_file(age_grid_filename, lon_2d, lat_2d)
 
 
 def _sediment_thickness_filename(time, decimal_places_in_time):

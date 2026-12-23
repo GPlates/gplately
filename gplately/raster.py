@@ -50,7 +50,7 @@ from scipy.spatial import (
 )
 from scipy.spatial import KDTree
 from scipy.spatial.transform import Rotation as _Rotation
-from scipy.ndimage import distance_transform_edt, map_coordinates
+from scipy.ndimage import distance_transform_edt
 
 from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
 from .lib.exceptions import NegativeReconstructionTime
@@ -1259,7 +1259,10 @@ class Raster(object):
         Returns
         -------
         numpy.ndarray
-            The values interpolated at the input points.
+            The values interpolated at the input points. A raster that spans 360 degrees of
+            longitude wraps in longitude; no raster wraps across a pole; and a point outside
+            a raster that does not span the globe is NaN (see
+            :func:`gplately.grids.sample_grid`, which does the sampling).
         indices : 2-tuple of numpy.ndarray
             The i- and j-indices of the nearest grid points to the input
             points, only present if ``return_indices=True``.
@@ -1707,16 +1710,7 @@ class Raster(object):
 
     def sample_values(self, *, lons, lats, method="linear"):
         """Sample grid data at a set of locations. This function is superseded by :meth:`Raster.query` and is kept for backward compatibility."""
-        order = {
-            "nearest": 0,
-            "linear": 1,
-            "cubic": 3,
-        }.get(method, method)
-        if order not in {0, 1, 2, 3, 4, 5}:
-            raise ValueError(f"Invalid `method` parameter: {method}")
-
-        extent = self.extent
-        grid = self.data
+        from .grids import sample_grid as _sample_grid
 
         # Do not wrap from North to South Pole (or vice versa)
         if np.any(np.abs(lats) > 90.0):
@@ -1728,53 +1722,10 @@ class Raster(object):
                 )
             lats = np.clip(lats, -90.0, 90.0)
 
-        dx = (extent[1] - extent[0]) / (np.shape(grid)[1] - 1)
-        dy = (extent[3] - extent[2]) / (np.shape(grid)[0] - 1)
-        point_i = (lats - extent[2]) / dy
-        point_j = (lons - extent[0]) / dx
-
-        point_coords = np.vstack(
-            (
-                np.ravel(point_i),
-                np.ravel(point_j),
-            )
-        )
-        if np.ndim(grid) == 2:
-            interpolated = map_coordinates(
-                np.array(grid, dtype="float"),
-                point_coords,
-                order=order,
-                mode="grid-wrap",
-                prefilter=order > 1,
-            )
-            interpolated = np.reshape(interpolated, np.shape(lons))
-        else:  # ndim(grid) == 3
-            depth = np.shape(grid)[2]
-            interpolated = []
-            interpolated_k = np.array([])
-            for k in range(depth):
-                interpolated_k = map_coordinates(
-                    grid[..., k],
-                    point_coords,
-                    order=order,
-                    mode="grid-wrap",
-                    prefilter=order > 1,
-                )
-                interpolated_k = np.reshape(
-                    interpolated_k,
-                    np.shape(lons),
-                )
-                interpolated.append(interpolated_k)
-            del interpolated_k
-            interpolated = np.stack(interpolated, axis=-1)
-
-        interpolated = interpolated.astype(grid.dtype)
-
-        indices = (
-            np.rint(np.ravel(point_i)).astype(np.int_),
-            np.rint(np.ravel(point_j)).astype(np.int_),
-        )
-        return interpolated, indices
+        # One implementation of the sampling, which decides from the extent how the raster
+        # wraps round the globe: in longitude if it spans 360 degrees, never across a pole,
+        # and not at all (NaN outside it) if it is regional.
+        return _sample_grid(lons, lats, self, method=method, return_indices=True)
 
     def query(
         self,
