@@ -153,8 +153,13 @@ def _all_longitudes(lons, spacing):
     earliest = 0.0 if np.max(lons) > 180.0 else -180.0
     node = np.min(lons)
     first = node + spacing * np.ceil((earliest - node) / spacing - 1e-6)
-    all_lons = first + spacing * np.arange(int(np.floor(360.0 / spacing + 1e-6)) + 1)
-    # With the first meridian again at the end only if it is the one they start at.
-    if abs(first - earliest) > 1e-6 * spacing or all_lons[-1] - first < 360.0 - 1e-6:
-        all_lons = all_lons[:-1]
+    # As many as leave no more than a cell between the last and the first.
+    rounding = 1e-2
+    all_lons = first + spacing * np.arange(int(np.ceil(360.0 / spacing - rounding)))
+    if (
+        abs(first - earliest) <= rounding * spacing
+        and abs(all_lons[-1] + spacing - (first + 360.0)) <= rounding * spacing
+    ):
+        # With the meridian they start at again at the end, as -180 to 180 or 0 to 360 have.
+        all_lons = np.append(all_lons, first + 360.0)
     return all_lons

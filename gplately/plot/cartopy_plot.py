@@ -25,8 +25,9 @@ from pygplates import Feature as _Feature  # pyright: ignore[reportAttributeAcce
 import cartopy.crs as ccrs
 from geopandas.geodataframe import GeoDataFrame
 import matplotlib.pyplot as plt
+import numpy as np
 import xarray as xr
-from ..raster import Raster
+from ..raster import Raster, _image_extent_of_nodes
 
 from ..tools import EARTH_RADIUS
 from .utils import plot_subduction_teeth
@@ -292,11 +293,12 @@ class CartopyPlotEngine(PlotEngine):
         origin = kwargs.pop("origin", "lower")
 
         if isinstance(grid, Raster):
-            extent = grid.extent
+            extent = grid._image_extent()
             origin = grid.origin
             data = grid.data
         else:
             data = grid
+            extent = _image_extent_of_nodes(extent, np.shape(data))
 
         if shading is not None and shading is not False:
             cmap = kwargs.pop("cmap", "jet")

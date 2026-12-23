@@ -62,6 +62,38 @@ __all__ = [
 ]
 
 
+def _in_one_piece(lons):
+    """A copy of longitudes, unwrapped if they wrap at the dateline (170, 180, -170) or at
+    Greenwich, so that they are in increasing order (170, 180, 190)."""
+    lons = np.array(lons).ravel()
+    if np.any(np.abs(np.diff(lons)) > 180):
+        try:
+            return upwrap_antimeridian_wraparound(lons)
+        except ValueError:
+            pass  # not in order, even unwrapped
+    return lons
+
+
+def _image_extent_of_nodes(extent, shape, on_map=True):
+    """The edges of the cells of a grid as an image, for ``imshow()``: half a cell out from its
+    nodes, whose longitudes and latitudes go from first to last as `extent` has them. For a map
+    of Cartopy, or else (if not `on_map`) at the longitudes given."""
+
+    def edges(first, last, size):
+        half_a_cell = 0.5 * (last - first) / (size - 1) if size > 1 else 0.5
+        return float(first - half_a_cell), float(last + half_a_cell)
+
+    west, east = edges(extent[0], extent[1], shape[1])
+    if on_map:
+        # Cartopy draws an image that starts at or after 180 at 180 degrees from where it is,
+        # and leaves out the part of one that is before -180.
+        if min(extent[:2]) >= 180.0:
+            west, east = west - 360.0, east - 360.0
+        elif min(extent[:2]) < -180.0 - 1e-6:
+            west, east = west + 360.0, east + 360.0
+    return (west, east, *edges(extent[2], extent[3], shape[0]))
+
+
 def _with_value(values, outside, value):
     """`values` with `value` where `outside`: as floating-point numbers, if `value` is NaN and
     they are of a type without one (integers, say)."""
@@ -130,6 +162,7 @@ class Raster(object):
             Warning: The coordinates embeded in the data or the ``lons`` and ``lats`` parameters will override ``origin``.
         lons : array-like, optional
             1D array of longitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
+            Longitudes that wrap at the dateline (170, 180, -170) are unwrapped (170, 180, 190).
         lats : array-like, optional
             1D array of latitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
         cell_registration : {'gridline', 'pixel'}, optional, default: 'gridline'
@@ -224,7 +257,7 @@ class Raster(object):
                 "Raster.__init__(): Loading data from xarray.DataArray object."
             )
             # load self._data, self._lons, self._lats, self._extent from the input data if it is an xarray.DataArray object
-            self._load_data_from_data_array(data)
+            self._load_data_from_data_array(data.copy())
             load_data_success = True
 
         if np.ma.isMaskedArray(data):
@@ -252,6 +285,9 @@ class Raster(object):
             self._lats, self._lons = self._get_lats_lons_from_extent_origin(
                 extent, origin
             )
+        # (Copies: the caller's own arrays, such as those of another raster, are left alone.)
+        self._lons = _in_one_piece(self._lons)
+        self._lats = np.array(self._lats).ravel()
 
         assert (
             self._lons is not None and self._lats is not None
@@ -353,7 +389,7 @@ class Raster(object):
 
     @lons.setter
     def lons(self, x):
-        x = np.array(x).ravel()
+        x = _in_one_piece(x)
         if x.size != np.shape(self.data)[1]:
             raise ValueError(
                 f"The length of the new longitude array ({x.size}) does not match the number of columns in the data array ({np.shape(self.data)[1]})"
@@ -816,6 +852,8 @@ class Raster(object):
                 self._time = to_time_f
                 self.fill_value = _parsed_fill_value
                 if rotation_model is not None:
+                    # (In a copy: other objects may be using the same plate reconstruction.)
+                    self._plate_reconstruction = copy.copy(self.plate_reconstruction)
                     self.plate_reconstruction.rotation_model = rotation_model
                 if return_array:
                     return self.data
@@ -852,6 +890,7 @@ class Raster(object):
                     )
                     is not None
                 ):
+                    self._plate_reconstruction = copy.copy(self.plate_reconstruction)
                     self.plate_reconstruction.rotation_model = rot_model
                 if return_array:
                     return _result
@@ -928,9 +967,9 @@ class Raster(object):
         """Check if the raster covers the whole globe.
 
         That is 360 degrees of longitude, with or without the first meridian repeated in the
-        last column (-180 to 180, or -180 to 179), and latitudes to within half a cell of both
+        last column (-180 to 180, or -180 to 179), and latitudes to less than a cell from both
         poles. So a pixel-registered global raster (-179.5 to 179.5, and -89.5 to 89.5) is
-        global too.
+        global too, and so is one with Gaussian latitudes.
         """
         from .grids._grids import _spans_globe
 
@@ -1642,7 +1681,7 @@ class Raster(object):
         reference_frame_conversion_rotation = to_rotation * from_rotation.get_inverse()
 
         # Resample the input grid to the specified output resolution before rotating.
-        raster = self._evenly_spaced()
+        raster = self if self.is_global() else self._evenly_spaced()
         if grid_spacing_degrees is not None:
             if not np.isfinite(grid_spacing_degrees) or grid_spacing_degrees <= 0:
                 raise ValueError(
@@ -1959,17 +1998,18 @@ class Raster(object):
 
         if isinstance(ax, _GeoAxes) and "transform" not in kwargs.keys():
             kwargs["transform"] = _PlateCarree()
-        # The image's edges are those of its cells, half a cell out from the nodes.
-        (west, east), (south, north) = (
-            (
-                float(coords[0]) - 0.5 * (coords[-1] - coords[0]) / (len(coords) - 1),
-                float(coords[-1]) + 0.5 * (coords[-1] - coords[0]) / (len(coords) - 1),
-            )
-            for coords in (self.lons, np.sort(self.lats))
-        )
-        extent = (west, east, south, north)
+        extent = self._image_extent(on_map=isinstance(ax, _GeoAxes))
         im = ax.imshow(self.data, origin=self.origin, extent=extent, **kwargs)
         return im
+
+    def _image_extent(self, on_map=True) -> Tuple[float, float, float, float]:
+        """The extent of the raster as an image, to give to ``imshow()`` with its data and
+        origin. See `_image_extent_of_nodes`."""
+        return _image_extent_of_nodes(
+            (self.lons[0], self.lons[-1], np.min(self.lats), np.max(self.lats)),
+            self.shape,
+            on_map,
+        )
 
     def _reconstruct_impl(
         self,
@@ -2049,25 +2089,34 @@ class Raster(object):
         if partitioning_features is None:
             partitioning_features = self.plate_reconstruction.static_polygons
 
-        raster = self._evenly_spaced()
-
         # Accept all supported forms (filenames, FeatureCollection, Feature, lists)
         # and normalize them before feature-level operations.
+        partitioning_features = load_feature_collection(partitioning_features)
+        if len(partitioning_features) == 0:
+            raise ValueError(
+                "There are no partitioning features to reconstruct the raster with (see the log for any problem reading them)."
+            )
         polygons, plate_ids = self._get_partitioning_polygons(
-            load_feature_collection(partitioning_features), from_time, to_time
+            partitioning_features, from_time, to_time
         )
+        # (The nodes of a global raster stay where they are, so they can be anywhere. Those of
+        # a regional one move to others at the same spacing.)
+        raster = self if self.is_global() else self._evenly_spaced()
         if not raster.is_global() and len(polygons) > 0:
             # Only those with some of the raster in them: the others could only hide it, where
             # polygons overlap at `to_time`.
             polygon_grid = _rasterise_at_nodes(
                 polygons, range(len(polygons)), raster.lons, raster.lats, -1, np.int32
             )
+            with_nodes = set(np.unique(polygon_grid)) - {-1}
             used = [
                 index
                 for index, polygon in enumerate(polygons)
                 # (Some have no node of the raster in them, but are in part of a cell.)
-                if index in polygon_grid or raster._covers_any(polygon.get_points())
+                if index in with_nodes or raster._covers_any(polygon.get_points())
             ]
+            if len(with_nodes) == 0:
+                used = []
             polygons = [polygons[index] for index in used]
             plate_ids = [plate_ids[index] for index in used]
 
@@ -2188,8 +2237,16 @@ class Raster(object):
     def _covers_any(self, points) -> bool:
         """Whether any of a sequence of :class:`pygplates.PointOnSphere` is within the raster
         (to within half a cell of its edges)."""
+        from .grids._grids import _even_coordinates, _grid_sampling_coordinates
+
         lats, lons = np.array([point.to_lat_lon() for point in points]).T
-        _, _, outside = self._sample(lons, lats, order=0)
+        outside = _grid_sampling_coordinates(
+            _even_coordinates(lons, self.lons, 360.0),
+            _even_coordinates(lats, self.lats),
+            self.extent,
+            *self.shape[:2],
+            order=0,
+        )[2]
         return not outside.all()
 
     def _get_partitioning_polygons(

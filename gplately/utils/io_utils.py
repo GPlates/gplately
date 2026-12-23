@@ -35,10 +35,13 @@ from collections.abc import Sequence
 # pyright: reportMissingModuleSource=false
 
 
+import numpy as np
 import pygplates
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 import xarray as xr
+
+from .longitude_convert import upwrap_antimeridian_wraparound
 
 logger = logging.getLogger("gplately")
 
@@ -263,10 +266,20 @@ def to_geographic_data_array(data_array):
     if "lon" not in ret_da.coords or "lat" not in ret_da.coords:
         raise ValueError("Input data array must contain 'lon' and 'lat' coordinates.")
 
-    # Normalize longitudes to [-180, 180) and sort so GMT receives a valid region.
-    wrapped_lon = ((ret_da.coords["lon"] + 180.0) % 360.0) - 180.0
-    if not wrapped_lon.equals(ret_da.coords["lon"]):
-        ret_da = ret_da.assign_coords(lon=wrapped_lon).sortby("lon")
+    # GMT takes any range of longitudes, such as 0 to 360 or 170 to 200, but they have to be in
+    # increasing order. Those that wrap at the dateline (170, 180, -170) are unwrapped, rather
+    # than sorted: that would leave a region in two pieces, for GMT to stretch over the globe.
+    lon = np.asarray(ret_da.coords["lon"].values, dtype=float)
+    if lon.size > 1 and np.all(np.diff(lon) < 0):
+        ret_da = ret_da.isel(lon=slice(None, None, -1))
+    elif lon.size > 1 and not np.all(np.diff(lon) > 0):
+        try:
+            unwrapped_lon = upwrap_antimeridian_wraparound(lon)
+        except ValueError:
+            # Not in order, even unwrapped.
+            ret_da = ret_da.sortby("lon")
+        else:
+            ret_da = ret_da.assign_coords(lon=("lon", unwrapped_lon))
 
     ret_da.coords["lon"].attrs.update(
         {

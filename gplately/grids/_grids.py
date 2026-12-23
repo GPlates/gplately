@@ -43,6 +43,7 @@ from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from scipy.spatial.transform import Rotation as _Rotation
+from shapely.ops import transform as shapely_transform
 
 from ..geometry import pygplates_to_shapely
 
@@ -228,18 +229,20 @@ def _is_evenly_spaced(coords, tolerance=_UNEVEN_SPACING):
 
 
 def _spans_globe(lons, lats):
-    """Whether a grid with these longitudes and latitudes (evenly spaced, in either order)
-    spans the globe: 360 degrees of longitude (its first and last columns the same meridian,
-    or no more than a cell apart across it), and latitudes to within half a cell of both
-    poles. So a gridline-registered or a pixel-registered global grid."""
+    """Whether a grid with these longitudes and latitudes (in either order) spans the globe:
+    360 degrees of longitude (its first and last columns the same meridian, or no more than a
+    cell apart across it), and latitudes to less than a cell from both poles, where no further
+    row would fit. So a gridline-registered or a pixel-registered global grid, or one with
+    Gaussian latitudes."""
     if len(lons) < 2 or len(lats) < 2:
         return False
     lon_range, lat_range = (abs(float(x[-1]) - float(x[0])) for x in (lons, lats))
     lon_spacing, lat_spacing = lon_range / (len(lons) - 1), lat_range / (len(lats) - 1)
+    to_a_pole = (1.0 - _SAMPLING_ROUNDING) * lat_spacing
     return bool(
         360.0 - lon_range <= (1.0 + _SAMPLING_ROUNDING) * lon_spacing
-        and np.min(lats) <= -90.0 + _SAMPLING_SLACK * lat_spacing
-        and np.max(lats) >= 90.0 - _SAMPLING_SLACK * lat_spacing
+        and np.min(lats) < -90.0 + to_a_pole
+        and np.max(lats) > 90.0 - to_a_pole
     )
 
 
@@ -270,7 +273,9 @@ def _resampled_axis(coords, span, spacing=None, size=None, exact_spacing=False):
 
     # The cells either side of its coordinates span the globe.
     if size is None:
-        size = max(int(round(span / spacing)), 1)
+        # (At an exact spacing, no fewer than span it: else there is a gap of over a cell.)
+        cells = span / spacing
+        size = max(int(np.ceil(cells - 1e-6) if exact_spacing else round(cells)), 1)
     if not exact_spacing:
         spacing = span / size
     edge = first - 0.5 * old_spacing
@@ -938,7 +943,8 @@ def sample_grid(
       without the repeated column (a pixel-registered one, say, whose first and last columns
       are a cell apart across that meridian, and are interpolated between).
     * Latitude never wraps: nothing is interpolated across a pole. A point between the last
-      row and the pole (in a pixel-registered grid, half a cell) takes the last row's value.
+      row and the pole takes the last row's value, if there is less than a cell between them
+      (in a pixel-registered grid there is half a cell).
     * A grid that does not span the globe has no value outside it: a point more than half
       a cell beyond its first or last row or column is NaN (in longitude, after trying it 360
       degrees either way), and within that half cell takes the edge's value.
@@ -1156,9 +1162,21 @@ def _grid_sampling_coordinates(lon, lat, extent, num_rows, num_columns, order):
     if nowhere.any():
         point_i = np.where(nowhere, 0.0, point_i)
         point_j = np.where(nowhere, 0.0, point_j)
-    outside = (
-        nowhere | (point_i < -_SAMPLING_SLACK) | (point_i > last_row + _SAMPLING_SLACK)
+    # Beyond the first and last rows a point is within the grid up to half a cell from them,
+    # or as far as the pole if no further row would fit before it.
+    first_pole, last_pole = (-90.0, 90.0) if row_spacing > 0 else (90.0, -90.0)
+    first_slack, last_slack = (
+        (
+            to_pole + _SAMPLING_ROUNDING
+            if _SAMPLING_SLACK < to_pole < 1.0 - _SAMPLING_ROUNDING
+            else _SAMPLING_SLACK
+        )
+        for to_pole in (
+            (extent[2] - first_pole) / row_spacing,
+            (last_pole - extent[3]) / row_spacing,
+        )
     )
+    outside = nowhere | (point_i < -first_slack) | (point_i > last_row + last_slack)
     point_i = np.clip(point_i, 0.0, last_row)
 
     # A point that rounding has put a hair before the first column or past the last is on it.
@@ -1258,7 +1276,7 @@ def _check_age_grid_is_global(age_grid_filename, grid_lon=None, grid_lat=None):
             f"{grid_lon.size} longitudes from {grid_lon[0]:g} to {grid_lon[-1]:g} and "
             f"{grid_lat.size} latitudes from {grid_lat[0]:g} to {grid_lat[-1]:g}. The "
             "paleobathymetry workflow needs age grids that span the globe, evenly spaced: "
-            "360 degrees of longitude, and latitudes to within half a cell of both poles "
+            "360 degrees of longitude, and latitudes to less than a cell from both poles "
             "(its own grids are global, and so are pyBacktrack's)."
         )
 
@@ -1589,6 +1607,7 @@ def reconstruct_grid(
         output_lons,
         degrees=True,
     )
+    output_vecs = np.atleast_2d(output_vecs)  # (even for one node)
     # Compatibility with older versions of SciPy:
     # 'n_jobs' argument was replaced with 'workers'
     try:
@@ -1849,8 +1868,8 @@ def _rasterise_at_nodes(
     """The value of the geometry (of pyGPlates) that each node of a grid is in, or
     `fill_value` if none: the last of `geometries`, if it is in more than one.
 
-    The grid has a column at each of `lons` and a row at each of `lats`: evenly spaced, in
-    either order, and longitudes on any range of up to 360 degrees.
+    The grid has a column at each of `lons` and a row at each of `lats`, in either order, and
+    longitudes are on any range of up to 360 degrees.
     """
     lons, lats = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
     out_shape = (lats.size, lons.size)
@@ -1880,6 +1899,18 @@ def _rasterise_at_nodes(
         central_meridian=middle - turns,
         tessellate_degrees=tessellate_degrees,
     )
+    if not (
+        _is_evenly_spaced(lons, _SAMPLING_ROUNDING)
+        and _is_evenly_spaced(lats, _SAMPLING_ROUNDING)
+    ):
+        # Move the geometries' points as the nodes would be to make them evenly spaced.
+        def to_even_coordinates(x, y, z=None):
+            return (
+                _even_coordinates(np.asarray(x) + turns, lons) - turns,
+                _even_coordinates(np.asarray(y), lats),
+            )
+
+        shapes = [shapely_transform(to_even_coordinates, shape) for shape in shapes]
     grid = _rasterize(
         shapes=zip(shapes, values),
         out_shape=out_shape,
