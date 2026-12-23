@@ -140,6 +140,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.continent_contouring</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_CONTOUR_OPTIONS</span><span class="p">,</span>
+    <span class="n">_check_time_step</span><span class="p">,</span>
     <span class="n">_contour_through_time</span><span class="p">,</span>
     <span class="n">_contourer_kwargs</span><span class="p">,</span>
     <span class="n">_snapshot</span><span class="p">,</span>
@@ -307,7 +308,16 @@
 <span class="sd">        The topological plate boundary / network features, used to resolve subduction zones</span>
 <span class="sd">        (which mark active margins) at each time.</span>
 <span class="sd">    times : sequence of float</span>
-<span class="sd">        Reconstruction times (Ma) to contour.</span>
+<span class="sd">        Reconstruction times (Ma) to contour. Each time's passive margins are valid for its</span>
+<span class="sd">        own time step only (see `time_step`). So as the proximity features of</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids` (Step 2 of the</span>
+<span class="sd">        paleobathymetry workflow), they are needed at every time step it takes: every one</span>
+<span class="sd">        of its `time_increment` from its youngest age grid's time back to the oldest time</span>
+<span class="sd">        it reconstructs ocean points to, which is far past the oldest age grid's time (the</span>
+<span class="sd">        age of the oldest ocean floor in the age grids, or its `max_reconstruction_time`),</span>
+<span class="sd">        with `time_step` equal to that increment. At a time step with none, Step 2 has</span>
+<span class="sd">        nothing to measure to, and warns. Its `continent_polygon_features` contours at</span>
+<span class="sd">        those time steps itself.</span>
 <span class="sd">    point_spacing_degrees : float, default: 0.25</span>
 <span class="sd">        Grid spacing (degrees) of the point grid used to contour/aggregate the continental</span>
 <span class="sd">        polygons into continents.</span>
@@ -345,7 +355,8 @@
 <span class="sd">        Used only to set each output feature's valid-time window (``time +/- 0.5 *</span>
 <span class="sd">        time_step``), so a feature is only "visible" at its own reconstruction time when</span>
 <span class="sd">        loaded back into GPlates. Should match the spacing of `times`, if they're evenly</span>
-<span class="sd">        spaced.</span>
+<span class="sd">        spaced: with a smaller one, the times between have no features (see `times`). Must</span>
+<span class="sd">        be positive.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, writes ``continent_contour_features.gpmlz``,</span>
 <span class="sd">        ``passive_margin_features.gpmlz`` and ``subduction_zone_features.gpmlz`` (the</span>
@@ -372,8 +383,9 @@
 <span class="sd">        The most memory (GB) to use, counting this process's as well as the contouring</span>
 <span class="sd">        processes' (as for :func:`gplately.generate_passive_margin_distance_grids`).</span>
 <span class="sd">        Defaults to 75% of the memory this process may use. A contouring process is reckoned</span>
-<span class="sd">        at about 1 GB plus 250 bytes per point of the contouring grid, which is generous:</span>
-<span class="sd">        about 0.6 GB at the default spacing. If even one does not fit, a warning is logged</span>
+<span class="sd">        at about 1 GB plus 250 bytes per point of the contouring grid (1.3 GB at the default</span>
+<span class="sd">        spacing), which is generous: one was measured at about 0.6 GB there. If even one</span>
+<span class="sd">        does not fit, a warning is logged</span>
 <span class="sd">        and contouring goes ahead on one. Every time's continent mask is kept, to be</span>
 <span class="sd">        returned, and counted against the limit: about 1 MB per time at the default spacing,</span>
 <span class="sd">        and 6.5 MB at 0.1 degrees.</span>
@@ -463,12 +475,15 @@
     <span class="n">nprocs</span><span class="p">,</span>
     <span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
     <span class="n">continent_masks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">keep_continent_masks</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""generate_passive_margins(), with its contouring options as a dict</span>
 <span class="sd">    (``_CONTOURING_OPTIONS``, any not given their defaults: Step 2's `contouring_kwargs`), and</span>
 <span class="sd">    without the continent masks for a caller with no use for them (``continent_masks=False``:</span>
-<span class="sd">    then neither kept, returned nor written)."""</span>
+<span class="sd">    then neither kept, returned nor written), or without keeping them to return, for one that</span>
+<span class="sd">    only wants the files written (``keep_continent_masks=False``)."""</span>
     <span class="c1"># Checked (and converted for the engine) before anything is loaded.</span>
+    <span class="n">_check_time_step</span><span class="p">(</span><span class="n">time_step</span><span class="p">)</span>
     <span class="n">contourer_kwargs</span><span class="p">,</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">_checked_contouring_options</span><span class="p">(</span><span class="n">contouring_options</span><span class="p">)</span>
     <span class="p">)</span>
@@ -498,6 +513,7 @@
         <span class="n">nprocs</span><span class="o">=</span><span class="n">nprocs</span><span class="p">,</span>
         <span class="n">max_memory_usage_in_gb</span><span class="o">=</span><span class="n">max_memory_usage_in_gb</span><span class="p">,</span>
         <span class="n">continent_masks</span><span class="o">=</span><span class="n">continent_masks</span><span class="p">,</span>
+        <span class="n">keep_continent_masks</span><span class="o">=</span><span class="n">keep_continent_masks</span><span class="p">,</span>
         <span class="n">use</span><span class="o">=</span><span class="n">_passive_margins_at</span><span class="p">,</span>
         <span class="n">use_setup</span><span class="o">=</span><span class="p">{</span>
             <span class="s2">"rotation_model"</span><span class="p">:</span> <span class="n">rotation_model</span><span class="p">,</span>
@@ -550,10 +566,12 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_check_max_distance_of_subduction</span><span class="p">(</span>
     <span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">,</span>
 <span class="p">):</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span>
-        <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">)</span>
-        <span class="ow">and</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">&gt;=</span> <span class="mi">0</span>
-    <span class="p">):</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"max_distance_of_subduction_from_active_margin_kms must be a finite number, "</span>
+            <span class="sa">f</span><span class="s2">"not </span><span class="si">{</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="si">!r}</span><span class="s2">."</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">max_distance_of_subduction_from_active_margin_kms</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="s2">"max_distance_of_subduction_from_active_margin_kms must not be negative, not "</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">max_distance_of_subduction_from_active_margin_kms</span><span class="si">!r}</span><span class="s2">."</span>

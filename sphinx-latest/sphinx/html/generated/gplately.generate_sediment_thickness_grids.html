@@ -124,11 +124,15 @@
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>age_grid_filenames_and_times</strong> (<em>sequence</em><em> of </em><em>(</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>)</em>) – <code class="docutils literal notranslate"><span class="pre">(age_grid_filename,</span> <span class="pre">time)</span></code> pairs, as passed to
-<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a>.</p></li>
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a>. The age grids must be global, as
+for that function.</p></li>
 <li><p><strong>distance_grids</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>) – The return value of <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a>: maps time to a
 <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">distance_km)</span></code> tuple (with <code class="docutils literal notranslate"><span class="pre">return_grids=True</span></code>, its default), or to the
 filename of a distance grid (with <code class="docutils literal notranslate"><span class="pre">return_grids=False</span></code>), on the grid that the output
-sediment-thickness grid will also be on. A file is read when its time comes, so only
+sediment-thickness grid will also be on. That is the global grid
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_passive_margin_distance_grids()</span></code></a> produces: longitudes from -180 to 180
+and latitudes from -90 to 90 (south first), both ends included. Any other is refused,
+since the output is written as that grid. A file is read when its time comes, so only
 one distance grid need be in memory at a time.</p></li>
 <li><p><strong>output_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, write each time’s grid to
 <code class="docutils literal notranslate"><span class="pre">&lt;output_directory&gt;/sediment_thickness_&lt;time&gt;Ma.nc</span></code>.</p></li>
@@ -152,6 +156,14 @@ the filename written): 1-D longitude/latitude coordinate arrays and a 2-D
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)">dict</a></p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><ul class="simple">
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#KeyError" title="(in Python v3.15)"><strong>KeyError</strong></a> – If <cite>distance_grids</cite> has no grid for one of the times.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If an age grid is not global or its time is negative, a distance grid is not on
+    the global grid described above, <cite>return_grids</cite> is false without
+    <cite>output_directory</cite>, or two of the times would be written to the same file.</p></li>
+</ul>
 </dd>
 </dl>
 </dd></dl>

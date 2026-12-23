@@ -113,18 +113,26 @@
 <span class="sd">  :func:`gplately.dutkiewicz_2017_sediment_thickness`.</span>
 <span class="sd">"""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">_sample_age_grid</span><span class="p">,</span> <span class="n">read_netcdf_grid</span><span class="p">,</span> <span class="n">write_netcdf_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_check_age_grid_is_global</span><span class="p">,</span>
+    <span class="n">_netcdf_grid_coordinates</span><span class="p">,</span>
+    <span class="n">_sample_age_grid_file</span><span class="p">,</span>
+    <span class="n">read_netcdf_grid</span><span class="p">,</span>
+    <span class="n">write_netcdf_grid</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">check_times_are_not_negative</span><span class="p">,</span>
     <span class="n">format_time_in_filename</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">_float_array</span><span class="p">,</span> <span class="n">dutkiewicz_2017_sediment_thickness</span>
 
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"generate_sediment_thickness_grids"</span><span class="p">]</span>
 
@@ -153,12 +161,16 @@
 <span class="sd">    ----------</span>
 <span class="sd">    age_grid_filenames_and_times : sequence of (str, float)</span>
 <span class="sd">        ``(age_grid_filename, time)`` pairs, as passed to</span>
-<span class="sd">        :func:`generate_passive_margin_distance_grids`.</span>
+<span class="sd">        :func:`generate_passive_margin_distance_grids`. The age grids must be global, as</span>
+<span class="sd">        for that function.</span>
 <span class="sd">    distance_grids : dict</span>
 <span class="sd">        The return value of :func:`generate_passive_margin_distance_grids`: maps time to a</span>
 <span class="sd">        ``(lon, lat, distance_km)`` tuple (with ``return_grids=True``, its default), or to the</span>
 <span class="sd">        filename of a distance grid (with ``return_grids=False``), on the grid that the output</span>
-<span class="sd">        sediment-thickness grid will also be on. A file is read when its time comes, so only</span>
+<span class="sd">        sediment-thickness grid will also be on. That is the global grid</span>
+<span class="sd">        :func:`generate_passive_margin_distance_grids` produces: longitudes from -180 to 180</span>
+<span class="sd">        and latitudes from -90 to 90 (south first), both ends included. Any other is refused,</span>
+<span class="sd">        since the output is written as that grid. A file is read when its time comes, so only</span>
 <span class="sd">        one distance grid need be in memory at a time.</span>
 <span class="sd">    output_directory : str, optional</span>
 <span class="sd">        If given, write each time's grid to</span>
@@ -184,6 +196,15 @@
 <span class="sd">        Maps each time to a ``(lon, lat, grid)`` tuple (or, if `return_grids` is false, to</span>
 <span class="sd">        the filename written): 1-D longitude/latitude coordinate arrays and a 2-D</span>
 <span class="sd">        ``(lat, lon)`` array of predicted sediment thickness in metres.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    KeyError</span>
+<span class="sd">        If `distance_grids` has no grid for one of the times.</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If an age grid is not global or its time is negative, a distance grid is not on</span>
+<span class="sd">        the global grid described above, `return_grids` is false without</span>
+<span class="sd">        `output_directory`, or two of the times would be written to the same file.</span>
 <span class="sd">    """</span>
     <span class="k">if</span> <span class="ow">not</span> <span class="n">return_grids</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -192,6 +213,7 @@
         <span class="p">)</span>
     <span class="c1"># Materialised because the filename check below walks it before the main loop does.</span>
     <span class="n">age_grid_filenames_and_times</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="n">check_times_are_not_negative</span><span class="p">(</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
 
     <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
         <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
@@ -203,22 +225,16 @@
             <span class="s2">"sediment_thickness_</span><span class="si">{}</span><span class="s2">Ma.nc"</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="c1"># Before any grid is made: every time has a distance grid, on Step 2's grid, and every</span>
+    <span class="c1"># age grid is global.</span>
+    <span class="n">_check_each_time_has_a_distance_grid</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">,</span> <span class="n">distance_grids</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="n">_check_given_distance_grid</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">time</span><span class="p">)</span>
+        <span class="n">_check_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span>
 
     <span class="n">results</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
-        <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"No distance grid for time </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> (age grid </span><span class="si">{</span><span class="n">age_grid_filename</span><span class="si">!r}</span><span class="s2">); "</span>
-                <span class="s2">"either a different age_grid_filenames_and_times was passed to "</span>
-                <span class="s2">"generate_passive_margin_distance_grids, or it skipped this age grid because none of the "</span>
-                <span class="s2">"input points fell inside it (check the log for a warning)."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
-            <span class="n">distance_km</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-                <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
-            <span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
+        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">_distance_grid</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">time</span><span class="p">)</span>
         <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span>
             <span class="n">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">),</span>
             <span class="n">distance_km</span><span class="p">,</span>
@@ -240,14 +256,112 @@
 
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Sample an age grid at every node of the grid with 1-D axes `lon`, `lat` (linearly, or</span>
-<span class="sd">    at the nearest node beside the continents: see `_sample_age_grid()`)."""</span>
-    <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-        <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_each_time_has_a_distance_grid</span><span class="p">(</span><span class="n">age_grid_filenames_and_times</span><span class="p">,</span> <span class="n">distance_grids</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise KeyError if `distance_grids` has no grid for the time of one of the age grids."""</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"No distance grid for time </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> (age grid </span><span class="si">{</span><span class="n">age_grid_filename</span><span class="si">!r}</span><span class="s2">); "</span>
+                <span class="s2">"either a different age_grid_filenames_and_times was passed to "</span>
+                <span class="s2">"generate_passive_margin_distance_grids, or it skipped this age grid because none of the "</span>
+                <span class="s2">"input points fell inside it (check the log for a warning)."</span>
+            <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_distance_grid</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The distance grid given for `time`, a ``(lon, lat, distance_km)`` tuple or a filename</span>
+<span class="sd">    to read, as ``(lon, lat, distance_km)``, with NaN wherever it has no distance (a masked</span>
+<span class="sd">    array's masked cells, as a grid read from a file has its missing ones). It must be on</span>
+<span class="sd">    the grid Step 2 produces (see `_check_distance_grid_is_on_step_2s_grid`).</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
+        <span class="n">distance_km</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">given</span>
+    <span class="n">lon</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span>
+    <span class="n">lat</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lat</span><span class="p">)</span>
+    <span class="n">distance_km</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">distance_km</span><span class="p">)</span>
+    <span class="n">_check_distance_grid_is_on_step_2s_grid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_given_distance_grid</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""`_check_distance_grid_is_on_step_2s_grid` for the distance grid given for `time`,</span>
+<span class="sd">    before any grid is made, without reading the data of one given as a filename.</span>
+
+<span class="sd">    A file is checked by its coordinates alone (its shape is checked when it is read). One</span>
+<span class="sd">    on longitudes of 0 to 360 is left until then too: reading it realigns it.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
+        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">given</span>
+        <span class="n">_check_distance_grid_is_on_step_2s_grid</span><span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lon</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lat</span><span class="p">),</span> <span class="n">distance_km</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span>
+        <span class="p">)</span>
+        <span class="k">return</span>
+    <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">getdata</span><span class="p">(</span><span class="n">coordinates</span><span class="p">)</span> <span class="k">for</span> <span class="n">coordinates</span> <span class="ow">in</span> <span class="n">_netcdf_grid_coordinates</span><span class="p">(</span><span class="n">given</span><span class="p">)</span>
     <span class="p">)</span>
+    <span class="k">if</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">180</span><span class="p">:</span>
+        <span class="n">_check_distance_grid_is_on_step_2s_grid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_distance_grid_is_on_step_2s_grid</span><span class="p">(</span>
+    <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="o">=</span><span class="kc">None</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError unless the distance grid for `time` is on the grid Step 2 produces.</span>
+
+<span class="sd">    The grids made from it are written as that grid (longitudes from -180 to 180, latitudes</span>
+<span class="sd">    from -90 to 90, south first, both ends included), so one that is not on it is refused: a</span>
+<span class="sd">    north-up, regional or pixel-registered one would be written with the wrong coordinates.</span>
+<span class="sd">    Given `grid_spacing`, it must be at that spacing too. `distance_km` may be None, for a</span>
+<span class="sd">    grid whose coordinates alone have been read.</span>
+<span class="sd">    """</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="n">lat</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span><span class="p">)</span> <span class="k">if</span> <span class="n">distance_km</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">distance_km</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span>
+        <span class="n">lon</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span>
+        <span class="ow">or</span> <span class="n">lat</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">1</span>
+        <span class="ow">or</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&lt;</span> <span class="mi">2</span>
+        <span class="ow">or</span> <span class="n">lat</span><span class="o">.</span><span class="n">size</span> <span class="o">&lt;</span> <span class="mi">2</span>
+        <span class="ow">or</span> <span class="n">shape</span> <span class="o">!=</span> <span class="p">(</span><span class="n">lat</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+        <span class="ow">or</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span>
+            <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">actual</span><span class="p">,</span> <span class="n">expected</span><span class="p">,</span> <span class="n">abs_tol</span><span class="o">=</span><span class="mf">1e-4</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">actual</span><span class="p">,</span> <span class="n">expected</span> <span class="ow">in</span> <span class="p">(</span>
+                <span class="p">(</span><span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="o">-</span><span class="mf">180.0</span><span class="p">),</span>
+                <span class="p">(</span><span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mf">180.0</span><span class="p">),</span>
+                <span class="p">(</span><span class="n">lat</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="o">-</span><span class="mf">90.0</span><span class="p">),</span>
+                <span class="p">(</span><span class="n">lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mf">90.0</span><span class="p">),</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+    <span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"The distance grid for </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> Ma is not on the global grid Step 2 produces "</span>
+            <span class="s2">"(longitudes from -180 to 180 and latitudes from -90 to 90, south first, both "</span>
+            <span class="s2">"ends included): it has "</span>
+            <span class="o">+</span> <span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"longitudes from </span><span class="si">{</span><span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> to </span><span class="si">{</span><span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">, latitudes from </span><span class="si">{</span><span class="n">lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> to "</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">"</span>
+                <span class="k">if</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="ow">and</span> <span class="n">lat</span><span class="o">.</span><span class="n">size</span> <span class="ow">and</span> <span class="n">lon</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="n">lat</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">1</span>
+                <span class="k">else</span> <span class="s2">"no such axes"</span>
+            <span class="p">)</span>
+            <span class="o">+</span> <span class="sa">f</span><span class="s2">" and shape </span><span class="si">{</span><span class="n">shape</span><span class="si">}</span><span class="s2">. The grids made from it are written as that "</span>
+            <span class="s2">"grid, so it would be written with the wrong coordinates: resample it first."</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">grid_spacing</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">spacing</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">spacing</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">,</span> <span class="n">rel_tol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">):</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"The distance grid for </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> Ma is at </span><span class="si">{</span><span class="n">spacing</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> degrees, not "</span>
+                <span class="sa">f</span><span class="s2">"grid_spacing (</span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">): Steps 3 and 4 produce grids on "</span>
+                <span class="s2">"Step 2's."</span>
+            <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sample_ages_on_grid</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Sample an age grid (which must be global) at every node of the grid with 1-D axes</span>
+<span class="sd">    `lon`, `lat` (linearly, or at the nearest node beside the continents: see</span>
+<span class="sd">    `_sample_age_grid_file()`)."""</span>
     <span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">_sample_age_grid</span><span class="p">(</span><span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">_sample_age_grid_file</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon_2d</span><span class="p">,</span> <span class="n">lat_2d</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_sediment_thickness_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">):</span>

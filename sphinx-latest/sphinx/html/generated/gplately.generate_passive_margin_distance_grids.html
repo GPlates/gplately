@@ -127,7 +127,7 @@ returned/written grid is the mean of those samples.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>rotation_model</strong> (<em>pygplates.RotationModel</em><em>, or </em><em>any argument accepted by its constructor</em>) – The rotation model.</p></li>
-<li><p><strong>proximity_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em><em>, </em><em>optional</em>) – Non-topological features to measure distance to – e.g. passive-margin
+<li><p><strong>proximity_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em><em>, </em><em>optional</em>) – <p>Non-topological features to measure distance to – e.g. passive-margin
 continent-ocean-boundary line segments, or the <code class="docutils literal notranslate"><span class="pre">passive_margin_features</span></code> from
 <a class="reference internal" href="gplately.generate_passive_margins.html#gplately.generate_passive_margins" title="gplately.generate_passive_margins"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margins()</span></code></a>. Must be line (or point) geometries, and
 not topological plate boundaries. Polygons are refused: a continent outline runs
@@ -139,12 +139,23 @@ et al., 2022; see
 <code class="docutils literal notranslate"><span class="pre">gplately/data/Global_EarthByte_GPlates_PresentDay_COBs.README.md</span></code>). They suit most
 EarthByte Mesozoic-Cenozoic plate models published up to 2022, but not those with
 substantially altered continent-ocean boundaries (the Clennett and Alfonso
-families), nor passive margins from before Pangea’s breakup (beyond about 250 Ma).</p></li>
+families), nor passive margins from before Pangea’s breakup (beyond about 250 Ma).</p>
+<p>A feature is measured to only at the times it is valid at. So features with valid
+times, as <a class="reference internal" href="gplately.generate_passive_margins.html#gplately.generate_passive_margins" title="gplately.generate_passive_margins"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margins()</span></code></a>’s have (each for its own time
+step), must between them be valid at every time step taken here: every
+<cite>time_increment</cite> from the youngest age grid’s time back to the oldest time any
+ocean point is reconstructed to (its formation, or <cite>max_reconstruction_time</cite>), which
+is far past the oldest age grid’s time. At a time step with none, every ocean point
+is recorded at the greatest distance there is: that is warned of, and refused if no
+time step has any. (<cite>continent_polygon_features</cite> makes them at those time steps.)</p>
+</p></li>
 <li><p><strong>topological_features</strong> (<em>any argument accepted by pygplates.FeaturesFunctionArgument</em>) – The topological plate boundary / network features used to reconstruct ocean points
 backward through time.</p></li>
 <li><p><strong>age_grid_filenames_and_times</strong> (<em>sequence</em><em> of </em><em>(</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>)</em>) – <code class="docutils literal notranslate"><span class="pre">(age_grid_filename,</span> <span class="pre">reconstruction_time)</span></code> pairs. Each age grid gives the age (Ma) of
 the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
-non-ocean and excluded.</p></li>
+non-ocean and excluded. An age grid must be global (360 degrees of longitude,
+and latitudes to within half a cell of both poles; gridline- or pixel-registered):
+a regional one is refused. Times must not be negative.</p></li>
 <li><p><strong>grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.1</em>) – Spacing (degrees) of the returned (and written) mean-distance grids. It must
 divide 180 degrees into a whole number of intervals, as must
 <cite>internal_grid_spacing</cite>.</p></li>
@@ -182,9 +193,11 @@ not detected, so give its stated oldest time here. <code class="docutils literal
 <li><p><strong>anchor_plate_id</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>default: 0</em>) – The anchor plate: the frame everything is computed in. It applies even when
 <cite>rotation_model</cite> is already a <code class="xref py py-class docutils literal notranslate"><span class="pre">pygplates.RotationModel</span></code>, overriding that
 model’s own default anchor plate.</p></li>
-<li><p><strong>clamp_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – If given, mean distances above this are clamped to it (the sediment-thickness
-relationship in <a class="reference internal" href="gplately.generate_sediment_thickness_grids.html#gplately.generate_sediment_thickness_grids" title="gplately.generate_sediment_thickness_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">generate_sediment_thickness_grids()</span></code></a> is only calibrated over a
-finite distance range; see its docstring).</p></li>
+<li><p><strong>clamp_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – If given, mean distances above this (km) are clamped to it, in the grids returned
+and written. It must be positive; <code class="docutils literal notranslate"><span class="pre">None</span></code> (the default) does not clamp them. (The
+sediment-thickness relationship of Step 3 is fitted over distances up to 3000 km,
+and clamps the distances it is given to that by itself, whatever this is: see
+<a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.dutkiewicz_2017_sediment_thickness()</span></code></a>’s <code class="docutils literal notranslate"><span class="pre">max_distance_km</span></code>.)</p></li>
 <li><p><strong>proximity_feature_types</strong> (<em>sequence</em><em> of </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, restrict <cite>proximity_features</cite> to these qualified feature type names (e.g.
 <code class="docutils literal notranslate"><span class="pre">[&quot;gpml:PassiveContinentalBoundary&quot;]</span></code>) before measuring distance.</p></li>
 <li><p><strong>distance_threshold_radians</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – <p>Stop looking for a proximity feature beyond this distance (radians). <code class="docutils literal notranslate"><span class="pre">None</span></code> (the
@@ -284,7 +297,8 @@ false, to the filename written): 1-D longitude/latitude coordinate arrays and a 
 <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code> array of lifetime-mean distance in kilometres. It is NaN where the
 age grid has no data and, when filtering up from <cite>internal_grid_spacing</cite>, at the
 few ocean points with no computed point within 1.2 internal spacings – narrow seas
-the coarser grid misses (about 0.1% of the ocean at the defaults). An age grid with
+the coarser grid misses (a few hundred nodes, under 0.01% of the ocean, at the
+defaults). An age grid with
 no input points inside it at all is warned about and skipped, so it has no entry
 here and no output file – callers should not assume every time in
 <cite>age_grid_filenames_and_times</cite> is present.</p>
@@ -299,9 +313,11 @@ here and no output file – callers should not assume every time in
     <cite>shortest_path_grid_subdivision_depth</cite> is not a whole number of at least 1, if
     <cite>return_grids</cite> is false without <cite>output_directory</cite>, if
     <cite>time_increment</cite> is not positive, if some time in
-    <cite>age_grid_filenames_and_times</cite> is not a multiple of it, if two of those times would
-    be written to the same file, if <cite>proximity_features</cite> is empty or contains
-    polygons, if no topologies resolve at the youngest age grid’s time (so nothing could
+    <cite>age_grid_filenames_and_times</cite> is negative or not a multiple of it, if two of those
+    times would be written to the same file, if an age grid is not global, if
+    <cite>clamp_distance_km</cite> is not positive, if
+    <cite>proximity_features</cite> is empty, contains polygons, or has none valid at any time step,
+    if no topologies resolve at the youngest age grid’s time (so nothing could
     be reconstructed), if <cite>continent_polygon_features</cite> is given with
     <cite>proximity_features</cite>, <cite>proximity_feature_types</cite> or <cite>continent_obstacle_features</cite>, if
     <cite>contouring_kwargs</cite>

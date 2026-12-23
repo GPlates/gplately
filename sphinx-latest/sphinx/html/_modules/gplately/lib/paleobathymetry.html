@@ -113,9 +113,13 @@
 <span class="sd">* :func:`dutkiewicz_2017_sediment_thickness` -- seafloor age + distance to the nearest</span>
 <span class="sd">  passive continental margin -&gt; predicted compacted sediment thickness (Dutkiewicz et al.,</span>
 <span class="sd">  2017; Step 3).</span>
-<span class="sd">* :func:`sediment_isostatic_correction` / :func:`paleobathymetry` -- combine basement depth</span>
-<span class="sd">  and sediment thickness into paleobathymetry, correcting for sediment loading (Sykes, 1996;</span>
-<span class="sd">  Step 4).</span>
+<span class="sd">* :func:`sediment_isostatic_correction` / :func:`add_sediment_to_basement_depth` -- combine</span>
+<span class="sd">  basement depth and sediment thickness into paleobathymetry, correcting for sediment loading</span>
+<span class="sd">  (Sykes, 1996; Step 4).</span>
+
+<span class="sd">Each takes arrays (or numbers) and returns arrays. A masked array's masked values are taken as</span>
+<span class="sd">NaN (no value), as :func:`gplately.read_netcdf_grid` returns a grid's missing cells, rather</span>
+<span class="sd">than as whatever fill value lies under the mask.</span>
 
 <span class="sd">The workflow that builds the grids these are applied to is</span>
 <span class="sd">:func:`gplately.generate_paleobathymetry_grids`.</span>
@@ -169,6 +173,17 @@
 <span class="n">_richards_table_cache</span> <span class="o">=</span> <span class="p">{}</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_float_array</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""`values` as a float64 array, with NaN where a masked array is masked.</span>
+
+<span class="sd">    ``np.asarray()`` alone returns what lies under a mask: a netCDF fill value such as</span>
+<span class="sd">    9.97e36 or -9999, which the formulas would take for an age or a distance.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">filled</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_load_richards_table</span><span class="p">(</span><span class="n">richards_table_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
     <span class="n">path</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">richards_table_filename</span> <span class="ow">or</span> <span class="n">_DEFAULT_RICHARDS_TABLE_FILENAME</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">path</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_richards_table_cache</span><span class="p">:</span>
@@ -176,6 +191,17 @@
         <span class="n">order</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="n">table</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">])</span>
         <span class="n">_richards_table_cache</span><span class="p">[</span><span class="n">path</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">table</span><span class="p">[</span><span class="n">order</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">table</span><span class="p">[</span><span class="n">order</span><span class="p">,</span> <span class="mi">1</span><span class="p">])</span>
     <span class="k">return</span> <span class="n">_richards_table_cache</span><span class="p">[</span><span class="n">path</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_age_depth_model_name</span><span class="p">(</span><span class="n">model</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The name in :data:`AGE_DEPTH_MODELS` of `model`, which may be another spelling of it."""</span>
+    <span class="n">model_name</span> <span class="o">=</span> <span class="n">_AGE_DEPTH_MODEL_ALIASES</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">model</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">())</span>
+    <span class="k">if</span> <span class="n">model_name</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Unknown age-depth model </span><span class="si">{</span><span class="n">model</span><span class="si">!r}</span><span class="s2">. Choose one of: "</span>
+            <span class="o">+</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">AGE_DEPTH_MODELS</span><span class="p">)</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">model_name</span>
 
 
 <div class="viewcode-block" id="age_to_basement_depth">
@@ -190,7 +216,8 @@
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
 <span class="sd">    age : array_like</span>
-<span class="sd">        Seafloor age in Ma. NaN (no age, e.g. continental crust) stays NaN in the output.</span>
+<span class="sd">        Seafloor age in Ma. NaN (no age, e.g. continental crust), or masked in a masked</span>
+<span class="sd">        array, stays NaN in the output.</span>
 <span class="sd">    model : str, default: "gdh1"</span>
 <span class="sd">        One of ``"gdh1"`` (Stein &amp; Stein, 1992), ``"rhcw18"`` (Richards, Hoggard, Cowton &amp;</span>
 <span class="sd">        White, 2018), ``"parsons_sclater"`` (Parsons &amp; Sclater, 1977) or ``"crosby09"``</span>
@@ -220,21 +247,15 @@
 <span class="sd">      thermal structure of oceanic lithosphere with revised global inventories of basement</span>
 <span class="sd">      depths and heat flow measurements. *JGR: Solid Earth*, 123, 9136-9161.</span>
 <span class="sd">    """</span>
-    <span class="n">age</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">age</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+    <span class="n">age</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">age</span><span class="p">)</span>
     <span class="n">depth</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">age</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
     <span class="n">valid</span> <span class="o">=</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">age</span><span class="p">)</span>
 
-    <span class="n">key</span> <span class="o">=</span> <span class="n">_AGE_DEPTH_MODEL_ALIASES</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">model</span><span class="p">)</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span><span class="o">.</span><span class="n">lower</span><span class="p">())</span>
-    <span class="k">if</span> <span class="n">key</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-            <span class="sa">f</span><span class="s2">"Unknown age-depth model </span><span class="si">{</span><span class="n">model</span><span class="si">!r}</span><span class="s2">. Choose one of: "</span>
-            <span class="o">+</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">AGE_DEPTH_MODELS</span><span class="p">)</span>
-        <span class="p">)</span>
+    <span class="n">model_name</span> <span class="o">=</span> <span class="n">_age_depth_model_name</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
 
-    <span class="k">if</span> <span class="n">key</span> <span class="o">==</span> <span class="s2">"gdh1"</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"gdh1"</span><span class="p">:</span>
         <span class="c1"># Stein &amp; Stein use the square-root formula for t &lt; 20 Ma, and the exponential one from</span>
-        <span class="c1"># 20 Ma on (pyBacktrack does the same). simple_paleobathymetry, which this was ported</span>
-        <span class="c1"># from, put 20 Ma itself on the square-root side, where the two are 0.41 m apart.</span>
+        <span class="c1"># 20 Ma on (pyBacktrack does the same). The two are 0.41 m apart at 20 Ma itself.</span>
         <span class="n">neg</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
         <span class="n">young</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&lt;</span> <span class="mi">20</span><span class="p">)</span>
         <span class="n">old</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&gt;=</span> <span class="mi">20</span><span class="p">)</span>
@@ -242,7 +263,7 @@
         <span class="n">depth</span><span class="p">[</span><span class="n">young</span><span class="p">]</span> <span class="o">=</span> <span class="o">-</span><span class="p">(</span><span class="mf">2600.0</span> <span class="o">+</span> <span class="mf">365.0</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">age</span><span class="p">[</span><span class="n">young</span><span class="p">]))</span>
         <span class="n">depth</span><span class="p">[</span><span class="n">old</span><span class="p">]</span> <span class="o">=</span> <span class="o">-</span><span class="p">(</span><span class="mf">5651.0</span> <span class="o">-</span> <span class="mf">2473.0</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mf">0.0278</span> <span class="o">*</span> <span class="n">age</span><span class="p">[</span><span class="n">old</span><span class="p">]))</span>
 
-    <span class="k">elif</span> <span class="n">key</span> <span class="o">==</span> <span class="s2">"rhcw18"</span><span class="p">:</span>
+    <span class="k">elif</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"rhcw18"</span><span class="p">:</span>
         <span class="n">ages_tbl</span><span class="p">,</span> <span class="n">depths_tbl</span> <span class="o">=</span> <span class="n">_load_richards_table</span><span class="p">(</span><span class="n">richards_table_filename</span><span class="p">)</span>
         <span class="c1"># Ages older than the table's range are held at its deepest value (np.interp's</span>
         <span class="c1"># default `right`); depths are negated to match this module's sign convention.</span>
@@ -254,7 +275,7 @@
         <span class="n">clamped_age</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">age</span><span class="p">[</span><span class="n">valid</span><span class="p">],</span> <span class="mf">0.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="n">depth</span><span class="p">[</span><span class="n">valid</span><span class="p">]</span> <span class="o">=</span> <span class="o">-</span><span class="mf">1.0</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">clamped_age</span><span class="p">,</span> <span class="n">ages_tbl</span><span class="p">,</span> <span class="n">depths_tbl</span><span class="p">)</span>
 
-    <span class="k">elif</span> <span class="n">key</span> <span class="o">==</span> <span class="s2">"parsons_sclater"</span><span class="p">:</span>
+    <span class="k">elif</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"parsons_sclater"</span><span class="p">:</span>
         <span class="n">neg</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span>
         <span class="n">young</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&gt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&lt;</span> <span class="mi">70</span><span class="p">)</span>
         <span class="n">old</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">age</span> <span class="o">&gt;=</span> <span class="mi">70</span><span class="p">)</span>
@@ -274,6 +295,53 @@
 
     <span class="k">return</span> <span class="n">depth</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_age_to_basement_depth_scalar</span><span class="p">(</span><span class="n">age</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="s2">"gdh1"</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""":func:`age_to_basement_depth` for one age: a float in, and the same value out as a</span>
+<span class="sd">    float, without the arrays.</span>
+
+<span class="sd">    For a caller that converts one age at a time, millions of times (pyBacktrack 1.5, in</span>
+<span class="sd">    Step 5), where building an array for each costs many times the conversion. The same</span>
+<span class="sd">    expressions as :func:`age_to_basement_depth`'s, branch for branch, evaluated by the same</span>
+<span class="sd">    NumPy functions on a NumPy scalar (not the `math` module's, whose `exp` and `sin` can</span>
+<span class="sd">    differ from NumPy's in the last bit), so that the two agree exactly: a test compares</span>
+<span class="sd">    them. Keep the two in step. (To be removed once pyBacktrack takes arrays of ages: see</span>
+<span class="sd">    ``gplately/grids/pybacktrack_paleobathymetry.py``.)</span>
+<span class="sd">    """</span>
+    <span class="c1"># (One of the names itself is not looked up again, at every call.)</span>
+    <span class="n">model_name</span> <span class="o">=</span> <span class="n">model</span> <span class="k">if</span> <span class="n">model</span> <span class="ow">in</span> <span class="n">AGE_DEPTH_MODELS</span> <span class="k">else</span> <span class="n">_age_depth_model_name</span><span class="p">(</span><span class="n">model</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">age</span> <span class="o">!=</span> <span class="n">age</span><span class="p">:</span>  <span class="c1"># NaN</span>
+        <span class="k">return</span> <span class="n">age</span>
+
+    <span class="k">if</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"gdh1"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="o">-</span><span class="mf">2600.0</span>
+        <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;</span> <span class="mi">20</span><span class="p">:</span>
+            <span class="k">return</span> <span class="o">-</span><span class="p">(</span><span class="mf">2600.0</span> <span class="o">+</span> <span class="mf">365.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">(</span><span class="n">age</span><span class="p">))))</span>
+        <span class="k">return</span> <span class="o">-</span><span class="p">(</span><span class="mf">5651.0</span> <span class="o">-</span> <span class="mf">2473.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">(</span><span class="o">-</span><span class="mf">0.0278</span> <span class="o">*</span> <span class="n">age</span><span class="p">))))</span>
+
+    <span class="k">if</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"rhcw18"</span><span class="p">:</span>
+        <span class="n">ages_tbl</span><span class="p">,</span> <span class="n">depths_tbl</span> <span class="o">=</span> <span class="n">_load_richards_table</span><span class="p">(</span><span class="n">richards_table_filename</span><span class="p">)</span>
+        <span class="k">return</span> <span class="o">-</span><span class="mf">1.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">age</span> <span class="k">if</span> <span class="n">age</span> <span class="o">&gt;</span> <span class="mf">0.0</span> <span class="k">else</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">ages_tbl</span><span class="p">,</span> <span class="n">depths_tbl</span><span class="p">))</span>
+
+    <span class="k">if</span> <span class="n">model_name</span> <span class="o">==</span> <span class="s2">"parsons_sclater"</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="o">-</span><span class="mf">2500.0</span>
+        <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;</span> <span class="mi">70</span><span class="p">:</span>
+            <span class="k">return</span> <span class="o">-</span><span class="p">(</span><span class="mf">2500.0</span> <span class="o">+</span> <span class="mf">350.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">(</span><span class="n">age</span><span class="p">))))</span>
+        <span class="k">return</span> <span class="o">-</span><span class="p">(</span><span class="mf">6400.0</span> <span class="o">-</span> <span class="mf">3200.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">(</span><span class="o">-</span><span class="n">age</span> <span class="o">/</span> <span class="mf">62.8</span><span class="p">))))</span>
+
+    <span class="c1"># crosby09</span>
+    <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"nan"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;=</span> <span class="mi">75</span><span class="p">:</span>
+        <span class="k">return</span> <span class="o">-</span><span class="p">(</span><span class="mf">2652.0</span> <span class="o">+</span> <span class="mf">324.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">(</span><span class="n">age</span><span class="p">))))</span>
+    <span class="k">if</span> <span class="n">age</span> <span class="o">&lt;=</span> <span class="mi">160</span><span class="p">:</span>
+        <span class="k">return</span> <span class="o">-</span><span class="p">(</span>
+            <span class="mf">5028.0</span> <span class="o">+</span> <span class="mf">5.26</span> <span class="o">*</span> <span class="n">age</span> <span class="o">-</span> <span class="mf">250.0</span> <span class="o">*</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">((</span><span class="n">age</span> <span class="o">-</span> <span class="mf">75.0</span><span class="p">)</span> <span class="o">/</span> <span class="mf">30.0</span><span class="p">)))</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="o">-</span><span class="mf">5750.0</span>
 
 
 <span class="c1">#: The published constants of the Dutkiewicz et al. (2017) relationship between seafloor age,</span>
@@ -391,7 +459,8 @@
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    numpy.ndarray</span>
-<span class="sd">        Predicted compacted sediment thickness in metres (positive). NaN in, NaN out.</span>
+<span class="sd">        Predicted compacted sediment thickness in metres (positive). NaN (or masked) in, NaN</span>
+<span class="sd">        out.</span>
 
 <span class="sd">    References</span>
 <span class="sd">    ----------</span>
@@ -399,8 +468,8 @@
 <span class="sd">    Predicting sediment thickness on vanished ocean crust since 200 Ma. *Geochemistry,</span>
 <span class="sd">    Geophysics, Geosystems*, 18, 4586-4603.</span>
 <span class="sd">    """</span>
-    <span class="n">age</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">age</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
-    <span class="n">distance_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">distance_to_margin_km</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+    <span class="n">age</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">age</span><span class="p">)</span>
+    <span class="n">distance_km</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">distance_to_margin_km</span><span class="p">)</span>
 
     <span class="k">if</span> <span class="n">max_age</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">age</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">age</span> <span class="o">&gt;</span> <span class="n">max_age</span><span class="p">,</span> <span class="n">max_age</span><span class="p">,</span> <span class="n">age</span><span class="p">)</span>
@@ -447,14 +516,14 @@
 <span class="sd">    -------</span>
 <span class="sd">    numpy.ndarray</span>
 <span class="sd">        Isostatic correction in metres (positive; clamped to &gt;= 0), NaN where</span>
-<span class="sd">        ``sediment_thickness_m`` is NaN.</span>
+<span class="sd">        ``sediment_thickness_m`` is NaN (or masked).</span>
 
 <span class="sd">    References</span>
 <span class="sd">    ----------</span>
 <span class="sd">    Sykes, T.J.S. (1996). A correction for sediment load upon the ocean floor: uniform versus</span>
 <span class="sd">    varying sediment density estimations. *Marine Geology*, 133, 35-49.</span>
 <span class="sd">    """</span>
-    <span class="n">h_km</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">sediment_thickness_m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1000.0</span>
+    <span class="n">h_km</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">sediment_thickness_m</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1000.0</span>
     <span class="n">correction_m</span> <span class="o">=</span> <span class="p">(</span><span class="mf">0.43422</span> <span class="o">*</span> <span class="n">h_km</span> <span class="o">-</span> <span class="mf">0.010395</span> <span class="o">*</span> <span class="n">h_km</span> <span class="o">*</span> <span class="n">h_km</span><span class="p">)</span> <span class="o">*</span> <span class="mf">1000.0</span>
     <span class="c1"># np.clip (unlike `np.where(correction_m &gt;= 0, ...)`) propagates NaN rather than silently</span>
     <span class="c1"># turning masked (non-ocean) NaN cells into 0.</span>
@@ -470,9 +539,9 @@
 <span class="sd">    ``paleobathymetry = basement_depth + sediment_thickness - isostatic_correction`` (see</span>
 <span class="sd">    :func:`sediment_isostatic_correction`). This describes oceanic crust only -- crust whose</span>
 <span class="sd">    age is defined in the seafloor-age grid that ``basement_depth_m`` was derived from (see</span>
-<span class="sd">    :func:`age_to_basement_depth`); it does not cover submerged continental crust or crust that</span>
-<span class="sd">    has since subducted (Step 5, :func:`gplately.merge_pybacktrack_paleobathymetry`, adds</span>
-<span class="sd">    those).</span>
+<span class="sd">    :func:`age_to_basement_depth`), which at a past time includes ocean floor that has since</span>
+<span class="sd">    been subducted; it does not cover submerged continental crust (Step 5,</span>
+<span class="sd">    :func:`gplately.merge_pybacktrack_paleobathymetry`, adds that).</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -487,10 +556,10 @@
 <span class="sd">    -------</span>
 <span class="sd">    numpy.ndarray</span>
 <span class="sd">        Paleobathymetry (depth of the sediment-covered ocean floor) in metres, negative</span>
-<span class="sd">        downwards.</span>
+<span class="sd">        downwards, NaN where either input is NaN (or masked).</span>
 <span class="sd">    """</span>
-    <span class="n">basement_depth_m</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
-    <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">sediment_thickness_m</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float64"</span><span class="p">)</span>
+    <span class="n">basement_depth_m</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">basement_depth_m</span><span class="p">)</span>
+    <span class="n">sediment_thickness_m</span> <span class="o">=</span> <span class="n">_float_array</span><span class="p">(</span><span class="n">sediment_thickness_m</span><span class="p">)</span>
     <span class="n">correction_m</span> <span class="o">=</span> <span class="n">sediment_isostatic_correction</span><span class="p">(</span><span class="n">sediment_thickness_m</span><span class="p">)</span>
     <span class="k">return</span> <span class="n">basement_depth_m</span> <span class="o">+</span> <span class="n">sediment_thickness_m</span> <span class="o">-</span> <span class="n">correction_m</span></div>
 

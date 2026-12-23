@@ -124,7 +124,8 @@ becomes denser, and the column subsides isostatically.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>age</strong> (<em>array_like</em>) – Seafloor age in Ma. NaN (no age, e.g. continental crust) stays NaN in the output.</p></li>
+<li><p><strong>age</strong> (<em>array_like</em>) – Seafloor age in Ma. NaN (no age, e.g. continental crust), or masked in a masked
+array, stays NaN in the output.</p></li>
 <li><p><strong>model</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>default: &quot;gdh1&quot;</em>) – One of <code class="docutils literal notranslate"><span class="pre">&quot;gdh1&quot;</span></code> (Stein &amp; Stein, 1992), <code class="docutils literal notranslate"><span class="pre">&quot;rhcw18&quot;</span></code> (Richards, Hoggard, Cowton &amp;
 White, 2018), <code class="docutils literal notranslate"><span class="pre">&quot;parsons_sclater&quot;</span></code> (Parsons &amp; Sclater, 1977) or <code class="docutils literal notranslate"><span class="pre">&quot;crosby09&quot;</span></code>
 (Crosby &amp; McKenzie, 2009; see also Crosby, McKenzie &amp; Sclater, 2006); see

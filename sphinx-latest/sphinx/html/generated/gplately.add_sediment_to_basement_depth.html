@@ -121,9 +121,9 @@
 <p><code class="docutils literal notranslate"><span class="pre">paleobathymetry</span> <span class="pre">=</span> <span class="pre">basement_depth</span> <span class="pre">+</span> <span class="pre">sediment_thickness</span> <span class="pre">-</span> <span class="pre">isostatic_correction</span></code> (see
 <a class="reference internal" href="gplately.sediment_isostatic_correction.html#gplately.sediment_isostatic_correction" title="gplately.sediment_isostatic_correction"><code class="xref py py-func docutils literal notranslate"><span class="pre">sediment_isostatic_correction()</span></code></a>). This describes oceanic crust only – crust whose
 age is defined in the seafloor-age grid that <code class="docutils literal notranslate"><span class="pre">basement_depth_m</span></code> was derived from (see
-<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a>); it does not cover submerged continental crust or crust that
-has since subducted (Step 5, <a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry" title="gplately.merge_pybacktrack_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.merge_pybacktrack_paleobathymetry()</span></code></a>, adds
-those).</p>
+<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">age_to_basement_depth()</span></code></a>), which at a past time includes ocean floor that has since
+been subducted; it does not cover submerged continental crust (Step 5,
+<a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry" title="gplately.merge_pybacktrack_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.merge_pybacktrack_paleobathymetry()</span></code></a>, adds that).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -135,7 +135,7 @@ those).</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Paleobathymetry (depth of the sediment-covered ocean floor) in metres, negative
-downwards.</p>
+downwards, NaN where either input is NaN (or masked).</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>numpy.ndarray</p>

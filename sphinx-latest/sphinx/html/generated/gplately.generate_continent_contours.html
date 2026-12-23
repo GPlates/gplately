@@ -166,7 +166,7 @@ so that it reconstructs to where it was contoured.</p></li>
 <li><p><strong>time_step</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 1.0</em>) – Used only to set each contour feature’s valid-time window (<code class="docutils literal notranslate"><span class="pre">time</span> <span class="pre">+/-</span> <span class="pre">0.5</span> <span class="pre">*</span>
 <span class="pre">time_step</span></code>), so a feature is only “visible” at its own reconstruction time when
 loaded back into GPlates. Should match the spacing of <cite>times</cite>, if they’re evenly
-spaced.</p></li>
+spaced. Must be positive.</p></li>
 <li><p><strong>output_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – If given, writes <code class="docutils literal notranslate"><span class="pre">continent_contour_features.gpmlz</span></code> (the contours of all <cite>times</cite>),
 plus one <code class="docutils literal notranslate"><span class="pre">continent_mask_&lt;time&gt;.nc</span></code> per time (a global grid, 1.0 where continental
 crust, 0.0 elsewhere, at <cite>point_spacing_degrees</cite> resolution).</p></li>
@@ -185,7 +185,8 @@ fewer times, or too little memory (see <cite>max_memory_usage_in_gb</cite>).</p>
 <li><p><strong>max_memory_usage_in_gb</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>optional</em>) – The most memory (GB) to use, counting this process’s as well as the contouring
 processes’ (as for <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>).
 Defaults to 75% of the memory this process may use. A contouring process is reckoned
-at about 1 GB plus 250 bytes per point of the contouring grid, which is generous. If
+at about 1 GB plus 250 bytes per point of the contouring grid (1.3 GB at the default
+spacing), which is generous: one was measured at about 0.6 GB there. If
 even one does not fit, a warning is logged and contouring goes ahead on one. Every
 time’s continent mask is kept, to be returned, and counted against the limit: about
 1 MB per time at the default spacing, and 6.5 MB at 0.1 degrees.</p></li>

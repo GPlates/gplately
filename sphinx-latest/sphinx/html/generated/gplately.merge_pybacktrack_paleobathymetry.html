@@ -124,27 +124,38 @@ paleobathymetry sources stay aligned.</p>
 <p>pyBacktrack keeps every time’s results in memory until it has done them all – at 0.1
 degrees over 0-100 Ma in 1 Myr steps, about 50 GB – so this calls it on chunks of the
 times that fit <cite>max_memory_usage_in_gb</cite>. Each worker process also needs about 0.3 GB of
-its own, and each call repeats pyBacktrack’s setup (two to four minutes at 0.1 degrees),
-so the number of processes (up to <cite>use_all_cpus</cite>) and how the times are split between
-calls are chosen together, as the combination estimated to finish soonest.</p>
+its own, and each call repeats pyBacktrack’s setup (at 0.1 degrees, about two and a half
+minutes plus ten divided between the processes: three to four minutes on 8 or more, over
+twelve on one), so the number of processes (up to <cite>use_all_cpus</cite>) and how the times are
+split between calls are chosen together, as the combination estimated to finish soonest.</p>
+<p>The grids are written by pyBacktrack (through GMT) with longitudes from 0 to 360 and
+32-bit values, where Steps 1-4 write theirs with longitudes from -180 to 180 and 64-bit
+values: the same nodes, labelled differently. <code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.read_netcdf_grid()</span></code> reads
+both onto -180 to 180.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>output_file_prefix</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Passed straight through to pyBacktrack: either a plain path prefix (output files are
 named <code class="docutils literal notranslate"><span class="pre">&lt;output_file_prefix&gt;_&lt;time&gt;.nc</span></code>), or a <a class="reference external" href="https://docs.python.org/3/library/string.html#template-strings">Python Template string</a> containing
-<code class="docutils literal notranslate"><span class="pre">${time}</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;output/paleobathymetry_${time}Ma.nc&quot;</span></code>).</p></li>
+<code class="docutils literal notranslate"><span class="pre">${time}</span></code> (e.g. <code class="docutils literal notranslate"><span class="pre">&quot;output/paleobathymetry_${time}Ma.nc&quot;</span></code>), anywhere in the path.
+pyBacktrack then fills in the time with <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str.format" title="(in Python v3.15)"><code class="xref py py-meth docutils literal notranslate"><span class="pre">str.format()</span></code></a>, so a <code class="docutils literal notranslate"><span class="pre">{</span></code> or <code class="docutils literal notranslate"><span class="pre">}</span></code> that
+is part of the path must be doubled (and, in a template, a <code class="docutils literal notranslate"><span class="pre">$</span></code> too).</p></li>
 <li><p><strong>merge_paleobathymetry_filename_format</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – A Template string containing <code class="docutils literal notranslate"><span class="pre">${time}</span></code> identifying the Steps-1-4 paleobathymetry grid
 for each time – e.g. the <code class="docutils literal notranslate"><span class="pre">paleobathymetry_${time}Ma.nc</span></code> files written by
 <a class="reference internal" href="gplately.generate_paleobathymetry_grids.html#gplately.generate_paleobathymetry_grids" title="gplately.generate_paleobathymetry_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_paleobathymetry_grids()</span></code></a> when given an
-<cite>output_directory</cite>.</p></li>
+<cite>output_directory</cite>. Braces and <code class="docutils literal notranslate"><span class="pre">$</span></code> as for <cite>output_file_prefix</cite>.</p></li>
 <li><p><strong>rotation_filenames</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em> of </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) –
 pyBacktrack builds its own rotation model internally and does not accept an already
 constructed <code class="xref py py-class docutils literal notranslate"><span class="pre">pygplates.RotationModel</span></code>.</p></li>
 <li><p><strong>static_polygon_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.</p></li>
 <li><p><strong>present_day_age_grid_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – The seafloor-age grid at 0 Ma (regardless of the time range being computed –
-pyBacktrack backtracks from the present day).</p></li>
+pyBacktrack backtracks from the present day). It must be global, as pyBacktrack’s
+grid of points is (checked here if it is a netCDF file this can read the
+coordinates of).</p></li>
 <li><p><strong>grid_spacing_degrees</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Should match the <cite>grid_spacing</cite> used for Steps 1-4, so the merge lines up. It must
-divide 180 degrees into a whole number of intervals.</p></li>
+divide 180 degrees into a whole number of intervals (to within a millionth, as for
+Steps 1-4, so that 0.01666667 is an arc-minute); pyBacktrack is given the spacing of
+that whole number, so that its grid has the same nodes as theirs, poles included.</p></li>
 <li><p><strong>oldest_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Time range (Ma) to compute, inclusive. (Unlike pyBacktrack’s, <cite>oldest_time</cite> has no
 default: the times have to be known to split them between calls.)</p></li>
 <li><p><strong>youngest_time</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Time range (Ma) to compute, inclusive. (Unlike pyBacktrack’s, <cite>oldest_time</cite> has no
@@ -157,8 +168,9 @@ usually finer.</p></li>
 <li><p><strong>age_depth_model</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>default: &quot;gdh1&quot;</em>) – Any of <a class="reference internal" href="gplately.AGE_DEPTH_MODELS.html#gplately.AGE_DEPTH_MODELS" title="gplately.AGE_DEPTH_MODELS"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.AGE_DEPTH_MODELS</span></code></a>, or an alias
 <a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.age_to_basement_depth()</span></code></a> accepts. Should match the <cite>age_depth_model</cite>
 used for Steps 1-4: pyBacktrack is given gplately’s own conversion rather than one
-of its built-in models (see <code class="xref py py-func docutils literal notranslate"><span class="pre">ocean_age_to_depth_function()</span></code>), so whichever is
-chosen, both sides compute the same depths.</p></li>
+of its built-in models, so whichever is chosen, both sides compute the same depths.
+(pyBacktrack’s <code class="docutils literal notranslate"><span class="pre">CROSBY_2007</span></code> is not <code class="docutils literal notranslate"><span class="pre">&quot;crosby09&quot;</span></code>, differing from it by up to
+218 m, and it has no built-in for <code class="docutils literal notranslate"><span class="pre">&quot;parsons_sclater&quot;</span></code>.)</p></li>
 <li><p><strong>richards_table_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – The <code class="docutils literal notranslate"><span class="pre">&quot;rhcw18&quot;</span></code> lookup table, if not the one gplately ships. Should match the one
 used for Steps 1-4, for the same reason.</p></li>
 <li><p><strong>anchor_plate_id</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>, </em><em>default: 0</em>) – Should match the <cite>anchor_plate_id</cite> used for Steps 1-4.</p></li>
@@ -195,13 +207,19 @@ written by the first call only.</p></li>
 <dt class="field-even">Raises<span class="colon">:</span></dt>
 <dd class="field-even"><ul class="simple">
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ImportError" title="(in Python v3.15)"><strong>ImportError</strong></a> – If the optional <cite>pybacktrack</cite> package is not installed, or is older than 1.5.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – If <cite>pybacktrack_kwargs</cite> gives an argument this sets itself, or <cite>use_all_cpus</cite> is not a
-    bool or an integer.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – If <cite>pybacktrack_kwargs</cite> gives an argument this sets itself, or one that
+    <code class="docutils literal notranslate"><span class="pre">pybacktrack.reconstruct_paleo_bathymetry_grids()</span></code> does not have, or <cite>use_all_cpus</cite>
+    is not a bool or an integer.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <cite>age_depth_model</cite> is not a model gplately knows; <cite>grid_spacing_degrees</cite> is not
     positive or does not divide 180 degrees; <cite>time_step</cite> is not positive; a time is
     negative, or <cite>oldest_time</cite> is younger than
     <cite>youngest_time</cite>; two of the times would have the same filename at
-    <cite>decimal_places_in_time</cite>; or <cite>max_memory_usage_in_gb</cite> is not a positive number.</p></li>
+    <cite>decimal_places_in_time</cite>, or a time would get a different name in one of the calls
+    than it has over the whole range (times on a rounding boundary of
+    <cite>decimal_places_in_time</cite>); <cite>output_file_prefix</cite> or
+    <cite>merge_paleobathymetry_filename_format</cite> has a brace that <a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str.format" title="(in Python v3.15)"><code class="xref py py-meth docutils literal notranslate"><span class="pre">str.format()</span></code></a> cannot
+    read, or the latter has no <code class="docutils literal notranslate"><span class="pre">${time}</span></code>; the present-day age grid is not global; or <cite>max_memory_usage_in_gb</cite> is not
+    a positive number.</p></li>
 </ul>
 </dd>
 </dl>

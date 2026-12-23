@@ -125,10 +125,12 @@ thickness from that distance and seafloor age
 (<a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.dutkiewicz_2017_sediment_thickness()</span></code></a>, as
 <a class="reference internal" href="gplately.generate_sediment_thickness_grids.html#gplately.generate_sediment_thickness_grids" title="gplately.generate_sediment_thickness_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_sediment_thickness_grids()</span></code></a> does); Step 1 converts seafloor age to
 basement depth (<a class="reference internal" href="gplately.age_to_basement_depth.html#gplately.age_to_basement_depth" title="gplately.age_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.age_to_basement_depth()</span></code></a>); and Step 4 combines them into
-paleobathymetry (<a class="reference internal" href="gplately.add_sediment_to_basement_depth.html#gplately.add_sediment_to_basement_depth" title="gplately.add_sediment_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.add_sediment_to_basement_depth()</span></code></a>). If <cite>pybacktrack</cite> is
-true, Step 5 additionally merges in pyBacktrack’s present-day paleobathymetry (see
-<a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry" title="gplately.merge_pybacktrack_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.merge_pybacktrack_paleobathymetry()</span></code></a>) to
-also cover submerged continental crust and crust that has since subducted.</p>
+paleobathymetry (<a class="reference internal" href="gplately.add_sediment_to_basement_depth.html#gplately.add_sediment_to_basement_depth" title="gplately.add_sediment_to_basement_depth"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.add_sediment_to_basement_depth()</span></code></a>). Each time’s age grid
+has the ocean floor of that time, so these cover ocean floor that has since been
+subducted. If <cite>pybacktrack</cite> is true, Step 5 additionally merges them with pyBacktrack’s
+paleobathymetry of the crust that exists today (see
+<a class="reference internal" href="gplately.merge_pybacktrack_paleobathymetry.html#gplately.merge_pybacktrack_paleobathymetry" title="gplately.merge_pybacktrack_paleobathymetry"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.merge_pybacktrack_paleobathymetry()</span></code></a>), which adds submerged continental
+crust, and replaces Step 4’s values on ocean floor that survives to the present day.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -174,18 +176,20 @@ line segments (not polygons – see
 <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a> for why), and default to
 <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
-<li><p><strong>clamp_distance_km</strong> – Passed to <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>; see its
-docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary
-line segments (not polygons – see
-<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a> for why), and default to
-<a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
-needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
 <li><p><strong>proximity_feature_types</strong> – Passed to <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>; see its
 docstring. <cite>proximity_features</cite> should be passive-margin continent-ocean-boundary
 line segments (not polygons – see
 <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a> for why), and default to
 <a class="reference internal" href="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME.html#gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME" title="gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME"><code class="xref py py-data docutils literal notranslate"><span class="pre">gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME</span></code></a>. <cite>topological_features</cite> is
 needed unless <cite>distance_grids</cite> is given (and <cite>rotation_model</cite> only for Step 5).</p></li>
+<li><p><strong>clamp_distance_km</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> or </em><em>None</em><em>, </em><em>default: 3000.0</em>) – Step 2 clamps mean distances above this (km) to it, in the distance grids it
+computes (and writes); <code class="docutils literal notranslate"><span class="pre">None</span></code> does not clamp them. Passed to
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>, and to nothing else: Step 3
+has a limit of its own, the <code class="docutils literal notranslate"><span class="pre">max_distance_km</span></code> of
+<a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.dutkiewicz_2017_sediment_thickness()</span></code></a> (3000 km, the greatest distance
+its relationship was fitted over), which holds whatever this is, and which
+<cite>sediment_thickness_kwargs</cite> can change. Not used with <cite>distance_grids</cite>, which are
+taken as they are.</p></li>
 <li><p><strong>grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.1</em>) – Spacing (degrees) of every grid this produces: Steps 1-4’s, and Step 5’s. The
 default is that of the age grids GPlately generates and its plate models provide. It
 must divide 180 degrees into a whole number of intervals, as must
@@ -214,7 +218,9 @@ fractional time step. It is the same rule as pyBacktrack’s
 <code class="docutils literal notranslate"><span class="pre">output_file_decimal_places_in_time</span></code>.</p></li>
 <li><p><strong>sediment_thickness_kwargs</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em>, </em><em>optional</em>) – Extra keyword arguments passed to
 <a class="reference internal" href="gplately.dutkiewicz_2017_sediment_thickness.html#gplately.dutkiewicz_2017_sediment_thickness" title="gplately.dutkiewicz_2017_sediment_thickness"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.dutkiewicz_2017_sediment_thickness()</span></code></a> in Step 3, e.g. to override the
-default Dutkiewicz et al. (2017) constants.</p></li>
+default Dutkiewicz et al. (2017) constants, or its <code class="docutils literal notranslate"><span class="pre">max_distance_km</span></code> (the greatest
+distance it predicts sediment thickness for: a greater one is taken as that). They
+are checked before Step 2 runs.</p></li>
 <li><p><strong>continent_obstacle_features</strong> – <p>Passed to <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a> (Step 2). If
 <cite>continent_obstacle_features</cite> is given, distances are routed <em>around</em> continents
 instead of taking a great-circle straight line – see that function’s docstring.</p>
@@ -288,13 +294,17 @@ not the continent masks); a later run can reuse them by giving them as
 is by far the slowest step, except Step 5): what
 <a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a> returns, mapping each time to a
 <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">distance_km)</span></code> tuple or to a distance grid’s filename (read when its
-time comes). They must be at <cite>grid_spacing</cite>. An age grid whose time has none is
+time comes). They must be on the grid Step 2 produces at <cite>grid_spacing</cite>: longitudes
+from -180 to 180 and latitudes from -90 to 90 (south first), both ends included. Any
+other (north-up, regional or pixel-registered) is refused, since the grids made from
+it are written as that grid. An age grid whose time has none is
 skipped, as Step 2 skips one with no ocean points; none for any of them is an
 error. Step 2’s own parameters are not used: giving <cite>proximity_features</cite>,
 <cite>topological_features</cite>, <cite>proximity_feature_types</cite>, <cite>max_reconstruction_time</cite>, the
 obstacles, <cite>continent_polygon_features</cite> or <cite>contouring_kwargs</cite> too is an error, and
-<cite>internal_grid_spacing</cite>, <cite>time_increment</cite>, <cite>shortest_path_grid_subdivision_depth</cite>
-and <cite>contours_as_obstacles</cite> are ignored.</p></li>
+<cite>internal_grid_spacing</cite>, <cite>time_increment</cite>, <cite>clamp_distance_km</cite>,
+<cite>shortest_path_grid_subdivision_depth</cite> and <cite>contours_as_obstacles</cite> are ignored (the
+distances are used as given, clamped or not).</p></li>
 <li><p><strong>pybacktrack</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em>, </em><em>default: False</em>) – <p>If true, additionally run Step 5 (requires the optional <cite>pybacktrack</cite> package, 1.5
 or later, plus <cite>output_directory</cite>, <cite>static_polygon_filename</cite> and
 <cite>present_day_age_grid_filename</cite>).
@@ -304,10 +314,10 @@ times, so that increment is taken from the spacing of the times in
 <p>pyBacktrack then regenerates those times from that increment, so they have to
 survive the round trip through <cite>decimal_places_in_time</cite>. They will unless the chosen
 precision falls exactly at the step’s own rounding boundary – times
-<code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">0.15,</span> <span class="pre">0.3,</span> <span class="pre">0.45]</span></code> at one decimal place, for instance, where Step 4 writes
-<code class="docutils literal notranslate"><span class="pre">_0.5Ma.nc</span></code> and pyBacktrack looks for <code class="docutils literal notranslate"><span class="pre">_0.4Ma.nc</span></code>. Give the times one more
-decimal place than the step needs and the question does not arise. The failure is
-loud, not silent: Step 5 stops on the missing file.</p>
+<code class="docutils literal notranslate"><span class="pre">[0,</span> <span class="pre">0.15,</span> <span class="pre">0.3,</span> <span class="pre">0.45]</span></code> at one decimal place, for instance, where Step 4 would
+write <code class="docutils literal notranslate"><span class="pre">_0.5Ma.nc</span></code> and pyBacktrack look for <code class="docutils literal notranslate"><span class="pre">_0.4Ma.nc</span></code>. That is refused before
+any step runs (a <cite>ValueError</cite>): give the times one more decimal place than the step
+needs and the question does not arise.</p>
 <p>Step 5 uses at most as many processes as <cite>nprocs</cite> allows, as Step 2 does, unless
 <cite>pybacktrack_kwargs</cite> sets <code class="docutils literal notranslate"><span class="pre">use_all_cpus</span></code> (<code class="docutils literal notranslate"><span class="pre">True</span></code> for every CPU, or a number, a
 negative one counting back from all of them as for <cite>nprocs</cite>). pyBacktrack runs in a
@@ -321,7 +331,9 @@ processes if that is estimated to finish sooner.</p>
 <li><p><strong>static_polygon_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – Static polygons for Step 5 (pyBacktrack uses these to assign plate IDs); required if
 <cite>pybacktrack</cite> is true.</p></li>
 <li><p><strong>present_day_age_grid_filename</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>optional</em>) – The seafloor-age grid at 0 Ma, for Step 5 (regardless of the times being computed –
-pyBacktrack backtracks from the present day); required if <cite>pybacktrack</cite> is true.</p></li>
+pyBacktrack backtracks from the present day); required if <cite>pybacktrack</cite> is true. It
+must be global, as the other age grids must (see
+<a class="reference internal" href="gplately.generate_passive_margin_distance_grids.html#gplately.generate_passive_margin_distance_grids" title="gplately.generate_passive_margin_distance_grids"><code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.generate_passive_margin_distance_grids()</span></code></a>).</p></li>
 <li><p><strong>return_grids</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em>, </em><em>default: True</em>) – Whether to return the paleobathymetry grids. <code class="docutils literal notranslate"><span class="pre">False</span></code> returns each grid’s filename
 instead, and keeps no grid once it is written, so it needs <cite>output_directory</cite>. Use
 it for long runs at fine spacings: at 0.1 degrees each grid is about 52 MB.</p></li>
@@ -347,7 +359,7 @@ among them), and the pyBacktrack arguments it sets itself (such as
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Maps each time (as given in <cite>age_grid_filenames_and_times</cite>) to a <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">grid)</span></code>
+<dd class="field-even"><p><p>Maps each time (as given in <cite>age_grid_filenames_and_times</cite>) to a <code class="docutils literal notranslate"><span class="pre">(lon,</span> <span class="pre">lat,</span> <span class="pre">grid)</span></code>
 tuple (or, if <cite>return_grids</cite> is false, to the filename written): 1-D
 longitude/latitude coordinate arrays and a 2-D <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code> array of
 paleobathymetry in metres, negative downwards. It is NaN wherever Step 2’s distance
@@ -355,6 +367,10 @@ grid is (see <a class="reference internal" href="gplately.generate_passive_margi
 4’s output even when <cite>pybacktrack</cite> is true (Step 5’s merged grids are written to
 <code class="docutils literal notranslate"><span class="pre">&lt;output_directory&gt;/PaleobathymetryPyBacktrack/</span></code> but not re-loaded into the
 returned dict, to avoid a second, potentially large, disk read).</p>
+<p>The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those
+pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the
+same nodes. <code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.read_netcdf_grid()</span></code> reads both onto -180 to 180.</p>
+</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)">dict</a></p>

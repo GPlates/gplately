@@ -104,18 +104,18 @@
 
 <span class="sd">This is Step 5 of the paleobathymetry workflow (`gplately#447</span>
 <span class="sd">&lt;https://github.com/GPlates/gplately/issues/447&gt;`__). Steps 1-4</span>
-<span class="sd">(:func:`gplately.generate_paleobathymetry_grids`) only reconstruct **oceanic**</span>
-<span class="sd">crust that is defined in the seafloor-age grids; they leave submerged continental crust, and</span>
-<span class="sd">ocean crust that has since subducted (and so no longer appears in a present-day age grid), as</span>
-<span class="sd">NaN.</span>
+<span class="sd">(:func:`gplately.generate_paleobathymetry_grids`) give the paleobathymetry of **oceanic**</span>
+<span class="sd">crust: wherever each time's seafloor-age grid has an age, which includes the ocean floor of</span>
+<span class="sd">that time that has since been subducted. They leave submerged continental crust as NaN.</span>
 
 <span class="sd">`pyBacktrack &lt;https://github.com/EarthByte/pyBacktrack&gt;`__ (Muller, Cannon, Williams &amp;</span>
 <span class="sd">Dutkiewicz, 2018) fills that gap: it backtracks/backstrips a uniform grid of synthetic drill</span>
 <span class="sd">sites on *present-day* crust -- including submerged continental crust -- back through time. It</span>
 <span class="sd">cannot generate paleobathymetry for crust that no longer exists today (already subducted), so</span>
-<span class="sd">this module merges in the Steps 1-4 grids to fill those regions (pyBacktrack's own</span>
-<span class="sd">``merge_paleo_bathymetry_filename_format`` support: its reconstructed values take precedence on</span>
-<span class="sd">crust that still exists today, the merged-in grids fill in the rest).</span>
+<span class="sd">this module merges the two (pyBacktrack's own ``merge_paleo_bathymetry_filename_format``</span>
+<span class="sd">support): pyBacktrack's values wherever it has them -- on submerged continental crust, which</span>
+<span class="sd">Steps 1-4 lack, and on ocean floor that survives to the present day, where they replace Step</span>
+<span class="sd">4's -- and the Steps 1-4 grids everywhere else, the subducted ocean floor above all.</span>
 
 <span class="sd">This module requires the optional `pybacktrack &lt;https://github.com/EarthByte/pyBacktrack&gt;`__</span>
 <span class="sd">package, version 1.5 or later (not a gplately dependency -- ``pip install "pybacktrack&gt;=1.5"``</span>
@@ -123,13 +123,16 @@
 <span class="sd">:func:`merge_pybacktrack_paleobathymetry` so that importing gplately never requires it.</span>
 <span class="sd">"""</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">difflib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">functools</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">importlib.metadata</span><span class="w"> </span><span class="kn">import</span> <span class="n">PackageNotFoundError</span><span class="p">,</span> <span class="n">version</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">string</span><span class="w"> </span><span class="kn">import</span> <span class="n">Template</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">packaging.version</span><span class="w"> </span><span class="kn">import</span> <span class="n">Version</span>
@@ -137,10 +140,16 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">format_time_in_filename</span><span class="p">,</span>
     <span class="n">intervals_in_180_degrees</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="n">age_to_basement_depth</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_age_depth_model_name</span><span class="p">,</span>
+    <span class="n">_age_to_basement_depth_scalar</span><span class="p">,</span>
+    <span class="n">age_to_basement_depth</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_present_day_age_grid_is_global</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
@@ -243,6 +252,9 @@
 <span class="sd">    the one estimated to finish soonest. More workers backtrack faster but leave room for</span>
 <span class="sd">    fewer times per call, and each call repeats pyBacktrack's setup.</span>
 
+<span class="sd">    `grid_spacing` is the spacing pyBacktrack is given (see `_pybacktrack_grid_spacing`), from</span>
+<span class="sd">    which it counts its points.</span>
+
 <span class="sd">    Returns ``(chunks, num_workers, fits)``: `chunks` is a list of lists of consecutive times</span>
 <span class="sd">    (in order), and `fits` is false if even one time on one worker is estimated to exceed</span>
 <span class="sd">    `budget_bytes` (when `chunks` has one time each).</span>
@@ -344,7 +356,6 @@
 <span class="n">__all__</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"merge_pybacktrack_paleobathymetry"</span><span class="p">,</span> <span class="s2">"ocean_age_to_depth_function"</span><span class="p">]</span>
 
 
-<span class="nd">@functools</span><span class="o">.</span><span class="n">lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">16</span><span class="p">)</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">_ocean_age_to_depth</span><span class="p">(</span><span class="n">age</span><span class="p">,</span> <span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""pyBacktrack's ocean age -&gt; depth callback, backed by gplately's own conversion.</span>
 
@@ -353,17 +364,14 @@
 
 <span class="sd">    pyBacktrack measures depth positive-down; this module measures it negative-down.</span>
 
-<span class="sd">    Memoised on the exact age, with no rounding, so the values are identical either way.</span>
-<span class="sd">    pyBacktrack calls this once per ocean point per decompaction step, and age grids repeat</span>
-<span class="sd">    their values heavily, while each call otherwise goes through the array machinery of</span>
-<span class="sd">    :func:`gplately.age_to_basement_depth` for a single scalar.</span>
+<span class="sd">    pyBacktrack calls this once per ocean point per decompaction step, each with its own</span>
+<span class="sd">    age (an age grid hardly repeats a value: 3.0 million distinct ones among Muller et al.</span>
+<span class="sd">    (2019)'s 3.2 million ocean nodes at 0 Ma, so remembering results would not pay). So it</span>
+<span class="sd">    converts one age without the array machinery of :func:`gplately.age_to_basement_depth`,</span>
+<span class="sd">    which costs many times the conversion itself -- to the same value, exactly.</span>
 <span class="sd">    """</span>
-    <span class="k">return</span> <span class="o">-</span><span class="nb">float</span><span class="p">(</span>
-        <span class="n">age_to_basement_depth</span><span class="p">(</span>
-            <span class="nb">float</span><span class="p">(</span><span class="n">age</span><span class="p">),</span>
-            <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
-            <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
-        <span class="p">)</span>
+    <span class="k">return</span> <span class="o">-</span><span class="n">_age_to_basement_depth_scalar</span><span class="p">(</span>
+        <span class="nb">float</span><span class="p">(</span><span class="n">age</span><span class="p">),</span> <span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span>
     <span class="p">)</span>
 
 
@@ -405,7 +413,9 @@
     <span class="p">)</span>
     <span class="k">return</span> <span class="n">functools</span><span class="o">.</span><span class="n">partial</span><span class="p">(</span>
         <span class="n">_ocean_age_to_depth</span><span class="p">,</span>
-        <span class="n">age_depth_model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span>
+        <span class="c1"># The model's own name, found once, here: another spelling of it would be looked</span>
+        <span class="c1"># up at every call.</span>
+        <span class="n">age_depth_model</span><span class="o">=</span><span class="n">_age_depth_model_name</span><span class="p">(</span><span class="n">age_depth_model</span><span class="p">),</span>
         <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span><span class="p">,</span>
     <span class="p">)</span>
 
@@ -444,9 +454,15 @@
 <span class="sd">    pyBacktrack keeps every time's results in memory until it has done them all -- at 0.1</span>
 <span class="sd">    degrees over 0-100 Ma in 1 Myr steps, about 50 GB -- so this calls it on chunks of the</span>
 <span class="sd">    times that fit `max_memory_usage_in_gb`. Each worker process also needs about 0.3 GB of</span>
-<span class="sd">    its own, and each call repeats pyBacktrack's setup (two to four minutes at 0.1 degrees),</span>
-<span class="sd">    so the number of processes (up to `use_all_cpus`) and how the times are split between</span>
-<span class="sd">    calls are chosen together, as the combination estimated to finish soonest.</span>
+<span class="sd">    its own, and each call repeats pyBacktrack's setup (at 0.1 degrees, about two and a half</span>
+<span class="sd">    minutes plus ten divided between the processes: three to four minutes on 8 or more, over</span>
+<span class="sd">    twelve on one), so the number of processes (up to `use_all_cpus`) and how the times are</span>
+<span class="sd">    split between calls are chosen together, as the combination estimated to finish soonest.</span>
+
+<span class="sd">    The grids are written by pyBacktrack (through GMT) with longitudes from 0 to 360 and</span>
+<span class="sd">    32-bit values, where Steps 1-4 write theirs with longitudes from -180 to 180 and 64-bit</span>
+<span class="sd">    values: the same nodes, labelled differently. :func:`gplately.read_netcdf_grid` reads</span>
+<span class="sd">    both onto -180 to 180.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -454,12 +470,14 @@
 <span class="sd">        Passed straight through to pyBacktrack: either a plain path prefix (output files are</span>
 <span class="sd">        named ``&lt;output_file_prefix&gt;_&lt;time&gt;.nc``), or a `Python Template string</span>
 <span class="sd">        &lt;https://docs.python.org/3/library/string.html#template-strings&gt;`__ containing</span>
-<span class="sd">        ``${time}`` (e.g. ``"output/paleobathymetry_${time}Ma.nc"``).</span>
+<span class="sd">        ``${time}`` (e.g. ``"output/paleobathymetry_${time}Ma.nc"``), anywhere in the path.</span>
+<span class="sd">        pyBacktrack then fills in the time with :meth:`str.format`, so a ``{`` or ``}`` that</span>
+<span class="sd">        is part of the path must be doubled (and, in a template, a ``$`` too).</span>
 <span class="sd">    merge_paleobathymetry_filename_format : str</span>
 <span class="sd">        A Template string containing ``${time}`` identifying the Steps-1-4 paleobathymetry grid</span>
 <span class="sd">        for each time -- e.g. the ``paleobathymetry_${time}Ma.nc`` files written by</span>
 <span class="sd">        :func:`gplately.generate_paleobathymetry_grids` when given an</span>
-<span class="sd">        `output_directory`.</span>
+<span class="sd">        `output_directory`. Braces and ``$`` as for `output_file_prefix`.</span>
 <span class="sd">    rotation_filenames : str or list of str</span>
 <span class="sd">        Rotation file path(s). Unlike elsewhere in gplately, this must be filename(s) --</span>
 <span class="sd">        pyBacktrack builds its own rotation model internally and does not accept an already</span>
@@ -468,10 +486,14 @@
 <span class="sd">        Static polygons, used by pyBacktrack to assign plate IDs to its synthetic drill sites.</span>
 <span class="sd">    present_day_age_grid_filename : str</span>
 <span class="sd">        The seafloor-age grid at 0 Ma (regardless of the time range being computed --</span>
-<span class="sd">        pyBacktrack backtracks from the present day).</span>
+<span class="sd">        pyBacktrack backtracks from the present day). It must be global, as pyBacktrack's</span>
+<span class="sd">        grid of points is (checked here if it is a netCDF file this can read the</span>
+<span class="sd">        coordinates of).</span>
 <span class="sd">    grid_spacing_degrees : float</span>
 <span class="sd">        Should match the `grid_spacing` used for Steps 1-4, so the merge lines up. It must</span>
-<span class="sd">        divide 180 degrees into a whole number of intervals.</span>
+<span class="sd">        divide 180 degrees into a whole number of intervals (to within a millionth, as for</span>
+<span class="sd">        Steps 1-4, so that 0.01666667 is an arc-minute); pyBacktrack is given the spacing of</span>
+<span class="sd">        that whole number, so that its grid has the same nodes as theirs, poles included.</span>
 <span class="sd">    oldest_time, youngest_time : float</span>
 <span class="sd">        Time range (Ma) to compute, inclusive. (Unlike pyBacktrack's, `oldest_time` has no</span>
 <span class="sd">        default: the times have to be known to split them between calls.)</span>
@@ -485,8 +507,9 @@
 <span class="sd">        Any of :data:`gplately.AGE_DEPTH_MODELS`, or an alias</span>
 <span class="sd">        :func:`gplately.age_to_basement_depth` accepts. Should match the `age_depth_model`</span>
 <span class="sd">        used for Steps 1-4: pyBacktrack is given gplately's own conversion rather than one</span>
-<span class="sd">        of its built-in models (see :func:`ocean_age_to_depth_function`), so whichever is</span>
-<span class="sd">        chosen, both sides compute the same depths.</span>
+<span class="sd">        of its built-in models, so whichever is chosen, both sides compute the same depths.</span>
+<span class="sd">        (pyBacktrack's ``CROSBY_2007`` is not ``"crosby09"``, differing from it by up to</span>
+<span class="sd">        218 m, and it has no built-in for ``"parsons_sclater"``.)</span>
 <span class="sd">    richards_table_filename : str, optional</span>
 <span class="sd">        The ``"rhcw18"`` lookup table, if not the one gplately ships. Should match the one</span>
 <span class="sd">        used for Steps 1-4, for the same reason.</span>
@@ -530,14 +553,20 @@
 <span class="sd">    ImportError</span>
 <span class="sd">        If the optional `pybacktrack` package is not installed, or is older than 1.5.</span>
 <span class="sd">    TypeError</span>
-<span class="sd">        If `pybacktrack_kwargs` gives an argument this sets itself, or `use_all_cpus` is not a</span>
-<span class="sd">        bool or an integer.</span>
+<span class="sd">        If `pybacktrack_kwargs` gives an argument this sets itself, or one that</span>
+<span class="sd">        ``pybacktrack.reconstruct_paleo_bathymetry_grids()`` does not have, or `use_all_cpus`</span>
+<span class="sd">        is not a bool or an integer.</span>
 <span class="sd">    ValueError</span>
 <span class="sd">        If `age_depth_model` is not a model gplately knows; `grid_spacing_degrees` is not</span>
 <span class="sd">        positive or does not divide 180 degrees; `time_step` is not positive; a time is</span>
 <span class="sd">        negative, or `oldest_time` is younger than</span>
 <span class="sd">        `youngest_time`; two of the times would have the same filename at</span>
-<span class="sd">        `decimal_places_in_time`; or `max_memory_usage_in_gb` is not a positive number.</span>
+<span class="sd">        `decimal_places_in_time`, or a time would get a different name in one of the calls</span>
+<span class="sd">        than it has over the whole range (times on a rounding boundary of</span>
+<span class="sd">        `decimal_places_in_time`); `output_file_prefix` or</span>
+<span class="sd">        `merge_paleobathymetry_filename_format` has a brace that :meth:`str.format` cannot</span>
+<span class="sd">        read, or the latter has no ``${time}``; the present-day age grid is not global; or `max_memory_usage_in_gb` is not</span>
+<span class="sd">        a positive number.</span>
 
 <span class="sd">    References</span>
 <span class="sd">    ----------</span>
@@ -557,7 +586,8 @@
             <span class="sa">f</span><span class="s2">"pybacktrack_kwargs cannot set </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">set_here</span><span class="p">)</span><span class="si">}</span><span class="s2">: "</span>
             <span class="s2">"merge_pybacktrack_paleobathymetry() sets them itself, from its own parameters."</span>
         <span class="p">)</span>
-    <span class="n">_import_pybacktrack</span><span class="p">()</span>
+    <span class="c1"># A misspelt name would otherwise be pyBacktrack's TypeError, in its own process.</span>
+    <span class="n">_check_pybacktrack_kwargs</span><span class="p">(</span><span class="n">_import_pybacktrack</span><span class="p">(),</span> <span class="n">pybacktrack_kwargs</span><span class="p">)</span>
 
     <span class="n">decimal_places_in_time</span> <span class="o">=</span> <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
         <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
@@ -574,8 +604,9 @@
 
     <span class="c1"># pyBacktrack's own checks, made before working out its times from them.</span>
     <span class="c1"># Not pyBacktrack's own check: it would stretch a spacing that does not divide 180</span>
-    <span class="c1"># degrees, as Steps 1-4 refuse to.</span>
-    <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing_degrees"</span><span class="p">,</span> <span class="n">grid_spacing_degrees</span><span class="p">)</span>
+    <span class="c1"># degrees, as Steps 1-4 refuse to. And the spacing it is given is that of the whole</span>
+    <span class="c1"># number of intervals, so that it makes the grid Steps 1-4 made.</span>
+    <span class="n">pybacktrack_grid_spacing</span> <span class="o">=</span> <span class="n">_pybacktrack_grid_spacing</span><span class="p">(</span><span class="n">grid_spacing_degrees</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">oldest_time</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
             <span class="s2">"oldest_time is required: the times have to be known to split them between "</span>
@@ -590,21 +621,29 @@
     <span class="k">if</span> <span class="ow">not</span> <span class="n">time_step</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"time_step should be positive"</span><span class="p">)</span>
     <span class="c1"># The times pyBacktrack generates from these (in its reconstruct_paleo_bathymetry_grids).</span>
-    <span class="n">times</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span><span class="p">)</span>
-    <span class="p">]</span>
+    <span class="n">times</span> <span class="o">=</span> <span class="n">_pybacktrack_times</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span><span class="p">,</span> <span class="n">time_step</span><span class="p">)</span>
     <span class="c1"># Each time's grid is written to, and merged with, a file named by the time to</span>
     <span class="c1"># `decimal_places_in_time`: times that round to the same name would overwrite each</span>
     <span class="c1"># other (and, in different calls, could not even be noticed by pyBacktrack).</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">(</span>
         <span class="n">times</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">_filename_template</span><span class="p">(</span><span class="n">output_file_prefix</span><span class="p">)</span>
     <span class="p">)</span>
+    <span class="c1"># pyBacktrack fills in the time with str.format(), at the end of each call: a brace it</span>
+    <span class="c1"># cannot read is found now instead.</span>
+    <span class="n">_check_pybacktrack_filename_format</span><span class="p">(</span><span class="s2">"output_file_prefix"</span><span class="p">,</span> <span class="n">output_file_prefix</span><span class="p">)</span>
+    <span class="n">_check_pybacktrack_filename_format</span><span class="p">(</span>
+        <span class="s2">"merge_paleobathymetry_filename_format"</span><span class="p">,</span>
+        <span class="n">merge_paleobathymetry_filename_format</span><span class="p">,</span>
+        <span class="n">must_be_a_template</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="c1"># pyBacktrack's grid of points is global, and its ocean is where this grid has an age.</span>
+    <span class="n">_check_present_day_age_grid_is_global</span><span class="p">(</span><span class="n">present_day_age_grid_filename</span><span class="p">)</span>
 
     <span class="c1"># Planned once: pyBacktrack runs in a process of its own for each call (below), so what</span>
     <span class="c1"># this process uses does not change between calls.</span>
     <span class="n">chunks</span><span class="p">,</span> <span class="n">num_cpus</span><span class="p">,</span> <span class="n">fits</span> <span class="o">=</span> <span class="n">_plan_pybacktrack_calls</span><span class="p">(</span>
         <span class="n">times</span><span class="p">,</span>
-        <span class="n">grid_spacing_degrees</span><span class="p">,</span>
+        <span class="n">pybacktrack_grid_spacing</span><span class="p">,</span>
         <span class="n">max_cpus</span><span class="p">,</span>
         <span class="n">budget_bytes</span><span class="p">,</span>
         <span class="c1"># pyBacktrack backtracks the points where the sediment-thickness grid has a value. Of</span>
@@ -629,13 +668,18 @@
             <span class="n">limit_bytes</span> <span class="o">/</span> <span class="mf">1e9</span><span class="p">,</span>
         <span class="p">)</span>
 
+    <span class="c1"># Each call generates its times again, from its first: checked before any call that they</span>
+    <span class="c1"># come out with the names they have above.</span>
+    <span class="k">for</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="n">chunks</span><span class="p">:</span>
+        <span class="n">_check_pybacktrack_call_times</span><span class="p">(</span><span class="n">chunk</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+
     <span class="k">for</span> <span class="n">chunk_index</span><span class="p">,</span> <span class="n">chunk</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">chunks</span><span class="p">):</span>
         <span class="n">chunk_kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">chunk_index</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
             <span class="c1"># A present-day grid, the same from every call: written by the first.</span>
             <span class="n">chunk_kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"output_rift_stretching_factor_grid_filename"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
         <span class="n">pybacktrack_call_kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
-            <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">grid_spacing_degrees</span><span class="p">,</span>
+            <span class="n">grid_spacing_degrees</span><span class="o">=</span><span class="n">pybacktrack_grid_spacing</span><span class="p">,</span>
             <span class="c1"># pyBacktrack regenerates the chunk's times from these, as above.</span>
             <span class="n">oldest_time</span><span class="o">=</span><span class="n">chunk</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span>
             <span class="n">youngest_time</span><span class="o">=</span><span class="n">chunk</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
@@ -672,14 +716,218 @@
 
 
 
+<span class="c1"># -----------------------------------------------------------------------------------------</span>
+<span class="c1"># Work-arounds for pyBacktrack 1.5. The plan is to remove them when pyBacktrack 1.6 makes</span>
+<span class="c1"># them unnecessary (and GPlately requires it):</span>
+<span class="c1">#</span>
+<span class="c1"># * _pybacktrack_grid_spacing: pyBacktrack 1.5 takes floor(180 / spacing) + 1 latitudes, so</span>
+<span class="c1">#   a spacing a hair above a whole number of intervals loses it a row and a column. (1.6 is</span>
+<span class="c1">#   planned to refuse or round such a spacing.)</span>
+<span class="c1"># * _pybacktrack_times, _check_generated_times, _rounding_boundary_error,</span>
+<span class="c1">#   _check_pybacktrack_call_times and _check_pybacktrack_times: 1.5 is given a first time, a</span>
+<span class="c1">#   last time and an increment, and generates the times between, which can differ in their</span>
+<span class="c1">#   last bits from the times Step 4 named its grids for. (1.6 is planned to take the times</span>
+<span class="c1">#   themselves.)</span>
+<span class="c1"># * _pybacktrack_filename_format, _check_pybacktrack_filename_format and</span>
+<span class="c1">#   _literal_in_template: 1.5 fills in the time of a file prefix with str.format(), which</span>
+<span class="c1">#   reads every brace of the path. (1.6 is planned to substitute "${time}" and nothing</span>
+<span class="c1">#   else. _filename_template, which words messages, would then make its template itself.)</span>
+<span class="c1"># * _ocean_age_to_depth and ocean_age_to_depth_function, above, and</span>
+<span class="c1">#   gplately.lib.paleobathymetry._age_to_basement_depth_scalar: 1.5 converts one age at a</span>
+<span class="c1">#   time, with a function it is given or a model of its own, which are not all of</span>
+<span class="c1">#   GPlately's. (1.6 is planned to take arrays of ages, and to have the models.)</span>
+<span class="c1">#</span>
+<span class="c1"># _check_pybacktrack_kwargs, after them, is not one: it stays, to report a misspelt argument</span>
+<span class="c1"># before Steps 1-4 run.</span>
+<span class="c1"># -----------------------------------------------------------------------------------------</span>
+
+<span class="c1"># As pyBacktrack decides whether a file prefix is a template: "${time}", or "$time" followed</span>
+<span class="c1"># by a character that cannot continue a name.</span>
+<span class="n">_TIME_TEMPLATE</span> <span class="o">=</span> <span class="n">re</span><span class="o">.</span><span class="n">compile</span><span class="p">(</span><span class="sa">r</span><span class="s2">"(\$\{time\}|\$time[^A-Za-z0-9_])"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pybacktrack_filename_format</span><span class="p">(</span><span class="n">file_prefix</span><span class="p">,</span> <span class="n">time_format</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The ``str.format()`` string pyBacktrack makes of `file_prefix` (as it makes it), with</span>
+<span class="sd">    `time_format` where each time goes."""</span>
+    <span class="k">if</span> <span class="n">_TIME_TEMPLATE</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="n">file_prefix</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">Template</span><span class="p">(</span><span class="n">file_prefix</span><span class="p">)</span><span class="o">.</span><span class="n">safe_substitute</span><span class="p">(</span><span class="n">time</span><span class="o">=</span><span class="n">time_format</span><span class="p">)</span>
+    <span class="k">return</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">file_prefix</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="n">time_format</span><span class="si">}</span><span class="s2">.nc"</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">_filename_template</span><span class="p">(</span><span class="n">output_file_prefix</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""`output_file_prefix`'s filenames, with ``{}`` where the time goes (for messages)."""</span>
-    <span class="n">name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">output_file_prefix</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"{"</span><span class="p">,</span> <span class="s2">"{{"</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"}"</span><span class="p">,</span> <span class="s2">"}}"</span><span class="p">)</span>
-    <span class="c1"># As pyBacktrack decides whether it is a template: "${time}", or "$time" followed by a</span>
-    <span class="c1"># character that cannot continue a name.</span>
-    <span class="k">if</span> <span class="n">re</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="sa">r</span><span class="s2">"(\$\{time\}|\$time[^A-Za-z0-9_])"</span><span class="p">,</span> <span class="n">output_file_prefix</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">re</span><span class="o">.</span><span class="n">sub</span><span class="p">(</span><span class="sa">r</span><span class="s2">"\$\{\{time\}\}|\$time(?![A-Za-z0-9_])"</span><span class="p">,</span> <span class="s2">"</span><span class="si">{}</span><span class="s2">"</span><span class="p">,</span> <span class="n">name</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">name</span> <span class="o">+</span> <span class="s2">"_</span><span class="si">{}</span><span class="s2">.nc"</span>
+<span class="w">    </span><span class="sd">"""`output_file_prefix`'s filenames, with ``{0}`` where the time goes (for messages,</span>
+<span class="sd">    and it may go in more than one place): the name alone, or the whole path if the time is</span>
+<span class="sd">    in one of its directories."""</span>
+    <span class="c1"># (A character no path has, to find again.)</span>
+    <span class="n">path</span> <span class="o">=</span> <span class="n">_pybacktrack_filename_format</span><span class="p">(</span><span class="n">output_file_prefix</span><span class="p">,</span> <span class="s2">"</span><span class="se">\0</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+    <span class="k">if</span> <span class="s2">"</span><span class="se">\0</span><span class="s2">"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">name</span><span class="p">:</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">path</span>
+    <span class="k">return</span> <span class="n">name</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"{"</span><span class="p">,</span> <span class="s2">"{{"</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"}"</span><span class="p">,</span> <span class="s2">"}}"</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"</span><span class="se">\0</span><span class="s2">"</span><span class="p">,</span> <span class="s2">"</span><span class="si">{0}</span><span class="s2">"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_pybacktrack_filename_format</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">file_prefix</span><span class="p">,</span> <span class="n">must_be_a_template</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError if pyBacktrack could not fill in the time in `file_prefix` (the</span>
+<span class="sd">    argument `name`), as it does with ``str.format()``; or if it has no ``${time}`` for it</span>
+<span class="sd">    and `must_be_a_template` (pyBacktrack appends the time to an output prefix that has</span>
+<span class="sd">    none, but refuses a merge format that has none, once it has backtracked)."""</span>
+    <span class="k">if</span> <span class="n">must_be_a_template</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_TIME_TEMPLATE</span><span class="o">.</span><span class="n">search</span><span class="p">(</span><span class="n">file_prefix</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">file_prefix</span><span class="si">!r}</span><span class="s2">) must have '$</span><span class="se">{{</span><span class="s2">time</span><span class="se">}}</span><span class="s2">' where the time goes: it names "</span>
+            <span class="s2">"the Steps 1-4 grid of each time."</span>
+        <span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">_pybacktrack_filename_format</span><span class="p">(</span><span class="n">file_prefix</span><span class="p">,</span> <span class="s2">"</span><span class="si">{time:.0f}</span><span class="s2">"</span><span class="p">)</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">time</span><span class="o">=</span><span class="mf">0.0</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">IndexError</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> (</span><span class="si">{</span><span class="n">file_prefix</span><span class="si">!r}</span><span class="s2">) has a '</span><span class="se">{{</span><span class="s2">' or '</span><span class="se">}}</span><span class="s2">' that pyBacktrack, which fills in "</span>
+            <span class="s2">"the time with str.format(), cannot read: double each one that is part of the "</span>
+            <span class="s2">"path ('{{' and '}}')."</span>
+        <span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="kc">None</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_literal_in_template</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""`path` (a directory, say) as it must be written in a file prefix that is a template</span>
+<span class="sd">    for pyBacktrack to mean itself: its ``$`` doubled for ``string.Template``, and its braces</span>
+<span class="sd">    for ``str.format()``."""</span>
+    <span class="k">return</span> <span class="n">os</span><span class="o">.</span><span class="n">fspath</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"$"</span><span class="p">,</span> <span class="s2">"$$"</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"{"</span><span class="p">,</span> <span class="s2">"{{"</span><span class="p">)</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">"}"</span><span class="p">,</span> <span class="s2">"}}"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pybacktrack_grid_spacing</span><span class="p">(</span><span class="n">grid_spacing_degrees</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The grid spacing to give pyBacktrack for `grid_spacing_degrees`, which is checked as</span>
+<span class="sd">    Steps 1-4 check theirs.</span>
+
+<span class="sd">    pyBacktrack takes ``floor(180 / spacing) + 1`` latitudes (and ``floor(360 / spacing) + 1``</span>
+<span class="sd">    longitudes), so a spacing a hair above a whole number of intervals -- 0.01666667 for an</span>
+<span class="sd">    arc-minute, which Steps 1-4 take as one -- loses it the row at the North Pole and the</span>
+<span class="sd">    column at 180, which its merged grids then have as NaN. It is given 180 over the whole</span>
+<span class="sd">    number of intervals instead: the spacing itself wherever that is exact (0.1, 0.25), and</span>
+<span class="sd">    a hair less where that division rounds up.</span>
+<span class="sd">    """</span>
+    <span class="n">intervals</span> <span class="o">=</span> <span class="n">intervals_in_180_degrees</span><span class="p">(</span><span class="s2">"grid_spacing_degrees"</span><span class="p">,</span> <span class="n">grid_spacing_degrees</span><span class="p">)</span>
+    <span class="n">spacing</span> <span class="o">=</span> <span class="mf">180.0</span> <span class="o">/</span> <span class="n">intervals</span>
+    <span class="k">while</span> <span class="p">(</span>
+        <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">180.0</span> <span class="o">/</span> <span class="n">spacing</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">intervals</span>
+        <span class="ow">or</span> <span class="n">math</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="mf">360.0</span> <span class="o">/</span> <span class="n">spacing</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">intervals</span>
+    <span class="p">):</span>
+        <span class="n">spacing</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">nextafter</span><span class="p">(</span><span class="n">spacing</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">spacing</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pybacktrack_times</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span><span class="p">,</span> <span class="n">time_step</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The times pyBacktrack generates for a call (in its reconstruct_paleo_bathymetry)."""</span>
+    <span class="k">return</span> <span class="p">[</span>
+        <span class="nb">float</span><span class="p">(</span><span class="n">time</span><span class="p">)</span> <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">youngest_time</span><span class="p">,</span> <span class="n">oldest_time</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span><span class="p">)</span>
+    <span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_generated_times</span><span class="p">(</span><span class="n">times</span><span class="p">,</span> <span class="n">generated_times</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError unless `generated_times`, which a pyBacktrack call would generate</span>
+<span class="sd">    for `times`, are as many and have their names (as filenames have them)."""</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">generated_times</span><span class="p">)</span> <span class="o">!=</span> <span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"pyBacktrack would generate </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">generated_times</span><span class="p">)</span><span class="si">}</span><span class="s2"> time(s) from "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">!r}</span><span class="s2"> to </span><span class="si">{</span><span class="n">times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">!r}</span><span class="s2"> Ma every </span><span class="si">{</span><span class="n">time_step</span><span class="si">!r}</span><span class="s2"> Myr, not the "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">times</span><span class="p">)</span><span class="si">}</span><span class="s2"> expected: use a time step that divides the range of times."</span>
+        <span class="p">)</span>
+    <span class="n">times</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">times</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="n">generated_times</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">generated_times</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="c1"># Only those that differ can have another name, and of those that differ in their last</span>
+    <span class="c1"># bits, only one next to a rounding boundary of the decimal places (within far more than</span>
+    <span class="c1"># those bits, and than the error in working this out): few or none, where comparing</span>
+    <span class="c1"># every name of a long, fractional series of times, for each call, would take seconds.</span>
+    <span class="n">scaled</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">times</span><span class="p">)</span> <span class="o">*</span> <span class="mf">10.0</span><span class="o">**</span><span class="n">decimal_places_in_time</span>
+    <span class="n">next_to_boundary</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">scaled</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">scaled</span><span class="p">)</span> <span class="o">-</span> <span class="mf">0.5</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">1e-6</span> <span class="o">+</span> <span class="mf">1e-9</span> <span class="o">*</span> <span class="n">scaled</span>
+    <span class="n">far_apart</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">generated_times</span> <span class="o">-</span> <span class="n">times</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mf">1e-9</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="mf">1.0</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">times</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">generated_times</span> <span class="o">!=</span> <span class="n">times</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">next_to_boundary</span> <span class="o">|</span> <span class="n">far_apart</span><span class="p">)</span>
+    <span class="p">):</span>
+        <span class="n">time</span><span class="p">,</span> <span class="n">generated_time</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">times</span><span class="p">[</span><span class="n">index</span><span class="p">]),</span> <span class="nb">float</span><span class="p">(</span><span class="n">generated_times</span><span class="p">[</span><span class="n">index</span><span class="p">])</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+        <span class="n">generated_name</span> <span class="o">=</span> <span class="n">format_time_in_filename</span><span class="p">(</span><span class="n">generated_time</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">generated_name</span> <span class="o">!=</span> <span class="n">name</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">_rounding_boundary_error</span><span class="p">(</span>
+                <span class="n">time</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">generated_time</span><span class="p">,</span> <span class="n">generated_name</span><span class="p">,</span> <span class="n">decimal_places_in_time</span>
+            <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_rounding_boundary_error</span><span class="p">(</span><span class="n">time</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">generated_time</span><span class="p">,</span> <span class="n">generated_name</span><span class="p">,</span> <span class="n">places</span><span class="p">):</span>
+    <span class="k">return</span> <span class="ne">ValueError</span><span class="p">(</span>
+        <span class="sa">f</span><span class="s2">"Step 5 cannot use </span><span class="si">{</span><span class="n">places</span><span class="si">}</span><span class="s2"> decimal place(s) of time in filenames for these "</span>
+        <span class="sa">f</span><span class="s2">"times: the grid for </span><span class="si">{</span><span class="n">time</span><span class="si">!r}</span><span class="s2"> Ma is named for </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> Ma, but pyBacktrack, which "</span>
+        <span class="s2">"generates the times again from the first time of each of its calls and the time "</span>
+        <span class="sa">f</span><span class="s2">"step, would get </span><span class="si">{</span><span class="n">generated_time</span><span class="si">!r}</span><span class="s2"> Ma and look for </span><span class="si">{</span><span class="n">generated_name</span><span class="si">}</span><span class="s2"> Ma. The times "</span>
+        <span class="s2">"fall on a rounding boundary: pass decimal_places_in_time="</span>
+        <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">places</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span><span class="si">}</span><span class="s2"> (or higher), or use times that need fewer decimal places."</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_pybacktrack_call_times</span><span class="p">(</span><span class="n">times</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError unless a pyBacktrack call from the first of `times` to the last</span>
+<span class="sd">    generates times with their names (as filenames have them)."""</span>
+    <span class="n">_check_generated_times</span><span class="p">(</span>
+        <span class="n">times</span><span class="p">,</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span><span class="p">),</span>
+        <span class="n">time_step</span><span class="p">,</span>
+        <span class="n">decimal_places_in_time</span><span class="p">,</span>
+    <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_pybacktrack_times</span><span class="p">(</span><span class="n">times</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError unless pyBacktrack would find a Step 4 grid for each of `times`</span>
+<span class="sd">    (sorted, `time_step` apart), however Step 5 splits them between its calls.</span>
+
+<span class="sd">    Step 4 names each grid by its time, to `decimal_places_in_time`. pyBacktrack is given</span>
+<span class="sd">    the first and last time of a call and the time step, and generates the times between</span>
+<span class="sd">    again, which can differ from `times` in their last bits: enough, for a time on a</span>
+<span class="sd">    rounding boundary of `decimal_places_in_time` (0.45 at one decimal place, or 16.5 at</span>
+<span class="sd">    none), to give it another name. Which calls there will be is decided when Step 5 runs</span>
+<span class="sd">    (by the memory there is then), so every time is tried as the first of a call.</span>
+<span class="sd">    """</span>
+    <span class="n">times</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">times</span><span class="p">)),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">times</span><span class="o">.</span><span class="n">size</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">return</span>
+    <span class="c1"># One call for them all, as merge_pybacktrack_paleobathymetry() works them out ...</span>
+    <span class="n">all_generated_times</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">times</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span><span class="p">)</span>
+    <span class="n">_check_generated_times</span><span class="p">(</span>
+        <span class="n">times</span><span class="p">,</span> <span class="n">all_generated_times</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span>
+    <span class="p">)</span>
+    <span class="c1"># ... and a call from each of those on.</span>
+    <span class="k">for</span> <span class="n">first</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">times</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="n">generated_times</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span>
+            <span class="n">all_generated_times</span><span class="p">[</span><span class="n">first</span><span class="p">],</span> <span class="n">all_generated_times</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">+</span> <span class="mf">1e-6</span><span class="p">,</span> <span class="n">time_step</span>
+        <span class="p">)</span>
+        <span class="n">_check_generated_times</span><span class="p">(</span>
+            <span class="n">times</span><span class="p">[</span><span class="n">first</span><span class="p">:],</span> <span class="n">generated_times</span><span class="p">,</span> <span class="n">time_step</span><span class="p">,</span> <span class="n">decimal_places_in_time</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_pybacktrack_kwargs</span><span class="p">(</span><span class="n">pybacktrack</span><span class="p">,</span> <span class="n">pybacktrack_kwargs</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise TypeError if `pybacktrack_kwargs` has a name that is not an argument of</span>
+<span class="sd">    ``pybacktrack.reconstruct_paleo_bathymetry_grids()``: a misspelt one, say."""</span>
+    <span class="n">function</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">pybacktrack</span><span class="p">,</span> <span class="s2">"reconstruct_paleo_bathymetry_grids"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">function</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
+        <span class="k">return</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">parameters</span> <span class="o">=</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span><span class="n">function</span><span class="p">)</span><span class="o">.</span><span class="n">parameters</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+        <span class="k">return</span>
+    <span class="k">if</span> <span class="nb">any</span><span class="p">(</span>
+        <span class="n">parameter</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">VAR_KEYWORD</span>
+        <span class="k">for</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">parameters</span><span class="o">.</span><span class="n">values</span><span class="p">()</span>
+    <span class="p">):</span>
+        <span class="k">return</span>
+    <span class="n">unknown</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="nb">set</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">)</span> <span class="o">-</span> <span class="nb">set</span><span class="p">(</span><span class="n">parameters</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">unknown</span><span class="p">:</span>
+        <span class="n">suggestions</span> <span class="o">=</span> <span class="p">[</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> (did you mean </span><span class="si">{</span><span class="n">close</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s2">?)"</span> <span class="k">if</span> <span class="n">close</span> <span class="k">else</span> <span class="n">name</span>
+            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">unknown</span>
+            <span class="k">for</span> <span class="n">close</span> <span class="ow">in</span> <span class="p">[</span><span class="n">difflib</span><span class="o">.</span><span class="n">get_close_matches</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">parameters</span><span class="p">,</span> <span class="n">n</span><span class="o">=</span><span class="mi">1</span><span class="p">)]</span>
+        <span class="p">]</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"pybacktrack.reconstruct_paleo_bathymetry_grids() has no argument named "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">suggestions</span><span class="p">)</span><span class="si">}</span><span class="s2">: pybacktrack_kwargs are passed on to it."</span>
+        <span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_reconstruct_paleo_bathymetry_grids</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>

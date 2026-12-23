@@ -583,7 +583,10 @@ points.</p></li>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p><ul class="simple">
-<li><p><em>numpy.ndarray</em> – The values interpolated at the input points.</p></li>
+<li><p><em>numpy.ndarray</em> – The values interpolated at the input points. A raster that spans 360 degrees of
+longitude wraps in longitude; no raster wraps across a pole; and a point outside
+a raster that does not span the globe is NaN (see
+<code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.grids.sample_grid()</span></code>, which does the sampling).</p></li>
 <li><p><strong>indices</strong> (<em>2-tuple of numpy.ndarray</em>) – The i- and j-indices of the nearest grid points to the input
 points, only present if <code class="docutils literal notranslate"><span class="pre">return_indices=True</span></code>.</p></li>
 </ul>

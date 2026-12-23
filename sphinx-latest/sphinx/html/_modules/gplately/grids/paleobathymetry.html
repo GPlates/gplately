@@ -112,8 +112,9 @@
 <span class="sd">  &lt;https://github.com/GPlates/gplately/issues/445&gt;`__) for each ocean point's lifetime-mean</span>
 <span class="sd">  distance to the nearest passive continental margin, which Step 3 needs.</span>
 <span class="sd">* Step 5 calls :mod:`gplately.grids.pybacktrack_paleobathymetry` (`gplately#447</span>
-<span class="sd">  &lt;https://github.com/GPlates/gplately/issues/447&gt;`__) to merge in pyBacktrack's present-day</span>
-<span class="sd">  paleobathymetry (requires the optional ``pybacktrack`` package).</span>
+<span class="sd">  &lt;https://github.com/GPlates/gplately/issues/447&gt;`__) to merge these grids with</span>
+<span class="sd">  pyBacktrack's paleobathymetry of the crust that exists today, which adds submerged</span>
+<span class="sd">  continental crust (requires the optional ``pybacktrack`` package).</span>
 
 <span class="sd">The method comes from EarthByte's `paleobathymetry-workflow</span>
 <span class="sd">&lt;https://github.com/EarthByte/paleobathymetry-workflow&gt;`__ (Nicky Wright): its "traditional"</span>
@@ -129,10 +130,8 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">contextlib</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
@@ -140,10 +139,15 @@
     <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">,</span>
     <span class="n">add_sediment_to_basement_depth</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">read_netcdf_grid</span><span class="p">,</span> <span class="n">write_netcdf_grid</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._grids</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_check_age_grid_is_global</span><span class="p">,</span>
+    <span class="n">_check_present_day_age_grid_is_global</span><span class="p">,</span>
+    <span class="n">write_netcdf_grid</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._utils</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span><span class="p">,</span>
     <span class="n">check_times_are_distinct_in_filenames</span><span class="p">,</span>
+    <span class="n">check_times_are_not_negative</span><span class="p">,</span>
     <span class="n">format_time_in_filename</span><span class="p">,</span>
     <span class="n">intervals_in_180_degrees</span><span class="p">,</span>
     <span class="n">resolve_decimal_places_in_time</span><span class="p">,</span>
@@ -151,12 +155,21 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.pybacktrack_paleobathymetry</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span><span class="p">,</span>
+    <span class="n">_check_pybacktrack_kwargs</span><span class="p">,</span>
+    <span class="n">_check_pybacktrack_times</span><span class="p">,</span>
     <span class="n">_import_pybacktrack</span><span class="p">,</span>
+    <span class="n">_literal_in_template</span><span class="p">,</span>
     <span class="n">_pybacktrack_cpus</span><span class="p">,</span>
     <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.distance_grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">_distance_grids</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">.sediment_thickness</span><span class="w"> </span><span class="kn">import</span> <span class="n">_sample_ages_on_grid</span><span class="p">,</span> <span class="n">_sediment_thickness_filename</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">..utils.compute_resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">check_max_memory_usage_in_gb</span><span class="p">,</span> <span class="n">resolve_nprocs</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.sediment_thickness</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_check_given_distance_grid</span><span class="p">,</span>
+    <span class="n">_distance_grid</span><span class="p">,</span>
+    <span class="n">_sample_ages_on_grid</span><span class="p">,</span>
+    <span class="n">_sediment_thickness_filename</span><span class="p">,</span>
+<span class="p">)</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
@@ -194,27 +207,144 @@
             <span class="sa">f</span><span class="s2">"(</span><span class="si">{</span><span class="p">[</span><span class="n">time</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">_</span><span class="p">,</span><span class="w"> </span><span class="n">time</span><span class="w"> </span><span class="ow">in</span><span class="w"> </span><span class="n">age_grid_filenames_and_times</span><span class="p">]</span><span class="si">}</span><span class="s2">); its times are "</span>
             <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="nb">sorted</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">,</span><span class="w"> </span><span class="n">key</span><span class="o">=</span><span class="nb">repr</span><span class="p">)</span><span class="si">}</span><span class="s2">."</span>
         <span class="p">)</span>
+    <span class="c1"># As Step 2 refuses a negative time, and an age grid that is not global (when it reads</span>
+    <span class="c1"># them all at its start); and every distance grid must be on Step 2's grid. Before any</span>
+    <span class="c1"># grid is made, not when a grid's time comes.</span>
+    <span class="n">check_times_are_not_negative</span><span class="p">(</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
+            <span class="n">_check_given_distance_grid</span><span class="p">(</span><span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span><span class="p">)</span>
+            <span class="n">_check_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">iterate</span><span class="p">():</span>
         <span class="k">for</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">time</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">distance_grids</span><span class="p">:</span>
                 <span class="k">continue</span>
-            <span class="n">given</span> <span class="o">=</span> <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">]</span>
-            <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span><span class="p">)):</span>
-                <span class="n">distance_km</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span><span class="n">given</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-            <span class="k">else</span><span class="p">:</span>
-                <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">given</span>
-            <span class="n">lon</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span>
-            <span class="n">spacing</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span> <span class="k">if</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="k">else</span> <span class="mf">0.0</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">spacing</span><span class="p">),</span> <span class="n">grid_spacing</span><span class="p">,</span> <span class="n">rel_tol</span><span class="o">=</span><span class="mf">1e-6</span><span class="p">):</span>
-                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                    <span class="sa">f</span><span class="s2">"The distance grid for </span><span class="si">{</span><span class="n">time</span><span class="si">}</span><span class="s2"> Ma is at </span><span class="si">{</span><span class="nb">abs</span><span class="p">(</span><span class="n">spacing</span><span class="p">)</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> degrees, not "</span>
-                    <span class="sa">f</span><span class="s2">"grid_spacing (</span><span class="si">{</span><span class="n">grid_spacing</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">): Steps 3 and 4 produce grids on "</span>
-                    <span class="s2">"Step 2's."</span>
-                <span class="p">)</span>
+            <span class="c1"># On Step 2's grid (and NaN where it has no distance), or refused.</span>
+            <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span> <span class="o">=</span> <span class="n">_distance_grid</span><span class="p">(</span>
+                <span class="n">distance_grids</span><span class="p">[</span><span class="n">time</span><span class="p">],</span> <span class="n">time</span><span class="p">,</span> <span class="n">grid_spacing</span>
+            <span class="p">)</span>
             <span class="k">yield</span> <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">time</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">distance_km</span><span class="p">,</span> <span class="kc">None</span>
 
     <span class="k">return</span> <span class="n">skipped</span><span class="p">,</span> <span class="n">iterate</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_step_2_arguments_or_distance_grids</span><span class="p">(</span>
+    <span class="n">distance_grids</span><span class="p">,</span> <span class="n">rotation_model</span><span class="p">,</span> <span class="o">**</span><span class="n">step_2_arguments</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise unless Step 2 can be computed (it has topologies and rotations), or</span>
+<span class="sd">    `distance_grids` is given without the arguments for computing it (`step_2_arguments`,</span>
+<span class="sd">    by name)."""</span>
+    <span class="n">topological_features</span> <span class="o">=</span> <span class="n">step_2_arguments</span><span class="p">[</span><span class="s2">"topological_features"</span><span class="p">]</span>
+    <span class="c1"># (An empty dict is no options, as Step 2 has it.)</span>
+    <span class="n">step_2_arguments</span><span class="p">[</span><span class="s2">"contouring_kwargs"</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">step_2_arguments</span><span class="p">[</span><span class="s2">"contouring_kwargs"</span><span class="p">]</span> <span class="ow">or</span> <span class="kc">None</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">distance_grids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">given</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">step_2_arguments</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">given</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="s1">'is'</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="s1">'are'</span><span class="si">}</span><span class="s2"> for computing "</span>
+                <span class="s2">"Step 2's distance grids, which distance_grids replaces."</span>
+            <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">topological_features</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"topological_features is needed to compute Step 2's distance grids (unless "</span>
+            <span class="s2">"distance_grids gives them)."</span>
+        <span class="p">)</span>
+    <span class="k">elif</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"rotation_model is needed to compute Step 2's distance grids."</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_checked_step_5_arguments</span><span class="p">(</span>
+    <span class="n">rotation_model</span><span class="p">,</span>
+    <span class="o">*</span><span class="p">,</span>
+    <span class="n">times</span><span class="p">,</span>
+    <span class="n">output_directory</span><span class="p">,</span>
+    <span class="n">static_polygon_filename</span><span class="p">,</span>
+    <span class="n">present_day_age_grid_filename</span><span class="p">,</span>
+    <span class="n">pybacktrack_kwargs</span><span class="p">,</span>
+    <span class="n">decimal_places_in_time</span><span class="p">,</span>
+<span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Step 5's prerequisites, checked before Steps 1-4 run: what</span>
+<span class="sd">    generate_paleobathymetry_grids() must be given for it, a usable pyBacktrack, and times</span>
+<span class="sd">    (those of the age grids) that pyBacktrack can be asked for.</span>
+
+<span class="sd">    Returns the spacing of `times`, which is the time increment pyBacktrack is given.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"pybacktrack=True requires output_directory (Step 5 merges the Step 4 "</span>
+            <span class="s2">"grids by reading them back off disk)."</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">static_polygon_filename</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"pybacktrack=True requires static_polygon_filename."</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">present_day_age_grid_filename</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="s2">"pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">rotation_model</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="s2">"pybacktrack=True requires rotation_model to be filename(s), not "</span>
+            <span class="o">+</span> <span class="p">(</span>
+                <span class="s2">"None."</span>
+                <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span>
+                <span class="k">else</span> <span class="s2">"an already-constructed pygplates.RotationModel -- pyBacktrack "</span>
+                <span class="s2">"builds its own rotation model internally and needs the raw file "</span>
+                <span class="s2">"path(s)."</span>
+            <span class="p">)</span>
+        <span class="p">)</span>
+    <span class="c1"># Imported here, not at module level, because pybacktrack is an optional dependency.</span>
+    <span class="c1"># Importing it now is also the check -- finding out it is missing, or too old, after</span>
+    <span class="c1"># Steps 1-4 have run is finding out too late. (Not named `pybacktrack`, so that the</span>
+    <span class="c1"># parameter keeps its value.)</span>
+    <span class="n">pybacktrack_module</span> <span class="o">=</span> <span class="n">_import_pybacktrack</span><span class="p">()</span>
+    <span class="c1"># Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's</span>
+    <span class="c1"># own arguments, other than those Step 5 sets itself from this function's own: the</span>
+    <span class="c1"># rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it</span>
+    <span class="c1"># sets. use_all_cpus may be given, as the most processes Step 5 may use.</span>
+    <span class="n">set_here</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
+        <span class="nb">set</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
+        <span class="o">&amp;</span> <span class="p">(</span>
+            <span class="p">{</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span>
+                    <span class="n">merge_pybacktrack_paleobathymetry</span>
+                <span class="p">)</span><span class="o">.</span><span class="n">parameters</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                <span class="k">if</span> <span class="n">parameter</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">VAR_KEYWORD</span>
+            <span class="p">}</span>
+            <span class="o">|</span> <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span>
+        <span class="p">)</span>
+        <span class="o">-</span> <span class="p">{</span><span class="s2">"use_all_cpus"</span><span class="p">}</span>
+    <span class="p">)</span>
+    <span class="k">if</span> <span class="n">set_here</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"pybacktrack_kwargs cannot set </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">set_here</span><span class="p">)</span><span class="si">}</span><span class="s2">: Step 5 sets them "</span>
+            <span class="s2">"itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "</span>
+            <span class="s2">"max_memory_usage_in_gb)."</span>
+        <span class="p">)</span>
+    <span class="c1"># And that the rest are pyBacktrack's: a misspelt name is its TypeError otherwise,</span>
+    <span class="c1"># once Step 5 starts.</span>
+    <span class="n">_check_pybacktrack_kwargs</span><span class="p">(</span><span class="n">pybacktrack_module</span><span class="p">,</span> <span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
+    <span class="k">if</span> <span class="n">pybacktrack_kwargs</span> <span class="ow">and</span> <span class="s2">"use_all_cpus"</span> <span class="ow">in</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
+        <span class="n">_pybacktrack_cpus</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">[</span><span class="s2">"use_all_cpus"</span><span class="p">])</span>
+
+    <span class="c1"># pyBacktrack generates output at one increment between two times, rather than at a</span>
+    <span class="c1"># list of times, so the times it is asked for must be describable that way.</span>
+    <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="n">uniform_time_step</span><span class="p">(</span><span class="n">times</span><span class="p">)</span>
+    <span class="c1"># And it generates them again, from the first of each of its calls: they must come</span>
+    <span class="c1"># out with the names Step 4 writes its grids under, or Step 5 would look for grids</span>
+    <span class="c1"># that are not there.</span>
+    <span class="n">_check_pybacktrack_times</span><span class="p">(</span>
+        <span class="nb">sorted</span><span class="p">(</span><span class="n">times</span><span class="p">),</span>
+        <span class="n">pybacktrack_time_step</span><span class="p">,</span>
+        <span class="n">resolve_decimal_places_in_time</span><span class="p">(</span>
+            <span class="n">decimal_places_in_time</span><span class="p">,</span> <span class="n">DEFAULT_DECIMAL_PLACES_IN_TIME</span>
+        <span class="p">),</span>
+    <span class="p">)</span>
+    <span class="c1"># pyBacktrack's grid of points is global, and its ocean is where this grid has an age.</span>
+    <span class="n">_check_present_day_age_grid_is_global</span><span class="p">(</span><span class="n">present_day_age_grid_filename</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">pybacktrack_time_step</span>
 
 
 <div class="viewcode-block" id="generate_paleobathymetry_grids">
@@ -265,20 +395,31 @@
 <span class="sd">    (:func:`gplately.dutkiewicz_2017_sediment_thickness`, as</span>
 <span class="sd">    :func:`gplately.generate_sediment_thickness_grids` does); Step 1 converts seafloor age to</span>
 <span class="sd">    basement depth (:func:`gplately.age_to_basement_depth`); and Step 4 combines them into</span>
-<span class="sd">    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). If `pybacktrack` is</span>
-<span class="sd">    true, Step 5 additionally merges in pyBacktrack's present-day paleobathymetry (see</span>
-<span class="sd">    :func:`gplately.merge_pybacktrack_paleobathymetry`) to</span>
-<span class="sd">    also cover submerged continental crust and crust that has since subducted.</span>
+<span class="sd">    paleobathymetry (:func:`gplately.add_sediment_to_basement_depth`). Each time's age grid</span>
+<span class="sd">    has the ocean floor of that time, so these cover ocean floor that has since been</span>
+<span class="sd">    subducted. If `pybacktrack` is true, Step 5 additionally merges them with pyBacktrack's</span>
+<span class="sd">    paleobathymetry of the crust that exists today (see</span>
+<span class="sd">    :func:`gplately.merge_pybacktrack_paleobathymetry`), which adds submerged continental</span>
+<span class="sd">    crust, and replaces Step 4's values on ocean floor that survives to the present day.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
-<span class="sd">    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, clamp_distance_km, proximity_feature_types</span>
+<span class="sd">    rotation_model, proximity_features, topological_features, age_grid_filenames_and_times, time_increment, max_reconstruction_time, anchor_plate_id, proximity_feature_types</span>
 <span class="sd">        Passed to :func:`gplately.generate_passive_margin_distance_grids`; see its</span>
 <span class="sd">        docstring. `proximity_features` should be passive-margin continent-ocean-boundary</span>
 <span class="sd">        line segments (not polygons -- see</span>
 <span class="sd">        :func:`gplately.generate_passive_margin_distance_grids` for why), and default to</span>
 <span class="sd">        :data:`gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME`. `topological_features` is</span>
 <span class="sd">        needed unless `distance_grids` is given (and `rotation_model` only for Step 5).</span>
+<span class="sd">    clamp_distance_km : float or None, default: 3000.0</span>
+<span class="sd">        Step 2 clamps mean distances above this (km) to it, in the distance grids it</span>
+<span class="sd">        computes (and writes); ``None`` does not clamp them. Passed to</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids`, and to nothing else: Step 3</span>
+<span class="sd">        has a limit of its own, the ``max_distance_km`` of</span>
+<span class="sd">        :func:`gplately.dutkiewicz_2017_sediment_thickness` (3000 km, the greatest distance</span>
+<span class="sd">        its relationship was fitted over), which holds whatever this is, and which</span>
+<span class="sd">        `sediment_thickness_kwargs` can change. Not used with `distance_grids`, which are</span>
+<span class="sd">        taken as they are.</span>
 <span class="sd">    grid_spacing : float, default: 0.1</span>
 <span class="sd">        Spacing (degrees) of every grid this produces: Steps 1-4's, and Step 5's. The</span>
 <span class="sd">        default is that of the age grids GPlately generates and its plate models provide. It</span>
@@ -314,7 +455,9 @@
 <span class="sd">    sediment_thickness_kwargs : dict, optional</span>
 <span class="sd">        Extra keyword arguments passed to</span>
 <span class="sd">        :func:`gplately.dutkiewicz_2017_sediment_thickness` in Step 3, e.g. to override the</span>
-<span class="sd">        default Dutkiewicz et al. (2017) constants.</span>
+<span class="sd">        default Dutkiewicz et al. (2017) constants, or its ``max_distance_km`` (the greatest</span>
+<span class="sd">        distance it predicts sediment thickness for: a greater one is taken as that). They</span>
+<span class="sd">        are checked before Step 2 runs.</span>
 <span class="sd">    continent_obstacle_features, plate_boundary_obstacle_feature_types, shortest_path_grid_subdivision_depth</span>
 <span class="sd">        Passed to :func:`gplately.generate_passive_margin_distance_grids` (Step 2). If</span>
 <span class="sd">        `continent_obstacle_features` is given, distances are routed *around* continents</span>
@@ -345,13 +488,17 @@
 <span class="sd">        is by far the slowest step, except Step 5): what</span>
 <span class="sd">        :func:`gplately.generate_passive_margin_distance_grids` returns, mapping each time to a</span>
 <span class="sd">        ``(lon, lat, distance_km)`` tuple or to a distance grid's filename (read when its</span>
-<span class="sd">        time comes). They must be at `grid_spacing`. An age grid whose time has none is</span>
+<span class="sd">        time comes). They must be on the grid Step 2 produces at `grid_spacing`: longitudes</span>
+<span class="sd">        from -180 to 180 and latitudes from -90 to 90 (south first), both ends included. Any</span>
+<span class="sd">        other (north-up, regional or pixel-registered) is refused, since the grids made from</span>
+<span class="sd">        it are written as that grid. An age grid whose time has none is</span>
 <span class="sd">        skipped, as Step 2 skips one with no ocean points; none for any of them is an</span>
 <span class="sd">        error. Step 2's own parameters are not used: giving `proximity_features`,</span>
 <span class="sd">        `topological_features`, `proximity_feature_types`, `max_reconstruction_time`, the</span>
 <span class="sd">        obstacles, `continent_polygon_features` or `contouring_kwargs` too is an error, and</span>
-<span class="sd">        `internal_grid_spacing`, `time_increment`, `shortest_path_grid_subdivision_depth`</span>
-<span class="sd">        and `contours_as_obstacles` are ignored.</span>
+<span class="sd">        `internal_grid_spacing`, `time_increment`, `clamp_distance_km`,</span>
+<span class="sd">        `shortest_path_grid_subdivision_depth` and `contours_as_obstacles` are ignored (the</span>
+<span class="sd">        distances are used as given, clamped or not).</span>
 <span class="sd">    pybacktrack : bool, default: False</span>
 <span class="sd">        If true, additionally run Step 5 (requires the optional `pybacktrack` package, 1.5</span>
 <span class="sd">        or later, plus `output_directory`, `static_polygon_filename` and</span>
@@ -363,10 +510,10 @@
 <span class="sd">        pyBacktrack then regenerates those times from that increment, so they have to</span>
 <span class="sd">        survive the round trip through `decimal_places_in_time`. They will unless the chosen</span>
 <span class="sd">        precision falls exactly at the step's own rounding boundary -- times</span>
-<span class="sd">        ``[0, 0.15, 0.3, 0.45]`` at one decimal place, for instance, where Step 4 writes</span>
-<span class="sd">        ``_0.5Ma.nc`` and pyBacktrack looks for ``_0.4Ma.nc``. Give the times one more</span>
-<span class="sd">        decimal place than the step needs and the question does not arise. The failure is</span>
-<span class="sd">        loud, not silent: Step 5 stops on the missing file.</span>
+<span class="sd">        ``[0, 0.15, 0.3, 0.45]`` at one decimal place, for instance, where Step 4 would</span>
+<span class="sd">        write ``_0.5Ma.nc`` and pyBacktrack look for ``_0.4Ma.nc``. That is refused before</span>
+<span class="sd">        any step runs (a `ValueError`): give the times one more decimal place than the step</span>
+<span class="sd">        needs and the question does not arise.</span>
 
 <span class="sd">        Step 5 uses at most as many processes as `nprocs` allows, as Step 2 does, unless</span>
 <span class="sd">        `pybacktrack_kwargs` sets ``use_all_cpus`` (``True`` for every CPU, or a number, a</span>
@@ -383,7 +530,9 @@
 <span class="sd">        `pybacktrack` is true.</span>
 <span class="sd">    present_day_age_grid_filename : str, optional</span>
 <span class="sd">        The seafloor-age grid at 0 Ma, for Step 5 (regardless of the times being computed --</span>
-<span class="sd">        pyBacktrack backtracks from the present day); required if `pybacktrack` is true.</span>
+<span class="sd">        pyBacktrack backtracks from the present day); required if `pybacktrack` is true. It</span>
+<span class="sd">        must be global, as the other age grids must (see</span>
+<span class="sd">        :func:`gplately.generate_passive_margin_distance_grids`).</span>
 <span class="sd">    return_grids : bool, default: True</span>
 <span class="sd">        Whether to return the paleobathymetry grids. ``False`` returns each grid's filename</span>
 <span class="sd">        instead, and keeps no grid once it is written, so it needs `output_directory`. Use</span>
@@ -416,6 +565,10 @@
 <span class="sd">        4's output even when `pybacktrack` is true (Step 5's merged grids are written to</span>
 <span class="sd">        ``&lt;output_directory&gt;/PaleobathymetryPyBacktrack/`` but not re-loaded into the</span>
 <span class="sd">        returned dict, to avoid a second, potentially large, disk read).</span>
+
+<span class="sd">        The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those</span>
+<span class="sd">        pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the</span>
+<span class="sd">        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180.</span>
 <span class="sd">    """</span>
     <span class="n">distance_output_dir</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"Distances"</span><span class="p">)</span> <span class="k">if</span> <span class="n">output_directory</span> <span class="k">else</span> <span class="kc">None</span>
@@ -426,31 +579,18 @@
         <span class="k">else</span> <span class="kc">None</span>
     <span class="p">)</span>
 
-    <span class="n">step_2_arguments</span> <span class="o">=</span> <span class="p">{</span>
-        <span class="s2">"proximity_features"</span><span class="p">:</span> <span class="n">proximity_features</span><span class="p">,</span>
-        <span class="s2">"continent_polygon_features"</span><span class="p">:</span> <span class="n">continent_polygon_features</span><span class="p">,</span>
-        <span class="c1"># (An empty dict is no options, as Step 2 has it.)</span>
-        <span class="s2">"contouring_kwargs"</span><span class="p">:</span> <span class="n">contouring_kwargs</span> <span class="ow">or</span> <span class="kc">None</span><span class="p">,</span>
-        <span class="s2">"topological_features"</span><span class="p">:</span> <span class="n">topological_features</span><span class="p">,</span>
-        <span class="s2">"proximity_feature_types"</span><span class="p">:</span> <span class="n">proximity_feature_types</span><span class="p">,</span>
-        <span class="s2">"max_reconstruction_time"</span><span class="p">:</span> <span class="n">max_reconstruction_time</span><span class="p">,</span>
-        <span class="s2">"continent_obstacle_features"</span><span class="p">:</span> <span class="n">continent_obstacle_features</span><span class="p">,</span>
-        <span class="s2">"plate_boundary_obstacle_feature_types"</span><span class="p">:</span> <span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
-    <span class="p">}</span>
-    <span class="k">if</span> <span class="n">distance_grids</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="n">given</span> <span class="o">=</span> <span class="p">[</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">step_2_arguments</span><span class="o">.</span><span class="n">items</span><span class="p">()</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">]</span>
-        <span class="k">if</span> <span class="n">given</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="s1">'is'</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="nb">len</span><span class="p">(</span><span class="n">given</span><span class="p">)</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="mi">1</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="s1">'are'</span><span class="si">}</span><span class="s2"> for computing "</span>
-                <span class="s2">"Step 2's distance grids, which distance_grids replaces."</span>
-            <span class="p">)</span>
-    <span class="k">elif</span> <span class="n">topological_features</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-            <span class="s2">"topological_features is needed to compute Step 2's distance grids (unless "</span>
-            <span class="s2">"distance_grids gives them)."</span>
-        <span class="p">)</span>
-    <span class="k">elif</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"rotation_model is needed to compute Step 2's distance grids."</span><span class="p">)</span>
+    <span class="n">_check_step_2_arguments_or_distance_grids</span><span class="p">(</span>
+        <span class="n">distance_grids</span><span class="p">,</span>
+        <span class="n">rotation_model</span><span class="p">,</span>
+        <span class="n">proximity_features</span><span class="o">=</span><span class="n">proximity_features</span><span class="p">,</span>
+        <span class="n">continent_polygon_features</span><span class="o">=</span><span class="n">continent_polygon_features</span><span class="p">,</span>
+        <span class="n">contouring_kwargs</span><span class="o">=</span><span class="n">contouring_kwargs</span><span class="p">,</span>
+        <span class="n">topological_features</span><span class="o">=</span><span class="n">topological_features</span><span class="p">,</span>
+        <span class="n">proximity_feature_types</span><span class="o">=</span><span class="n">proximity_feature_types</span><span class="p">,</span>
+        <span class="n">max_reconstruction_time</span><span class="o">=</span><span class="n">max_reconstruction_time</span><span class="p">,</span>
+        <span class="n">continent_obstacle_features</span><span class="o">=</span><span class="n">continent_obstacle_features</span><span class="p">,</span>
+        <span class="n">plate_boundary_obstacle_feature_types</span><span class="o">=</span><span class="n">plate_boundary_obstacle_feature_types</span><span class="p">,</span>
+    <span class="p">)</span>
     <span class="c1"># Step 2's own default unless given.</span>
     <span class="n">distance_grid_kwargs</span> <span class="o">=</span> <span class="p">{}</span>
     <span class="k">if</span> <span class="n">plate_boundary_obstacle_feature_types</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
@@ -465,6 +605,10 @@
             <span class="s2">"return_grids=False needs output_directory: otherwise the grids would be neither "</span>
             <span class="s2">"kept nor written."</span>
         <span class="p">)</span>
+    <span class="c1"># Step 2 checks these when it runs. Checked here for when it does not (with</span>
+    <span class="c1"># distance_grids), and Step 5 would otherwise be the first to: after Steps 1-4.</span>
+    <span class="n">resolve_nprocs</span><span class="p">(</span><span class="n">nprocs</span><span class="p">)</span>
+    <span class="n">check_max_memory_usage_in_gb</span><span class="p">(</span><span class="n">max_memory_usage_in_gb</span><span class="p">)</span>
 
     <span class="c1"># Probed now, and the result thrown away, so that an unusable model name or an</span>
     <span class="c1"># unreadable lookup table is reported before Step 2 runs rather than from Step 4 at the</span>
@@ -472,72 +616,25 @@
     <span class="n">age_to_basement_depth</span><span class="p">(</span>
         <span class="mf">0.0</span><span class="p">,</span> <span class="n">model</span><span class="o">=</span><span class="n">age_depth_model</span><span class="p">,</span> <span class="n">richards_table_filename</span><span class="o">=</span><span class="n">richards_table_filename</span>
     <span class="p">)</span>
+    <span class="c1"># Step 3's arguments likewise: a misspelt name, or too few coefficients, would otherwise</span>
+    <span class="c1"># be reported when Step 2 hands over its first grid. (Step 3 has its own distance limit:</span>
+    <span class="c1"># clamp_distance_km is Step 2's, and clamps the distance grids only.)</span>
+    <span class="n">sediment_thickness_grid_kwargs</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">sediment_thickness_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
+    <span class="n">dutkiewicz_2017_sediment_thickness</span><span class="p">(</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="o">**</span><span class="n">sediment_thickness_grid_kwargs</span><span class="p">)</span>
 
     <span class="c1"># Every Step 5 prerequisite is checked here rather than at the Step 5 call at the end</span>
     <span class="c1"># of this function, so that a request Step 5 cannot satisfy is rejected before Steps</span>
     <span class="c1"># 1-4 spend hours producing grids it will not be able to merge.</span>
     <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="kc">None</span>
     <span class="k">if</span> <span class="n">pybacktrack</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">output_directory</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"pybacktrack=True requires output_directory (Step 5 merges the Step 4 "</span>
-                <span class="s2">"grids by reading them back off disk)."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">static_polygon_filename</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"pybacktrack=True requires static_polygon_filename."</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">present_day_age_grid_filename</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="s2">"pybacktrack=True requires present_day_age_grid_filename (the age grid at 0 Ma)."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span>
-            <span class="n">rotation_model</span><span class="p">,</span> <span class="n">pygplates</span><span class="o">.</span><span class="n">RotationModel</span>
-        <span class="p">):</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="s2">"pybacktrack=True requires rotation_model to be filename(s), not "</span>
-                <span class="o">+</span> <span class="p">(</span>
-                    <span class="s2">"None."</span>
-                    <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span>
-                    <span class="k">else</span> <span class="s2">"an already-constructed pygplates.RotationModel -- pyBacktrack "</span>
-                    <span class="s2">"builds its own rotation model internally and needs the raw file "</span>
-                    <span class="s2">"path(s)."</span>
-                <span class="p">)</span>
-            <span class="p">)</span>
-        <span class="c1"># Imported here, not at module level, because pybacktrack is an optional dependency.</span>
-        <span class="c1"># Importing it now is also the check -- finding out it is missing, or too old, after</span>
-        <span class="c1"># Steps 1-4 have run is finding out too late. The module it returns is not kept, so</span>
-        <span class="c1"># the `pybacktrack` parameter keeps its value.</span>
-        <span class="n">_import_pybacktrack</span><span class="p">()</span>
-        <span class="c1"># Checked now rather than when Step 5 starts. pybacktrack_kwargs is for pyBacktrack's</span>
-        <span class="c1"># own arguments, other than those Step 5 sets itself from this function's own: the</span>
-        <span class="c1"># rest of merge_pybacktrack_paleobathymetry()'s, and the pyBacktrack arguments it</span>
-        <span class="c1"># sets. use_all_cpus may be given, as the most processes Step 5 may use.</span>
-        <span class="n">set_here</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span>
-            <span class="nb">set</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
-            <span class="o">&amp;</span> <span class="p">(</span>
-                <span class="p">{</span>
-                    <span class="n">name</span>
-                    <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">parameter</span> <span class="ow">in</span> <span class="n">inspect</span><span class="o">.</span><span class="n">signature</span><span class="p">(</span>
-                        <span class="n">merge_pybacktrack_paleobathymetry</span>
-                    <span class="p">)</span><span class="o">.</span><span class="n">parameters</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
-                    <span class="k">if</span> <span class="n">parameter</span><span class="o">.</span><span class="n">kind</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">inspect</span><span class="o">.</span><span class="n">Parameter</span><span class="o">.</span><span class="n">VAR_KEYWORD</span>
-                <span class="p">}</span>
-                <span class="o">|</span> <span class="n">_PYBACKTRACK_ARGUMENTS_SET_HERE</span>
-            <span class="p">)</span>
-            <span class="o">-</span> <span class="p">{</span><span class="s2">"use_all_cpus"</span><span class="p">}</span>
-        <span class="p">)</span>
-        <span class="k">if</span> <span class="n">set_here</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"pybacktrack_kwargs cannot set </span><span class="si">{</span><span class="s1">', '</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">set_here</span><span class="p">)</span><span class="si">}</span><span class="s2">: Step 5 sets them "</span>
-                <span class="s2">"itself, from generate_paleobathymetry_grids()'s own parameters (its memory limit is "</span>
-                <span class="s2">"max_memory_usage_in_gb)."</span>
-            <span class="p">)</span>
-        <span class="k">if</span> <span class="n">pybacktrack_kwargs</span> <span class="ow">and</span> <span class="s2">"use_all_cpus"</span> <span class="ow">in</span> <span class="n">pybacktrack_kwargs</span><span class="p">:</span>
-            <span class="n">_pybacktrack_cpus</span><span class="p">(</span><span class="n">pybacktrack_kwargs</span><span class="p">[</span><span class="s2">"use_all_cpus"</span><span class="p">])</span>
-
-        <span class="c1"># pyBacktrack generates output at one increment between two times, rather than at a</span>
-        <span class="c1"># list of times, so the times it is asked for must be describable that way.</span>
-        <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="n">uniform_time_step</span><span class="p">(</span>
-            <span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">]</span>
+        <span class="n">pybacktrack_time_step</span> <span class="o">=</span> <span class="n">_checked_step_5_arguments</span><span class="p">(</span>
+            <span class="n">rotation_model</span><span class="p">,</span>
+            <span class="n">times</span><span class="o">=</span><span class="p">[</span><span class="n">time</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">time</span> <span class="ow">in</span> <span class="n">age_grid_filenames_and_times</span><span class="p">],</span>
+            <span class="n">output_directory</span><span class="o">=</span><span class="n">output_directory</span><span class="p">,</span>
+            <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>
+            <span class="n">present_day_age_grid_filename</span><span class="o">=</span><span class="n">present_day_age_grid_filename</span><span class="p">,</span>
+            <span class="n">pybacktrack_kwargs</span><span class="o">=</span><span class="n">pybacktrack_kwargs</span><span class="p">,</span>
+            <span class="n">decimal_places_in_time</span><span class="o">=</span><span class="n">decimal_places_in_time</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="c1"># Forward the caller's value unresolved to each step, so that when it is None each</span>
@@ -606,12 +703,6 @@
             <span class="n">skipped</span><span class="p">,</span>
         <span class="p">)</span>
 
-    <span class="c1"># clamp_distance_km is the default for max_distance_km, but an explicit</span>
-    <span class="c1"># sediment_thickness_kwargs["max_distance_km"] (a documented override) must win rather</span>
-    <span class="c1"># than colliding with it as a duplicate keyword argument.</span>
-    <span class="n">sediment_thickness_grid_kwargs</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"max_distance_km"</span><span class="p">:</span> <span class="n">clamp_distance_km</span><span class="p">}</span>
-    <span class="n">sediment_thickness_grid_kwargs</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">sediment_thickness_kwargs</span> <span class="ow">or</span> <span class="p">{})</span>
-
     <span class="k">if</span> <span class="n">sediment_thickness_output_dir</span><span class="p">:</span>
         <span class="n">os</span><span class="o">.</span><span class="n">makedirs</span><span class="p">(</span><span class="n">sediment_thickness_output_dir</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
     <span class="k">if</span> <span class="n">output_directory</span><span class="p">:</span>
@@ -679,11 +770,15 @@
         <span class="n">step_5_kwargs</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"use_all_cpus"</span><span class="p">,</span> <span class="n">nprocs</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">times</span><span class="p">:</span>
             <span class="n">merge_pybacktrack_paleobathymetry</span><span class="p">(</span>
+                <span class="c1"># (The directories as they are, whatever characters they have: only the</span>
+                <span class="c1"># filenames are templates.)</span>
                 <span class="n">output_file_prefix</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                    <span class="n">pybacktrack_output_dir</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
+                    <span class="n">_literal_in_template</span><span class="p">(</span><span class="n">pybacktrack_output_dir</span><span class="p">),</span>
+                    <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span><span class="p">,</span>
                 <span class="p">),</span>
                 <span class="n">merge_paleobathymetry_filename_format</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span>
-                    <span class="n">output_directory</span><span class="p">,</span> <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span>
+                    <span class="n">_literal_in_template</span><span class="p">(</span><span class="n">output_directory</span><span class="p">),</span>
+                    <span class="s2">"paleobathymetry_$</span><span class="si">{time}</span><span class="s2">Ma.nc"</span><span class="p">,</span>
                 <span class="p">),</span>
                 <span class="n">rotation_filenames</span><span class="o">=</span><span class="n">rotation_model</span><span class="p">,</span>
                 <span class="n">static_polygon_filename</span><span class="o">=</span><span class="n">static_polygon_filename</span><span class="p">,</span>

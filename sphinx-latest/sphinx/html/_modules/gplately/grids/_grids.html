@@ -193,6 +193,8 @@
 <span class="w">    </span><span class="sd">"""realigns grid to -180/180 and flips the array if the latitudinal coordinates are decreasing."""</span>
     <span class="n">lons</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lons</span><span class="p">)</span>
     <span class="n">lats</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lats</span><span class="p">)</span>
+    <span class="c1"># A masked array keeps its mask (np.hstack would drop it, leaving what is under it).</span>
+    <span class="n">hstack</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">hstack</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">array</span><span class="p">)</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span>
 
     <span class="c1"># There must not be any duplicate longitudes or duplicate latitudes.</span>
     <span class="n">lon_differences</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">lons</span><span class="p">)</span>
@@ -225,7 +227,7 @@
             <span class="n">mask_lon_wrap</span> <span class="o">=</span> <span class="n">mask_lon_gt_180</span>
 
         <span class="c1"># Wrap (180, 360) to (-180, 0).</span>
-        <span class="n">array</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="n">array</span><span class="p">[:,</span> <span class="n">mask_lon_wrap</span><span class="p">],</span> <span class="n">array</span><span class="p">[:,</span> <span class="o">~</span><span class="n">mask_lon_gt_180</span><span class="p">]])</span>
+        <span class="n">array</span> <span class="o">=</span> <span class="n">hstack</span><span class="p">([</span><span class="n">array</span><span class="p">[:,</span> <span class="n">mask_lon_wrap</span><span class="p">],</span> <span class="n">array</span><span class="p">[:,</span> <span class="o">~</span><span class="n">mask_lon_gt_180</span><span class="p">]])</span>
         <span class="n">lons</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="n">lons</span><span class="p">[</span><span class="n">mask_lon_wrap</span><span class="p">]</span> <span class="o">-</span> <span class="mf">360.0</span><span class="p">,</span> <span class="n">lons</span><span class="p">[</span><span class="o">~</span><span class="n">mask_lon_gt_180</span><span class="p">]])</span>
 
         <span class="c1"># If the input grid crossed the dateline (180) then create a matching column at -180 so that the output wraps -180-&gt;180 properly.</span>
@@ -234,18 +236,29 @@
         <span class="k">if</span> <span class="n">lons</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">lons</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="mf">180.0</span><span class="p">):</span>
                 <span class="c1"># There's a longitude at 180, so duplicate it at -180.</span>
-                <span class="n">array</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="n">array</span><span class="p">[:,</span> <span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]],</span> <span class="n">array</span><span class="p">])</span>
+                <span class="n">array</span> <span class="o">=</span> <span class="n">hstack</span><span class="p">([</span><span class="n">array</span><span class="p">[:,</span> <span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]],</span> <span class="n">array</span><span class="p">])</span>
                 <span class="n">lons</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="o">-</span><span class="mf">180.0</span><span class="p">,</span> <span class="n">lons</span><span class="p">])</span>
             <span class="k">else</span><span class="p">:</span>
                 <span class="c1"># There's no longitude at 180, so interpolate at 180 and insert at -180.</span>
                 <span class="c1">#</span>
                 <span class="c1"># The 360.0 accounts for the fact that lons[0] was wrapped above.</span>
                 <span class="n">interp_180_weight</span> <span class="o">=</span> <span class="p">(</span><span class="mf">180.0</span> <span class="o">-</span> <span class="n">lons</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="mf">360.0</span> <span class="o">-</span> <span class="p">(</span><span class="n">lons</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">lons</span><span class="p">[</span><span class="mi">0</span><span class="p">]))</span>
-                <span class="n">interp_180_column</span> <span class="o">=</span> <span class="p">(</span>
-                    <span class="n">array</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">interp_180_weight</span><span class="p">)</span>
-                    <span class="o">+</span> <span class="n">array</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">interp_180_weight</span>
-                <span class="p">)</span>
-                <span class="n">array</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="n">interp_180_column</span><span class="p">[:,</span> <span class="n">np</span><span class="o">.</span><span class="n">newaxis</span><span class="p">],</span> <span class="n">array</span><span class="p">])</span>
+                <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">array</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">floating</span><span class="p">):</span>
+                    <span class="c1"># No value where either neighbour has none: on the plain data, with NaN</span>
+                    <span class="c1"># for the missing values. (Masked arithmetic leaves the first</span>
+                    <span class="c1"># neighbour's share under the mask: half its value, as data.)</span>
+                    <span class="n">interp_180_column</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">filled</span><span class="p">(</span><span class="n">array</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">interp_180_weight</span><span class="p">)</span>
+                        <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">filled</span><span class="p">(</span><span class="n">array</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span> <span class="o">*</span> <span class="n">interp_180_weight</span>
+                    <span class="p">)</span>
+                    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">array</span><span class="p">):</span>
+                        <span class="n">interp_180_column</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">masked_invalid</span><span class="p">(</span><span class="n">interp_180_column</span><span class="p">)</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="n">interp_180_column</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">array</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">-</span> <span class="n">interp_180_weight</span><span class="p">)</span>
+                        <span class="o">+</span> <span class="n">array</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="n">interp_180_weight</span>
+                    <span class="p">)</span>
+                <span class="n">array</span> <span class="o">=</span> <span class="n">hstack</span><span class="p">([</span><span class="n">interp_180_column</span><span class="p">[:,</span> <span class="n">np</span><span class="o">.</span><span class="n">newaxis</span><span class="p">],</span> <span class="n">array</span><span class="p">])</span>
                 <span class="n">lons</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hstack</span><span class="p">([</span><span class="o">-</span><span class="mf">180.0</span><span class="p">,</span> <span class="n">lons</span><span class="p">])</span>
 
     <span class="k">return</span> <span class="n">array</span><span class="p">,</span> <span class="n">lons</span><span class="p">,</span> <span class="n">lats</span>
@@ -319,6 +332,47 @@
     <span class="k">return</span> <span class="n">_adjust_extent_for_origin</span><span class="p">(</span><span class="n">extent</span><span class="p">,</span> <span class="n">origin</span><span class="p">)</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">labels</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">labels</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">label</span>
+    <span class="k">return</span> <span class="kc">None</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_with_capitalised_and_upper_case</span><span class="p">(</span><span class="n">labels</span><span class="p">):</span>
+    <span class="k">return</span> <span class="p">(</span>
+        <span class="n">labels</span>
+        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">capitalize</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">labels</span><span class="p">]</span>
+        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">labels</span><span class="p">]</span>
+    <span class="p">)</span>
+
+
+<span class="c1"># The names a netCDF grid's coordinate variables go by.</span>
+<span class="n">_LONGITUDE_LABELS</span> <span class="o">=</span> <span class="n">_with_capitalised_and_upper_case</span><span class="p">(</span>
+    <span class="p">[</span><span class="s2">"lon"</span><span class="p">,</span> <span class="s2">"lons"</span><span class="p">,</span> <span class="s2">"longitude"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">,</span> <span class="s2">"east"</span><span class="p">,</span> <span class="s2">"easting"</span><span class="p">,</span> <span class="s2">"eastings"</span><span class="p">]</span>
+<span class="p">)</span>
+<span class="n">_LATITUDE_LABELS</span> <span class="o">=</span> <span class="n">_with_capitalised_and_upper_case</span><span class="p">(</span>
+    <span class="p">[</span><span class="s2">"lat"</span><span class="p">,</span> <span class="s2">"lats"</span><span class="p">,</span> <span class="s2">"latitude"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"north"</span><span class="p">,</span> <span class="s2">"northing"</span><span class="p">,</span> <span class="s2">"northings"</span><span class="p">]</span>
+<span class="p">)</span>
+<span class="c1"># And the names of its data variable.</span>
+<span class="n">_Z_LABELS</span> <span class="o">=</span> <span class="n">_with_capitalised_and_upper_case</span><span class="p">(</span>
+    <span class="p">[</span><span class="s2">"z"</span><span class="p">,</span> <span class="s2">"data"</span><span class="p">,</span> <span class="s2">"values"</span><span class="p">,</span> <span class="s2">"Band1"</span><span class="p">,</span> <span class="s2">"__xarray_dataarray_variable__"</span><span class="p">]</span>
+<span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_netcdf_coordinate_names</span><span class="p">(</span><span class="n">cdf</span><span class="p">,</span> <span class="n">x_dimension_name</span><span class="o">=</span><span class="s2">""</span><span class="p">,</span> <span class="n">y_dimension_name</span><span class="o">=</span><span class="s2">""</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The names of the longitude and latitude variables of an open netCDF grid: those given,</span>
+<span class="sd">    or else the first of the common names it has."""</span>
+    <span class="n">keys</span> <span class="o">=</span> <span class="n">cdf</span><span class="o">.</span><span class="n">variables</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span>
+    <span class="n">key_lon</span> <span class="o">=</span> <span class="n">x_dimension_name</span> <span class="ow">or</span> <span class="n">_find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">_LONGITUDE_LABELS</span><span class="p">)</span>
+    <span class="n">key_lat</span> <span class="o">=</span> <span class="n">y_dimension_name</span> <span class="ow">or</span> <span class="n">_find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">_LATITUDE_LABELS</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">key_lon</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">key_lat</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are </span><span class="si">{</span><span class="n">cdf</span><span class="o">.</span><span class="n">dimensions</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">key_lon</span><span class="p">,</span> <span class="n">key_lat</span>
+
+
 <span class="k">def</span><span class="w"> </span><span class="nf">read_netcdf_grid</span><span class="p">(</span>
     <span class="n">filename</span><span class="p">,</span>
     <span class="n">return_grids</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
@@ -358,40 +412,16 @@
 <span class="sd">    -------</span>
 <span class="sd">    grid_z : `MaskedArray`_</span>
 <span class="sd">        A `MaskedArray`_ object containing the grid data. The longitudes are re-aligned between -180 and 180 degrees.</span>
+<span class="sd">        Missing values of floating-point data are NaN, as well as masked where the file has</span>
+<span class="sd">        a fill value for them: ``np.asarray(grid_z)`` has NaN there (not the file's fill</span>
+<span class="sd">        value), and so has ``grid_z.filled()``. (A grid that is resampled or resized is a</span>
+<span class="sd">        plain array, with NaN for them.)</span>
 <span class="sd">    lon, lat : `MaskedArray`_</span>
 <span class="sd">        When ``return_grids`` is ``True``, return two additional `MaskedArray`_ objects containing the longitudes and latitudes of the grid data.</span>
 
 
 <span class="sd">    .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html</span>
 <span class="sd">    """</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">labels</span><span class="p">):</span>
-        <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">labels</span><span class="p">:</span>
-            <span class="k">if</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">:</span>
-                <span class="k">return</span> <span class="n">label</span>
-        <span class="k">return</span> <span class="kc">None</span>
-
-    <span class="c1"># possible permutations of lon/lat/z</span>
-    <span class="n">label_lon</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"lon"</span><span class="p">,</span> <span class="s2">"lons"</span><span class="p">,</span> <span class="s2">"longitude"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">,</span> <span class="s2">"east"</span><span class="p">,</span> <span class="s2">"easting"</span><span class="p">,</span> <span class="s2">"eastings"</span><span class="p">]</span>
-    <span class="n">label_lat</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"lat"</span><span class="p">,</span> <span class="s2">"lats"</span><span class="p">,</span> <span class="s2">"latitude"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"north"</span><span class="p">,</span> <span class="s2">"northing"</span><span class="p">,</span> <span class="s2">"northings"</span><span class="p">]</span>
-    <span class="n">label_z</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"z"</span><span class="p">,</span> <span class="s2">"data"</span><span class="p">,</span> <span class="s2">"values"</span><span class="p">,</span> <span class="s2">"Band1"</span><span class="p">,</span> <span class="s2">"__xarray_dataarray_variable__"</span><span class="p">]</span>
-
-    <span class="c1"># add capitalise and upper case permutations</span>
-    <span class="n">label_lon</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">label_lon</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">capitalize</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_lon</span><span class="p">]</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_lon</span><span class="p">]</span>
-    <span class="p">)</span>
-    <span class="n">label_lat</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">label_lat</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">capitalize</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_lat</span><span class="p">]</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_lat</span><span class="p">]</span>
-    <span class="p">)</span>
-    <span class="n">label_z</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="n">label_z</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">capitalize</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_z</span><span class="p">]</span>
-        <span class="o">+</span> <span class="p">[</span><span class="n">label</span><span class="o">.</span><span class="n">upper</span><span class="p">()</span> <span class="k">for</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">label_z</span><span class="p">]</span>
-    <span class="p">)</span>
 
     <span class="c1"># open netCDF file and re-align from -180, 180 degrees</span>
     <span class="k">with</span> <span class="n">netCDF4</span><span class="o">.</span><span class="n">Dataset</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">)</span> <span class="k">as</span> <span class="n">cdf</span><span class="p">:</span>
@@ -401,20 +431,10 @@
         <span class="k">if</span> <span class="n">data_variable_name</span><span class="p">:</span>
             <span class="n">key_z</span> <span class="o">=</span> <span class="n">data_variable_name</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">key_z</span> <span class="o">=</span> <span class="n">find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">label_z</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">x_dimension_name</span><span class="p">:</span>
-            <span class="n">key_lon</span> <span class="o">=</span> <span class="n">x_dimension_name</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">key_lon</span> <span class="o">=</span> <span class="n">find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">label_lon</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">y_dimension_name</span><span class="p">:</span>
-            <span class="n">key_lat</span> <span class="o">=</span> <span class="n">y_dimension_name</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">key_lat</span> <span class="o">=</span> <span class="n">find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">label_lat</span><span class="p">)</span>
-
-        <span class="k">if</span> <span class="n">key_lon</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">key_lat</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are </span><span class="si">{</span><span class="n">cdf</span><span class="o">.</span><span class="n">dimensions</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span><span class="si">}</span><span class="s2">"</span>
-            <span class="p">)</span>
+            <span class="n">key_z</span> <span class="o">=</span> <span class="n">_find_label</span><span class="p">(</span><span class="n">keys</span><span class="p">,</span> <span class="n">_Z_LABELS</span><span class="p">)</span>
+        <span class="n">key_lon</span><span class="p">,</span> <span class="n">key_lat</span> <span class="o">=</span> <span class="n">_netcdf_coordinate_names</span><span class="p">(</span>
+            <span class="n">cdf</span><span class="p">,</span> <span class="n">x_dimension_name</span><span class="p">,</span> <span class="n">y_dimension_name</span>
+        <span class="p">)</span>
 
         <span class="k">if</span> <span class="n">key_z</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">key_z</span> <span class="o">=</span> <span class="n">_guess_data_variable_name</span><span class="p">(</span><span class="n">cdf</span><span class="p">,</span> <span class="n">key_lon</span><span class="p">,</span> <span class="n">key_lat</span><span class="p">)</span>
@@ -444,6 +464,15 @@
             <span class="k">elif</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">cdf</span><span class="p">[</span><span class="n">key_z</span><span class="p">],</span> <span class="s2">"_FillValue"</span><span class="p">):</span>
                 <span class="n">fill_value</span> <span class="o">=</span> <span class="n">cdf</span><span class="p">[</span><span class="n">key_z</span><span class="p">]</span><span class="o">.</span><span class="n">_FillValue</span>
                 <span class="n">cdf_grid</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">cdf_grid</span><span class="p">,</span> <span class="n">fill_value</span><span class="p">,</span> <span class="n">rtol</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+            <span class="c1"># A file's missing values come masked (the step above leaves them as they are:</span>
+            <span class="c1"># its comparison is masked there too), with the file's fill value, such as -9999</span>
+            <span class="c1"># or 9.97e36, still in the data under the mask: which is what np.asarray(), and</span>
+            <span class="c1"># so most arithmetic, sees. They are made NaN there, and the mask is kept.</span>
+            <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">cdf_grid</span><span class="p">):</span>
+                <span class="n">missing</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">getmaskarray</span><span class="p">(</span><span class="n">cdf_grid</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">missing</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+                    <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">getdata</span><span class="p">(</span><span class="n">cdf_grid</span><span class="p">)[</span><span class="n">missing</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+                <span class="n">cdf_grid</span><span class="o">.</span><span class="n">fill_value</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
 
         <span class="c1"># convert to boolean array</span>
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">cdf_grid</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">integer</span><span class="p">):</span>
@@ -457,6 +486,10 @@
     <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">cdf_lon</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">180</span><span class="p">:</span>
         <span class="c1"># realign longitudes to -180/180 dateline</span>
         <span class="n">cdf_grid_z</span><span class="p">,</span> <span class="n">cdf_lon</span><span class="p">,</span> <span class="n">cdf_lat</span> <span class="o">=</span> <span class="n">_realign_grid</span><span class="p">(</span><span class="n">cdf_grid</span><span class="p">,</span> <span class="n">cdf_lon</span><span class="p">,</span> <span class="n">cdf_lat</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">cdf_grid_z</span><span class="p">)</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span>
+            <span class="n">cdf_grid_z</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">floating</span>
+        <span class="p">):</span>
+            <span class="n">cdf_grid_z</span><span class="o">.</span><span class="n">fill_value</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
     <span class="k">else</span><span class="p">:</span>
         <span class="n">cdf_grid_z</span> <span class="o">=</span> <span class="n">cdf_grid</span>
 
@@ -833,6 +866,7 @@
     <span class="n">origin</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">return_indices</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="kc">False</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="n">nearest_where_nan</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span> <span class="o">...</span>
 <span class="nd">@overload</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">sample_grid</span><span class="p">(</span>
@@ -844,6 +878,7 @@
     <span class="n">origin</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">return_indices</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="kc">True</span><span class="p">],</span>
+    <span class="n">nearest_where_nan</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">Tuple</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]]:</span> <span class="o">...</span>
 <span class="k">def</span><span class="w"> </span><span class="nf">sample_grid</span><span class="p">(</span>
     <span class="n">lon</span><span class="p">,</span>
@@ -854,9 +889,24 @@
     <span class="n">origin</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
     <span class="o">*</span><span class="p">,</span>
     <span class="n">return_indices</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
+    <span class="n">nearest_where_nan</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
 <span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Sample point data with given `lon` and `lat` coordinates onto a `grid`</span>
 <span class="sd">    using spline interpolation.</span>
+
+<span class="sd">    The grid's nodes are evenly spaced from the first to the last coordinate of `extent`,</span>
+<span class="sd">    whichever way round they are stored. Whether it wraps round the globe is read from that:</span>
+
+<span class="sd">    * A grid that spans 360 degrees of longitude wraps in longitude, so a point is found</span>
+<span class="sd">      whatever its longitude (190 as -170). That is a gridline-registered global grid, whose</span>
+<span class="sd">      first and last columns are the same meridian (-180 and 180, or 0 and 360), or one</span>
+<span class="sd">      without the repeated column (a pixel-registered one, say, whose first and last columns</span>
+<span class="sd">      are a cell apart across that meridian, and are interpolated between).</span>
+<span class="sd">    * Latitude never wraps: nothing is interpolated across a pole. A point between the last</span>
+<span class="sd">      row and the pole (in a pixel-registered grid, half a cell) takes the last row's value.</span>
+<span class="sd">    * A grid that does not span the globe has no value outside it: a point more than half</span>
+<span class="sd">      a cell beyond its first or last row or column is NaN (in longitude, after trying it 360</span>
+<span class="sd">      degrees either way), and within that half cell takes the edge's value.</span>
 
 <span class="sd">    Parameters</span>
 <span class="sd">    ----------</span>
@@ -873,8 +923,9 @@
 <span class="sd">        respectively.</span>
 <span class="sd">    extent : str or 4-tuple, default: 'global'</span>
 <span class="sd">        4-tuple to specify (min_lon, max_lon, min_lat, max_lat) extents</span>
-<span class="sd">        of the raster. If no extents are supplied, full global extent</span>
-<span class="sd">        [-180,180,-90,90] is assumed (equivalent to `extent='global'`).</span>
+<span class="sd">        of the raster: the coordinates of its first and last columns and rows (for a</span>
+<span class="sd">        pixel-registered grid, of their centres). If no extents are supplied, full global</span>
+<span class="sd">        extent [-180,180,-90,90] is assumed (equivalent to `extent='global'`).</span>
 <span class="sd">        For array data with an upper-left origin, make sure `min_lat` is</span>
 <span class="sd">        greater than `max_lat`, or specify `origin` parameter.</span>
 <span class="sd">    origin : {'lower', 'upper'}, optional</span>
@@ -883,11 +934,20 @@
 <span class="sd">    return_indices : bool, default=False</span>
 <span class="sd">        Whether to return the row and column indices of the nearest grid</span>
 <span class="sd">        points.</span>
+<span class="sd">    nearest_where_nan : bool, default=False</span>
+<span class="sd">        Where interpolating gives NaN because a neighbouring node is NaN (or masked), take</span>
+<span class="sd">        the value of the nearest node instead, so that a point has a value wherever its</span>
+<span class="sd">        nearest node does. Interpolation otherwise loses a band of points around every</span>
+<span class="sd">        area of the grid with no data: half a cell wide and more, and even points at the</span>
+<span class="sd">        grid's own nodes, where rounding in their coordinates can bring a neighbouring</span>
+<span class="sd">        node into the interpolation.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
 <span class="sd">    numpy.ndarray</span>
-<span class="sd">        The values interpolated at the input points.</span>
+<span class="sd">        The values interpolated at the input points, of the grid's data type. NaN at a point</span>
+<span class="sd">        outside a grid that does not span the globe: if the grid's data type has no NaN</span>
+<span class="sd">        (integers, say), the values are then floating-point numbers.</span>
 <span class="sd">    indices : 2-tuple of numpy.ndarray</span>
 <span class="sd">        The i- and j-indices of the nearest grid points to the input</span>
 <span class="sd">        points, only present if `return_indices=True`.</span>
@@ -930,7 +990,7 @@
         <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">isMaskedArray</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
             <span class="n">grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span><span class="o">.</span><span class="n">filled</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
 
     <span class="c1"># Do not wrap from North to South Pole (or vice versa)</span>
     <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">lat</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mf">90.0</span><span class="p">):</span>
@@ -940,81 +1000,290 @@
         <span class="p">)</span>
         <span class="n">lat</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">lat</span><span class="p">,</span> <span class="o">-</span><span class="mf">90.0</span><span class="p">,</span> <span class="mf">90.0</span><span class="p">)</span>
 
-    <span class="n">dx</span> <span class="o">=</span> <span class="p">(</span><span class="n">extent</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>  <span class="c1"># type: ignore</span>
-    <span class="n">dy</span> <span class="o">=</span> <span class="p">(</span><span class="n">extent</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>  <span class="c1"># type: ignore</span>
-    <span class="n">point_i</span> <span class="o">=</span> <span class="p">(</span><span class="n">lat</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span> <span class="o">/</span> <span class="n">dy</span>
-    <span class="n">point_j</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="n">dx</span>
-
-    <span class="n">point_coords</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">vstack</span><span class="p">(</span>
-        <span class="p">(</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_i</span><span class="p">),</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_j</span><span class="p">),</span>
-        <span class="p">)</span>
+    <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">broadcast_arrays</span><span class="p">(</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">lat</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
     <span class="p">)</span>
-    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ndim</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
-        <span class="n">interpolated</span> <span class="o">=</span> <span class="n">map_coordinates</span><span class="p">(</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float"</span><span class="p">),</span>
-            <span class="n">point_coords</span><span class="p">,</span>
+    <span class="n">num_rows</span><span class="p">,</span> <span class="n">num_columns</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[:</span><span class="mi">2</span><span class="p">]</span>
+    <span class="n">point_i</span><span class="p">,</span> <span class="n">point_j</span><span class="p">,</span> <span class="n">outside</span><span class="p">,</span> <span class="n">wrap</span><span class="p">,</span> <span class="n">pad</span> <span class="o">=</span> <span class="n">_grid_sampling_coordinates</span><span class="p">(</span>
+        <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">extent</span><span class="p">,</span> <span class="n">num_rows</span><span class="p">,</span> <span class="n">num_columns</span><span class="p">,</span> <span class="n">order</span>
+    <span class="p">)</span>
+    <span class="n">point_coords</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">vstack</span><span class="p">((</span><span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_i</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_j</span><span class="p">)</span> <span class="o">+</span> <span class="n">pad</span><span class="p">))</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">coords</span><span class="p">,</span> <span class="n">order</span><span class="p">):</span>
+        <span class="c1"># The columns wrap by being repeated either side (map_coordinates has one mode for</span>
+        <span class="c1"># both axes, and its wrapping modes would wrap the rows round the poles too); the</span>
+        <span class="c1"># rows, and the columns of a grid that does not wrap, end at their edges.</span>
+        <span class="k">return</span> <span class="n">map_coordinates</span><span class="p">(</span>
+            <span class="n">_with_wrapped_columns</span><span class="p">(</span><span class="n">layer</span><span class="p">,</span> <span class="n">wrap</span><span class="p">,</span> <span class="n">pad</span><span class="p">),</span>
+            <span class="n">coords</span><span class="p">,</span>
             <span class="n">order</span><span class="o">=</span><span class="n">order</span><span class="p">,</span>
-            <span class="n">mode</span><span class="o">=</span><span class="s2">"grid-wrap"</span><span class="p">,</span>
+            <span class="n">mode</span><span class="o">=</span><span class="s2">"nearest"</span><span class="p">,</span>
             <span class="n">prefilter</span><span class="o">=</span><span class="n">order</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="n">interpolated</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">interpolated</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">lon</span><span class="p">))</span>
-    <span class="k">else</span><span class="p">:</span>  <span class="c1"># ndim(grid) == 3</span>
-        <span class="n">depth</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[</span><span class="mi">2</span><span class="p">]</span>
-        <span class="n">interpolated</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="n">interpolated_k</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([])</span>
-        <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">depth</span><span class="p">):</span>
-            <span class="n">interpolated_k</span> <span class="o">=</span> <span class="n">map_coordinates</span><span class="p">(</span>
-                <span class="n">grid</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">k</span><span class="p">],</span>
-                <span class="n">point_coords</span><span class="p">,</span>
-                <span class="n">order</span><span class="o">=</span><span class="n">order</span><span class="p">,</span>
-                <span class="n">mode</span><span class="o">=</span><span class="s2">"grid-wrap"</span><span class="p">,</span>
-                <span class="n">prefilter</span><span class="o">=</span><span class="n">order</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">,</span>
-            <span class="p">)</span>
-            <span class="n">interpolated_k</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span>
-                <span class="n">interpolated_k</span><span class="p">,</span>
-                <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">lon</span><span class="p">),</span>
-            <span class="p">)</span>
-            <span class="n">interpolated</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">interpolated_k</span><span class="p">)</span>
-        <span class="k">del</span> <span class="n">interpolated_k</span>
-        <span class="n">interpolated</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span><span class="n">interpolated</span><span class="p">,</span> <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
 
-    <span class="n">interpolated</span> <span class="o">=</span> <span class="n">interpolated</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">grid</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample_layers</span><span class="p">(</span><span class="n">coords</span><span class="p">,</span> <span class="n">order</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ndim</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">sample</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s2">"float"</span><span class="p">),</span> <span class="n">coords</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>
+        <span class="c1"># (The layers of an image as they are: map_coordinates rounds to their data type.)</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">stack</span><span class="p">(</span>
+            <span class="p">[</span><span class="n">sample</span><span class="p">(</span><span class="n">grid</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">k</span><span class="p">],</span> <span class="n">coords</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[</span><span class="mi">2</span><span class="p">])],</span>
+            <span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="n">interpolated</span> <span class="o">=</span> <span class="n">sample_layers</span><span class="p">(</span><span class="n">point_coords</span><span class="p">,</span> <span class="n">order</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">nearest_where_nan</span> <span class="ow">and</span> <span class="n">order</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="c1"># Among the nodes interpolated between was one with no value: the nearest node's.</span>
+        <span class="n">no_value</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">interpolated</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ndim</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span> <span class="o">==</span> <span class="mi">3</span><span class="p">:</span>
+            <span class="n">no_value</span> <span class="o">=</span> <span class="n">no_value</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">axis</span><span class="o">=-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">no_value</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+            <span class="n">interpolated</span><span class="p">[</span><span class="n">no_value</span><span class="p">]</span> <span class="o">=</span> <span class="n">sample_layers</span><span class="p">(</span><span class="n">point_coords</span><span class="p">[:,</span> <span class="n">no_value</span><span class="p">],</span> <span class="mi">0</span><span class="p">)</span>
+
+    <span class="n">interpolated</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="n">interpolated</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">shape</span><span class="p">(</span><span class="n">grid</span><span class="p">)[</span><span class="mi">2</span><span class="p">:])</span>
+    <span class="k">if</span> <span class="n">outside</span><span class="o">.</span><span class="n">any</span><span class="p">()</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">issubdtype</span><span class="p">(</span><span class="n">grid</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">floating</span><span class="p">):</span>
+        <span class="c1"># No NaN in the grid's data type: floating-point values, so that the points outside</span>
+        <span class="c1"># the grid are told from those inside.</span>
+        <span class="n">interpolated</span> <span class="o">=</span> <span class="n">interpolated</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span>
+        <span class="n">interpolated</span><span class="p">[</span><span class="n">outside</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">interpolated</span> <span class="o">=</span> <span class="n">interpolated</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">grid</span><span class="o">.</span><span class="n">dtype</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">outside</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+            <span class="n">interpolated</span><span class="p">[</span><span class="n">outside</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
     <span class="k">if</span> <span class="n">return_indices</span><span class="p">:</span>
+        <span class="c1"># (Of a grid that wraps without a repeated column, the column after the last is the</span>
+        <span class="c1"># first.)</span>
         <span class="n">indices</span> <span class="o">=</span> <span class="p">(</span>
             <span class="n">np</span><span class="o">.</span><span class="n">rint</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_i</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int_</span><span class="p">),</span>
-            <span class="n">np</span><span class="o">.</span><span class="n">rint</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_j</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int_</span><span class="p">),</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">rint</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ravel</span><span class="p">(</span><span class="n">point_j</span><span class="p">))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">int_</span><span class="p">)</span> <span class="o">%</span> <span class="n">num_columns</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="k">return</span> <span class="n">interpolated</span><span class="p">,</span> <span class="n">indices</span>
     <span class="k">return</span> <span class="n">interpolated</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_sample_age_grid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span><span class="p">):</span>
-<span class="w">    </span><span class="sd">"""Sample a seafloor-age grid (with 1-D axes `grid_lon`, `grid_lat`) at points.</span>
+<span class="c1"># Two columns are the same meridian, or a point is on a column, to within this much of a</span>
+<span class="c1"># cell. Far more than the rounding of 64-bit coordinates, because a grid's coordinates are</span>
+<span class="c1"># often stored as 32-bit numbers: 179.95 and 89.95 are then out by 3e-5 of a 0.1 degree</span>
+<span class="c1"># cell, and by more of a finer one.</span>
+<span class="n">_SAMPLING_ROUNDING</span> <span class="o">=</span> <span class="mf">1e-2</span>
+<span class="c1"># How far beyond the first or last row or column of a grid a point may be and still be</span>
+<span class="c1"># within it: half a cell (as the edge of a pixel-registered grid's cells is), and that much</span>
+<span class="c1"># for rounding.</span>
+<span class="n">_SAMPLING_SLACK</span> <span class="o">=</span> <span class="mf">0.5</span> <span class="o">+</span> <span class="n">_SAMPLING_ROUNDING</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_grid_sampling_coordinates</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">extent</span><span class="p">,</span> <span class="n">num_rows</span><span class="p">,</span> <span class="n">num_columns</span><span class="p">,</span> <span class="n">order</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Where to sample a grid of `num_rows` by `num_columns` nodes, evenly spaced over</span>
+<span class="sd">    `extent`, for the points at `lon` and `lat` (arrays of one shape): for `sample_grid`.</span>
+
+<span class="sd">    Returns ``(point_i, point_j, outside, wrap, pad)``: the row and column coordinates of</span>
+<span class="sd">    each point, in nodes, within the grid (wrapped round in longitude, or brought to the</span>
+<span class="sd">    edge it is within half a cell of); whether each point is outside the grid, and so has no</span>
+<span class="sd">    value; and how the columns wrap, with how many columns must be repeated either side to</span>
+<span class="sd">    interpolate across the wrap (see `_with_wrapped_columns`): ``"closed"`` (the first and</span>
+<span class="sd">    last columns are the same meridian), ``"open"`` (they are a cell apart across it, or</span>
+<span class="sd">    less) or None (the grid does not span 360 degrees of longitude).</span>
+
+<span class="sd">    Rows never wrap. In coordinates of nodes, the way round a grid is stored (north or south</span>
+<span class="sd">    first, west or east first) makes no difference.</span>
+<span class="sd">    """</span>
+    <span class="n">column_spacing</span> <span class="o">=</span> <span class="p">(</span><span class="n">extent</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">num_columns</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>  <span class="c1"># degrees, signed</span>
+    <span class="n">row_spacing</span> <span class="o">=</span> <span class="p">(</span><span class="n">extent</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">num_rows</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">point_i</span> <span class="o">=</span> <span class="p">(</span><span class="n">lat</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span> <span class="o">/</span> <span class="n">row_spacing</span>
+    <span class="n">point_j</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span> <span class="o">-</span> <span class="n">extent</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="n">column_spacing</span>
+    <span class="n">last_row</span><span class="p">,</span> <span class="n">last_column</span> <span class="o">=</span> <span class="n">num_rows</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span> <span class="n">num_columns</span> <span class="o">-</span> <span class="mi">1</span>
+
+    <span class="c1"># A point with no longitude or latitude (NaN) is nowhere: outside. (Sampled as it is,</span>
+    <span class="c1"># the nearest node to it would be the first.)</span>
+    <span class="n">nowhere</span> <span class="o">=</span> <span class="o">~</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">point_i</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">point_j</span><span class="p">))</span>
+    <span class="k">if</span> <span class="n">nowhere</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+        <span class="n">point_i</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">nowhere</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">point_i</span><span class="p">)</span>
+        <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">nowhere</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">point_j</span><span class="p">)</span>
+    <span class="n">outside</span> <span class="o">=</span> <span class="p">(</span>
+        <span class="n">nowhere</span> <span class="o">|</span> <span class="p">(</span><span class="n">point_i</span> <span class="o">&lt;</span> <span class="o">-</span><span class="n">_SAMPLING_SLACK</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">point_i</span> <span class="o">&gt;</span> <span class="n">last_row</span> <span class="o">+</span> <span class="n">_SAMPLING_SLACK</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">point_i</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">point_i</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">last_row</span><span class="p">)</span>
+
+    <span class="c1"># A point that rounding has put a hair before the first column or past the last is on it.</span>
+    <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">((</span><span class="n">point_j</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">point_j</span> <span class="o">&gt;=</span> <span class="o">-</span><span class="n">_SAMPLING_ROUNDING</span><span class="p">),</span> <span class="mf">0.0</span><span class="p">,</span> <span class="n">point_j</span><span class="p">)</span>
+    <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+        <span class="p">(</span><span class="n">point_j</span> <span class="o">&gt;</span> <span class="n">last_column</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">point_j</span> <span class="o">&lt;=</span> <span class="n">last_column</span> <span class="o">+</span> <span class="n">_SAMPLING_ROUNDING</span><span class="p">),</span>
+        <span class="n">last_column</span><span class="p">,</span>
+        <span class="n">point_j</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="c1"># The others not within the columns are brought to within 360 degrees after the first:</span>
+    <span class="c1"># within them, or in the gap between the last column and the first one again.</span>
+    <span class="n">columns_in_360_degrees</span> <span class="o">=</span> <span class="mf">360.0</span> <span class="o">/</span> <span class="nb">abs</span><span class="p">(</span><span class="n">column_spacing</span><span class="p">)</span>
+    <span class="n">not_within</span> <span class="o">=</span> <span class="p">(</span><span class="n">point_j</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">point_j</span> <span class="o">&gt;</span> <span class="n">last_column</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">not_within</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+        <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">not_within</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">mod</span><span class="p">(</span><span class="n">point_j</span><span class="p">,</span> <span class="n">columns_in_360_degrees</span><span class="p">),</span> <span class="n">point_j</span><span class="p">)</span>
+    <span class="n">gap</span> <span class="o">=</span> <span class="n">columns_in_360_degrees</span> <span class="o">-</span> <span class="n">last_column</span>
+    <span class="n">in_gap</span> <span class="o">=</span> <span class="n">point_j</span> <span class="o">&gt;</span> <span class="n">last_column</span>
+
+    <span class="k">if</span> <span class="n">gap</span> <span class="o">&lt;=</span> <span class="n">_SAMPLING_ROUNDING</span><span class="p">:</span>
+        <span class="c1"># The first and last columns are the same meridian (or the grid goes further round</span>
+        <span class="c1"># than that): no gap to speak of.</span>
+        <span class="n">wrap</span> <span class="o">=</span> <span class="s2">"closed"</span>
+        <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">in_gap</span><span class="p">,</span> <span class="n">last_column</span><span class="p">,</span> <span class="n">point_j</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="n">gap</span> <span class="o">&lt;=</span> <span class="mf">1.0</span> <span class="o">+</span> <span class="n">_SAMPLING_ROUNDING</span><span class="p">:</span>
+        <span class="c1"># No further apart across that meridian than columns are: interpolated between,</span>
+        <span class="c1"># with the first column repeated after the last, a column on.</span>
+        <span class="n">wrap</span> <span class="o">=</span> <span class="s2">"open"</span>
+        <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">in_gap</span><span class="p">,</span> <span class="n">last_column</span> <span class="o">+</span> <span class="p">(</span><span class="n">point_j</span> <span class="o">-</span> <span class="n">last_column</span><span class="p">)</span> <span class="o">/</span> <span class="n">gap</span><span class="p">,</span> <span class="n">point_j</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="c1"># The grid does not go all the way round: a point in the gap is outside it, unless</span>
+        <span class="c1"># within half a cell of the column on either side.</span>
+        <span class="n">wrap</span> <span class="o">=</span> <span class="kc">None</span>
+        <span class="n">past_last_column</span> <span class="o">=</span> <span class="n">point_j</span> <span class="o">-</span> <span class="n">last_column</span>
+        <span class="n">before_first_column</span> <span class="o">=</span> <span class="n">columns_in_360_degrees</span> <span class="o">-</span> <span class="n">point_j</span>
+        <span class="n">outside</span> <span class="o">=</span> <span class="n">outside</span> <span class="o">|</span> <span class="p">(</span>
+            <span class="n">in_gap</span>
+            <span class="o">&amp;</span> <span class="p">(</span><span class="n">past_last_column</span> <span class="o">&gt;</span> <span class="n">_SAMPLING_SLACK</span><span class="p">)</span>
+            <span class="o">&amp;</span> <span class="p">(</span><span class="n">before_first_column</span> <span class="o">&gt;</span> <span class="n">_SAMPLING_SLACK</span><span class="p">)</span>
+        <span class="p">)</span>
+        <span class="n">point_j</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span>
+            <span class="n">in_gap</span><span class="p">,</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">past_last_column</span> <span class="o">&lt;=</span> <span class="n">before_first_column</span><span class="p">,</span> <span class="n">last_column</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">),</span>
+            <span class="n">point_j</span><span class="p">,</span>
+        <span class="p">)</span>
+
+    <span class="c1"># Columns to repeat either side, so that interpolating near the first and last columns</span>
+    <span class="c1"># of a grid that wraps sees the columns round the other side: none for the nearest node</span>
+    <span class="c1"># or between two nodes (but the one after the last, of a grid without a repeated</span>
+    <span class="c1"># column), and for a spline enough for it to be the spline of the wrapped grid there.</span>
+    <span class="k">if</span> <span class="n">wrap</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="p">(</span><span class="n">order</span> <span class="o">&lt;=</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">wrap</span> <span class="o">==</span> <span class="s2">"closed"</span><span class="p">):</span>
+        <span class="n">pad</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">elif</span> <span class="n">order</span> <span class="o">&lt;=</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">pad</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">pad</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="mi">8</span> <span class="o">*</span> <span class="n">order</span><span class="p">,</span> <span class="n">num_columns</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">point_i</span><span class="p">,</span> <span class="n">point_j</span><span class="p">,</span> <span class="n">outside</span><span class="p">,</span> <span class="n">wrap</span><span class="p">,</span> <span class="n">pad</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_with_wrapped_columns</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">wrap</span><span class="p">,</span> <span class="n">pad</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""`grid` (2-D) with `pad` of its columns repeated on either side, as they wrap round the</span>
+<span class="sd">    globe: see `_grid_sampling_coordinates`."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">pad</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">grid</span>
+    <span class="k">if</span> <span class="n">wrap</span> <span class="o">==</span> <span class="s2">"closed"</span><span class="p">:</span>
+        <span class="c1"># The last column is the first again: the columns before it come before the first.</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">(</span>
+            <span class="p">(</span><span class="n">grid</span><span class="p">[:,</span> <span class="o">-</span><span class="mi">1</span> <span class="o">-</span> <span class="n">pad</span> <span class="p">:</span> <span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">grid</span><span class="p">,</span> <span class="n">grid</span><span class="p">[:,</span> <span class="mi">1</span> <span class="p">:</span> <span class="mi">1</span> <span class="o">+</span> <span class="n">pad</span><span class="p">]),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">concatenate</span><span class="p">((</span><span class="n">grid</span><span class="p">[:,</span> <span class="o">-</span><span class="n">pad</span><span class="p">:],</span> <span class="n">grid</span><span class="p">,</span> <span class="n">grid</span><span class="p">[:,</span> <span class="p">:</span><span class="n">pad</span><span class="p">]),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">grid_lon</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">grid_lat</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Raise ValueError unless the seafloor-age grid in `age_grid_filename` spans the globe.</span>
+
+<span class="sd">    The paleobathymetry workflow works on the whole globe: Step 2's ocean points and the</span>
+<span class="sd">    grids of every step are global, and so are pyBacktrack's in Step 5. A regional age grid</span>
+<span class="sd">    is refused, rather than given a meaning outside its region.</span>
+
+<span class="sd">    Global is 360 degrees of longitude (its first and last columns the same meridian, or no</span>
+<span class="sd">    more than a cell apart across it), and latitudes to within half a cell of both poles: a</span>
+<span class="sd">    gridline-registered or a pixel-registered global grid. And evenly spaced: a regional</span>
+<span class="sd">    grid across the dateline on longitudes of 0 to 360 is read as two pieces at either end</span>
+<span class="sd">    of -180 to 180.</span>
+
+<span class="sd">    `grid_lon` and `grid_lat` are its coordinates, if it has been read; otherwise they are</span>
+<span class="sd">    read from the file (without its data).</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">grid_lon</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">grid_lat</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">_netcdf_grid_coordinates</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span>
+    <span class="n">grid_lon</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">getdata</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span>
+    <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">getdata</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span>
+    <span class="n">is_global</span> <span class="o">=</span> <span class="n">grid_lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">grid_lat</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span>
+    <span class="k">if</span> <span class="n">is_global</span><span class="p">:</span>
+        <span class="n">lon_spacing</span> <span class="o">=</span> <span class="nb">abs</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">grid_lon</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">lat_spacing</span> <span class="o">=</span> <span class="nb">abs</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">grid_lat</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">is_global</span> <span class="o">=</span> <span class="nb">bool</span><span class="p">(</span>
+            <span class="mf">360.0</span> <span class="o">-</span> <span class="nb">abs</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
+            <span class="o">&lt;=</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">+</span> <span class="n">_SAMPLING_ROUNDING</span><span class="p">)</span> <span class="o">*</span> <span class="n">lon_spacing</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="o">-</span><span class="mf">90.0</span> <span class="o">+</span> <span class="n">_SAMPLING_SLACK</span> <span class="o">*</span> <span class="n">lat_spacing</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mf">90.0</span> <span class="o">-</span> <span class="n">_SAMPLING_SLACK</span> <span class="o">*</span> <span class="n">lat_spacing</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">)))</span> <span class="o">&lt;=</span> <span class="mf">1.5</span> <span class="o">*</span> <span class="n">lon_spacing</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">)))</span> <span class="o">&lt;=</span> <span class="mf">1.5</span> <span class="o">*</span> <span class="n">lat_spacing</span>
+        <span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">is_global</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"The age grid </span><span class="si">{</span><span class="n">os</span><span class="o">.</span><span class="n">fspath</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span><span class="si">!r}</span><span class="s2"> is not global: it has "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">grid_lon</span><span class="o">.</span><span class="n">size</span><span class="si">}</span><span class="s2"> longitudes from </span><span class="si">{</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> to </span><span class="si">{</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> and "</span>
+            <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">grid_lat</span><span class="o">.</span><span class="n">size</span><span class="si">}</span><span class="s2"> latitudes from </span><span class="si">{</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2"> to </span><span class="si">{</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="si">:</span><span class="s2">g</span><span class="si">}</span><span class="s2">. The "</span>
+            <span class="s2">"paleobathymetry workflow needs age grids that span the globe, evenly spaced: "</span>
+            <span class="s2">"360 degrees of longitude, and latitudes to within half a cell of both poles "</span>
+            <span class="s2">"(its own grids are global, and so are pyBacktrack's)."</span>
+        <span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_netcdf_grid_coordinates</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The longitudes and latitudes of a netCDF grid as the file has them (not realigned),</span>
+<span class="sd">    without reading its data."""</span>
+    <span class="k">with</span> <span class="n">netCDF4</span><span class="o">.</span><span class="n">Dataset</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="s2">"r"</span><span class="p">)</span> <span class="k">as</span> <span class="n">cdf</span><span class="p">:</span>
+        <span class="n">key_lon</span><span class="p">,</span> <span class="n">key_lat</span> <span class="o">=</span> <span class="n">_netcdf_coordinate_names</span><span class="p">(</span><span class="n">cdf</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">cdf</span><span class="p">[</span><span class="n">key_lon</span><span class="p">][:],</span> <span class="n">cdf</span><span class="p">[</span><span class="n">key_lat</span><span class="p">][:]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_check_present_day_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""`_check_age_grid_is_global`, for Step 5's present-day age grid, if its coordinates</span>
+<span class="sd">    can be read here.</span>
+
+<span class="sd">    GPlately does not read that grid: pyBacktrack does, through GMT, which reads grids that</span>
+<span class="sd">    netCDF4 does not (and names such as ``age.nc?z``). One that cannot be read here, or is</span>
+<span class="sd">    not there, is left for pyBacktrack to report.</span>
+<span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">_netcdf_grid_coordinates</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">OSError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">,</span> <span class="ne">KeyError</span><span class="p">,</span> <span class="ne">IndexError</span><span class="p">):</span>
+        <span class="k">return</span>
+    <span class="n">_check_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_sample_age_grid_file</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">nearest_only</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The ages of the seafloor-age grid in `age_grid_filename`, which must be global, at</span>
+<span class="sd">    points.</span>
 
 <span class="sd">    Linearly, and where that gives no age because a neighbouring node has none, at the</span>
-<span class="sd">    nearest node. Linear interpolation alone loses the ocean points beside the continents</span>
-<span class="sd">    (wherever the age grid has no age, submerged continental crust included) -- even at the</span>
-<span class="sd">    age grid's own nodes, where rounding in the points' coordinates can bring a</span>
-<span class="sd">    neighbouring node into the interpolation (about 0.8% of the ocean at 0.1 degrees). With</span>
-<span class="sd">    the nearest node there, a point has an age wherever its nearest node does: the ocean that</span>
-<span class="sd">    Step 2's filter writes distances for, so Steps 1, 3 and 4 cover the same points.</span>
+<span class="sd">    nearest node (`sample_grid`'s ``nearest_where_nan``). Linear interpolation alone loses</span>
+<span class="sd">    the ocean points beside the continents (wherever the age grid has no age, submerged</span>
+<span class="sd">    continental crust included) -- even at the age grid's own nodes, where rounding in the</span>
+<span class="sd">    points' coordinates can bring a neighbouring node into the interpolation (about 0.8% of</span>
+<span class="sd">    the ocean at 0.1 degrees). With the nearest node there, a point has an age wherever its</span>
+<span class="sd">    nearest node does: the ocean that Step 2's filter writes distances for, so Steps 1, 3</span>
+<span class="sd">    and 4 cover the same points. With `nearest_only`, every point takes its nearest node's</span>
+<span class="sd">    age (or none): the age grid's ocean, as Step 2's filter needs it.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        If the age grid is not global (see `_check_age_grid_is_global`).</span>
 <span class="sd">    """</span>
-    <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its sign,</span>
-    <span class="c1"># since that is how sample_grid() knows the row order of the grid.</span>
-    <span class="n">extent</span> <span class="o">=</span> <span class="p">(</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
-        <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+    <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
+        <span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">return_grids</span><span class="o">=</span><span class="kc">True</span>
     <span class="p">)</span>
-    <span class="n">ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span><span class="p">,</span> <span class="n">extent</span><span class="o">=</span><span class="n">extent</span><span class="p">)</span>
-    <span class="n">no_age</span> <span class="o">=</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ages</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">no_age</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
-        <span class="n">nearest_ages</span> <span class="o">=</span> <span class="n">sample_grid</span><span class="p">(</span><span class="n">lon</span><span class="p">,</span> <span class="n">lat</span><span class="p">,</span> <span class="n">age_grid</span><span class="p">,</span> <span class="n">method</span><span class="o">=</span><span class="s2">"nearest"</span><span class="p">,</span> <span class="n">extent</span><span class="o">=</span><span class="n">extent</span><span class="p">)</span>
-        <span class="n">ages</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">no_age</span><span class="p">,</span> <span class="n">nearest_ages</span><span class="p">,</span> <span class="n">ages</span><span class="p">)</span>
-    <span class="k">return</span> <span class="n">ages</span>
+    <span class="n">_check_age_grid_is_global</span><span class="p">(</span><span class="n">age_grid_filename</span><span class="p">,</span> <span class="n">grid_lon</span><span class="p">,</span> <span class="n">grid_lat</span><span class="p">)</span>
+    <span class="c1"># read_netcdf_grid() realigns a grid on longitudes of 0 to 360 that has no column at 180</span>
+    <span class="c1"># (a pixel-registered one) by inserting a column at -180, interpolated across the</span>
+    <span class="c1"># dateline: half a cell before the next. sample_grid() takes the columns as evenly</span>
+    <span class="c1"># spaced, and wraps such a grid across the dateline itself, so that column is left out.</span>
+    <span class="k">if</span> <span class="n">grid_lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">2</span> <span class="ow">and</span> <span class="nb">abs</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">&lt;</span> <span class="mf">0.75</span> <span class="o">*</span> <span class="nb">abs</span><span class="p">(</span>
+        <span class="n">grid_lon</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">-</span> <span class="n">grid_lon</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+    <span class="p">):</span>
+        <span class="n">age_grid</span><span class="p">,</span> <span class="n">grid_lon</span> <span class="o">=</span> <span class="n">age_grid</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:],</span> <span class="n">grid_lon</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span>
+    <span class="k">return</span> <span class="n">sample_grid</span><span class="p">(</span>
+        <span class="n">lon</span><span class="p">,</span>
+        <span class="n">lat</span><span class="p">,</span>
+        <span class="n">age_grid</span><span class="p">,</span>
+        <span class="n">method</span><span class="o">=</span><span class="s2">"nearest"</span> <span class="k">if</span> <span class="n">nearest_only</span> <span class="k">else</span> <span class="s2">"linear"</span><span class="p">,</span>
+        <span class="c1"># First/last coordinates, not min/max: a descending latitude axis must keep its</span>
+        <span class="c1"># sign, since that is how sample_grid() knows the row order of the grid.</span>
+        <span class="n">extent</span><span class="o">=</span><span class="p">(</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span>
+            <span class="nb">float</span><span class="p">(</span><span class="n">grid_lat</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]),</span>
+        <span class="p">),</span>
+        <span class="n">nearest_where_nan</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
 
 
 <div class="viewcode-block" id="reconstruct_grid">
