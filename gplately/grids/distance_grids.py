@@ -1507,7 +1507,7 @@ def generate_passive_margin_distance_grids(
         ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of
         the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
         non-ocean and excluded. An age grid must be global (360 degrees of longitude,
-        and latitudes to within half a cell of both poles; gridline- or pixel-registered):
+        and latitudes to less than a cell from both poles; gridline- or pixel-registered):
         a regional one is refused. Times must not be negative.
     grid_spacing : float, default: 0.1
         Spacing (degrees) of the returned (and written) mean-distance grids. It must

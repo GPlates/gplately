@@ -368,7 +368,12 @@ class PygmtPlotEngine(PlotEngine):
                         lat=lat_coords.values,
                         lon=lon_coords.values,
                         grid=shading.data,
-                        extent=extent,
+                        # (Its own, which need not be that of the data.)
+                        extent=tuple(
+                            float(shading.coords[name][end])
+                            for name in ("lon", "lat")
+                            for end in (0, -1)
+                        ),
                     )
                     shading = xr.DataArray(
                         data=resampled,

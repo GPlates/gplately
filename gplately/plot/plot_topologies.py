@@ -1108,30 +1108,9 @@ class PlotTopologies(object):
         ):
             shading = load_data_array_from_netcdf(shading, var_name=shading_var_name)
 
-        lon_coords = raster_xr.coords["lon"].values
-        lat_coords = raster_xr.coords["lat"].values
-        extent = [
-            float(np.nanmin(lon_coords)),
-            float(np.nanmax(lon_coords)),
-            float(np.nanmin(lat_coords)),
-            float(np.nanmax(lat_coords)),
-        ]
-
-        # Override matplotlib default origin ('upper')
-        origin = kwargs.pop("origin", "lower")
-        if lat_coords[0] < lat_coords[-1]:
-            origin = "lower"
-        else:
-            origin = "upper"
-
-        return self.plot_grid(
-            ax_or_fig,
-            raster_xr,
-            shading=shading,
-            extent=extent,
-            origin=origin,
-            **kwargs,
-        )
+        # (The raster knows which way round it is.)
+        kwargs.pop("origin", None)
+        return self.plot_grid(ax_or_fig, Raster(raster_xr), shading=shading, **kwargs)
 
     def plot_plate_motion_vectors(
         self,

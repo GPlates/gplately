@@ -24,7 +24,7 @@ import time
 from functools import partial
 
 from ..grids import read_netcdf_grid, write_netcdf_grid
-from ..grids._grids import _is_evenly_spaced, _netcdf_grid_coordinates
+from ..grids._grids import _is_evenly_spaced
 
 logger = logging.getLogger("gplately")
 
@@ -114,14 +114,14 @@ def _batch_regrid_netcdf4(
     significant_digits=None,
 ):
 
-    if resample is not None and not all(
-        _is_evenly_spaced(coords)
-        for coords in _netcdf_grid_coordinates(input_raster_filename)
-    ):
-        raise ValueError(
-            f"Cannot resample {str(input_raster_filename)!r}: its longitudes or latitudes "
-            "are not evenly spaced."
-        )
+    if resample is not None:
+        # (As it is read: a region stored as two pieces is put in one, if it can be.)
+        _, lons, lats = read_netcdf_grid(input_raster_filename, return_grids=True)
+        if not (_is_evenly_spaced(lons) and _is_evenly_spaced(lats)):
+            raise ValueError(
+                f"Cannot resample {str(input_raster_filename)!r}: its longitudes or "
+                "latitudes are not evenly spaced."
+            )
     grid, lons, lats = read_netcdf_grid(
         input_raster_filename, return_grids=True, resample=resample
     )
