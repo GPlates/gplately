@@ -7152,8 +7152,8 @@ def test_which_age_grids_are_global(tmp_path, grid_lon, grid_lat, is_global):
 def test_a_pixel_registered_age_grid_on_0_to_360_is_sampled_at_its_own_columns(
     tmp_path,
 ):
-    """Reading it puts in a column at -180, half a cell before the next: taken as evenly
-    spaced with the rest, every column was sampled up to half a cell off."""
+    """Reading it used to put in a column at -180, half a cell before the next: taken as
+    evenly spaced with the rest, every column was sampled up to half a cell off."""
     from gplately.grids._grids import _sample_age_grid_file
 
     grid_lon = np.arange(5.0, 360.0, 10.0)
@@ -7172,9 +7172,8 @@ def test_a_pixel_registered_age_grid_on_0_to_360_is_sampled_at_its_own_columns(
 
 
 def test_an_age_grid_in_two_pieces_is_not_global():
-    """A regional grid across the dateline on longitudes of 0 to 360 is read as two pieces
-    at either end of -180 to 180: all the way round, to look at its first and last columns.
-    """
+    """A regional grid across the dateline stored as two pieces, at either end of -180 to
+    180: all the way round, to look at its first and last columns."""
     from gplately.grids._grids import _check_age_grid_is_global
 
     with pytest.raises(ValueError, match="is not global"):
@@ -7183,6 +7182,21 @@ def test_an_age_grid_in_two_pieces_is_not_global():
             np.array([-180.0, -170.0, -160.0, -150.0, 150.0, 160.0, 170.0, 180.0]),
             np.linspace(-90.0, 90.0, 19),
         )
+
+
+def test_an_unevenly_spaced_age_grid_is_refused(tmp_path):
+    """Earlier versions read a pixel-registered grid on 0 to 360 with a column put in at
+    -180, half a cell before the next. One saved like that is sampled as if it were evenly
+    spaced, up to half a cell off."""
+    from gplately.grids._grids import _sample_age_grid_file
+
+    grid_lon = np.concatenate(([-180.0], np.arange(-179.5, 180.0)))
+    grid_lat = np.arange(-89.5, 90.0)
+    age_grid_filename = _write_age_grid_verbatim(
+        tmp_path / "ages.nc", grid_lon, grid_lat, np.full((180, 361), 7.0)
+    )
+    with pytest.raises(ValueError, match="evenly spaced"):
+        _sample_age_grid_file(age_grid_filename, np.zeros(1), np.zeros(1))
 
 
 def test_an_age_grid_that_is_not_global_is_refused_by_every_step(

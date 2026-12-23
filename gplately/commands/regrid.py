@@ -24,6 +24,7 @@ import time
 from functools import partial
 
 from ..grids import read_netcdf_grid, write_netcdf_grid
+from ..grids._grids import _is_evenly_spaced
 
 logger = logging.getLogger("gplately")
 
@@ -82,11 +83,13 @@ def add_parser(parser):
         "--n-jobs",
         help="number of processes to use; default if specified: use all CPU available",
         metavar="N_JOBS",
+        type=int,
         default=None,
         dest="n_jobs",
     )
     grid_cmd.add_argument(
         "--n_jobs",
+        type=int,
         default=None,
         dest="n_jobs",
         help=argparse.SUPPRESS,
@@ -114,6 +117,11 @@ def _batch_regrid_netcdf4(
     grid, lons, lats = read_netcdf_grid(
         input_raster_filename, return_grids=True, resample=resample
     )
+    if not (_is_evenly_spaced(lons) and _is_evenly_spaced(lats)):
+        raise ValueError(
+            f"Cannot regrid {str(input_raster_filename)!r}: its longitudes or latitudes "
+            "are not evenly spaced, so the values would be written at the wrong ones."
+        )
     write_netcdf_grid(
         output_raster_filename,
         grid,
@@ -166,6 +174,8 @@ def _regrid_netcdf4(args):
             p_output.suffix == ".nc"
         ):  # directory can have a suffix, but it must not be .nc
             raise ValueError("Specify output directory, not a single output file")
+
+        p_output.mkdir(parents=False, exist_ok=True)
 
         # find all .nc files in this directory
         input_raster_filenames = []
