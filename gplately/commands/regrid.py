@@ -98,9 +98,9 @@ help_str = "Compress and/or resample netCDF4 grids."
 __description__ = f"""{help_str}
 
 Example usage: 
-    - gplately grid inputfile.nc -r 0.1 -d 2 outputfile.nc
-    - gplately grid inputfile.nc --resolution 0.1 --significant-digits 2 outputfile.nc
-    - gplately grid inputDirectory --significant-digits 2 outputDirectory
+    - gplately regrid inputfile.nc -r 0.1 -d 2 outputfile.nc
+    - gplately regrid inputfile.nc --resolution 0.1 --significant-digits 2 outputfile.nc
+    - gplately regrid inputDirectory --significant-digits 2 outputDirectory
 """
 
 
@@ -111,9 +111,16 @@ def _batch_regrid_netcdf4(
     significant_digits=None,
 ):
 
-    grid = read_netcdf_grid(input_raster_filename, resample=resample)
+    grid, lons, lats = read_netcdf_grid(
+        input_raster_filename, return_grids=True, resample=resample
+    )
     write_netcdf_grid(
-        output_raster_filename, grid, significant_digits=significant_digits
+        output_raster_filename,
+        grid,
+        # The coordinates of its first and last columns and rows, which are not always those
+        # of a gridline-registered global grid stored south first (the default extent).
+        extent=(float(lons[0]), float(lons[-1]), float(lats[0]), float(lats[-1])),
+        significant_digits=significant_digits,
     )
 
     print("  {} complete!".format(output_raster_filename))

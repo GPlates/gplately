@@ -72,6 +72,10 @@
 
 * *(pending)* Fix `PlateModel.__getstate__` `KeyError: 'executor'` during multiprocessing pickling ([#386](https://github.com/GPlates/gplately/issues/386)).
 * Fix incomplete pickle support runtime error ([#366](https://github.com/GPlates/gplately/issues/366)): fixed by pyGPlates 1.1, which GPlately now requires, so GPlately's workaround is removed. Pickling a `PlateReconstruction`, `PlotTopologies` or `ReconstructContinents` now keeps its feature collections (including features added or removed since it was created) rather than re-reading them from their files, which is also faster with pyGPlates 1.1; and copying a `PlateReconstruction` (eg, when a `Raster` is copied or clipped) no longer re-reads its files.
+* Grids are sampled at the right place whatever their extent and registration ([#505](https://github.com/GPlates/gplately/pull/505)): `sample_grid()` and `Raster.interpolate()` wrap in longitude only for a grid that spans the globe, never across a pole, and give NaN outside a regional grid (which was repeated over the globe). Integer grids sampled outside their extent give floating-point values, with NaN there.
+* `read_netcdf_grid()` returns NaN, rather than the file's fill value, under the mask of a floating-point grid ([#505](https://github.com/GPlates/gplately/pull/505)). It no longer adds a column at -180 to a pixel-registered grid on longitudes of 0 to 360 (it is now -179.5 to 179.5, say), and a regional grid across the dateline (100 to 200) keeps its longitudes rather than being split in two.
+* `gplately regrid` writes a grid with its own longitudes and latitudes. It labelled every grid as -180 to 180 and -90 to 90, which stretched regional and pixel-registered grids over the globe and turned grids stored north first upside down.
+* `Raster.resample()` gives nodes outside a regional raster of integers no value (NaN, in floating-point data) rather than 0.
 
 ### Other Changes
 

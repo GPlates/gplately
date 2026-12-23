@@ -105,11 +105,18 @@ def fill_raster(data, invalid=None):
 
 
 def _realign_grid(array, lons, lats):
-    """realigns grid to -180/180 and flips the array if the latitudinal coordinates are decreasing."""
-    lons = np.asarray(lons)
+    """A grid with longitudes beyond 180, such as 0 to 360, put on longitudes of -180 to 180
+    if it is in one piece there, with its longitudes and latitudes in increasing order.
+
+    * A global grid has its columns moved round. If one of them is at 180 the grid returned
+      has it at both -180 and 180, as a gridline-registered global grid does. If none is (a
+      pixel-registered grid, say) its columns are only moved: as evenly spaced as they were.
+    * A regional grid that is all beyond 180 (200 to 300) is moved as it is (-160 to -60).
+    * A regional grid across the dateline (100 to 200) keeps its longitudes. From -180 to 180
+      it would be in two pieces, one at either end, and look like a global grid.
+    """
+    lons = np.asarray(lons, dtype=float)
     lats = np.asarray(lats)
-    # A masked array keeps its mask (np.hstack would drop it, leaving what is under it).
-    hstack = np.ma.hstack if np.ma.isMaskedArray(array) else np.hstack
 
     # There must not be any duplicate longitudes or duplicate latitudes.
     lon_differences = np.diff(lons)
@@ -129,54 +136,31 @@ def _realign_grid(array, lons, lats):
         array = array[sort_indices, :]
         lats = lats[sort_indices]
 
-    # If we need to wrap (180, 360) to (-180, 0).
-    if lons[-1] > 180:
-        mask_lon_gt_180 = lons > 180
+    # (The largest spacing, for a region across Greenwich stored as the two ends of 0 to 360:
+    # moving its columns round puts it in one piece.)
+    spacing = np.max(np.diff(lons), initial=0.0)
+    rounding = _SAMPLING_ROUNDING * spacing
+    if lons[-1] <= 180:
+        return array, lons, lats
+    if 360.0 - (lons[-1] - lons[0]) > spacing + rounding:
+        # Regional: the columns either side of what it leaves out are more than a cell apart.
+        if lons[0] >= 180.0 - rounding:
+            lons = lons - 360.0
+        return array, lons, lats
 
-        # If we have longitudes at 0 and 360 then we don't want to wrap the 360 column to 0 since we'd end up with two 0 columns.
-        # Both columns should ideally be equal anyway (if input raster wraps 0->360 properly).
-        if np.isclose(lons[0], 0.0) and np.isclose(lons[-1], 360.0):
-            mask_lon_wrap = mask_lon_gt_180.copy()
-            mask_lon_wrap[-1] = False  # drop the 360 column altogether
-        else:
-            mask_lon_wrap = mask_lon_gt_180
-
-        # Wrap (180, 360) to (-180, 0).
-        array = hstack([array[:, mask_lon_wrap], array[:, ~mask_lon_gt_180]])
-        lons = np.hstack([lons[mask_lon_wrap] - 360.0, lons[~mask_lon_gt_180]])
-
-        # If the input grid crossed the dateline (180) then create a matching column at -180 so that the output wraps -180->180 properly.
-        #
-        # The dateline was crossed if there are longitudes in (0, 180), noting that we already wrapped (180, 360) to (-180, 0).
-        if lons[-1] > 0:
-            if np.isclose(lons[-1], 180.0):
-                # There's a longitude at 180, so duplicate it at -180.
-                array = hstack([array[:, [-1]], array])
-                lons = np.hstack([-180.0, lons])
-            else:
-                # There's no longitude at 180, so interpolate at 180 and insert at -180.
-                #
-                # The 360.0 accounts for the fact that lons[0] was wrapped above.
-                interp_180_weight = (180.0 - lons[-1]) / (360.0 - (lons[-1] - lons[0]))
-                if np.issubdtype(array.dtype, np.floating):
-                    # No value where either neighbour has none: on the plain data, with NaN
-                    # for the missing values. (Masked arithmetic leaves the first
-                    # neighbour's share under the mask: half its value, as data.)
-                    interp_180_column = (
-                        np.ma.filled(array[:, -1], np.nan) * (1.0 - interp_180_weight)
-                        + np.ma.filled(array[:, 0], np.nan) * interp_180_weight
-                    )
-                    if np.ma.isMaskedArray(array):
-                        interp_180_column = np.ma.masked_invalid(interp_180_column)
-                else:
-                    interp_180_column = (
-                        array[:, -1] * (1.0 - interp_180_weight)
-                        + array[:, 0] * interp_180_weight
-                    )
-                array = hstack([interp_180_column[:, np.newaxis], array])
-                lons = np.hstack([-180.0, lons])
-
-    return array, lons, lats
+    # Global. Without the first column repeated at the end (0 and 360), if it is...
+    columns = np.flatnonzero(lons < lons[0] + 360.0 - rounding)
+    # ...every longitude more than -180 and up to 180 (a hair either side of it is 180)...
+    lons = lons[columns]
+    lons = lons - 360.0 * np.ceil((lons - 180.0 - rounding) / 360.0)
+    order = np.argsort(lons)
+    columns, lons = columns[order], lons[order]
+    # ...and a column at 180 at -180 too.
+    if lons[-1] >= 180.0 - rounding:
+        columns = np.concatenate((columns[-1:], columns))
+        lons = np.concatenate(([-180.0], lons[:-1], [180.0]))
+    # (Indexing a masked array keeps its mask.)
+    return array[:, columns], lons, lats
 
 
 def _guess_data_variable_name(cdf: netCDF4.Dataset, x_name: str, y_name: str) -> Union[str, None]:  # type: ignore
@@ -307,7 +291,8 @@ def read_netcdf_grid(
     return_grids : bool, optional, default=False
         If set to ``True``, returns lon, lat arrays associated with the grid data.
     realign : bool, optional, default=False
-        if set to ``True``, realigns grid to -180/180 and flips the array if the latitudinal coordinates are decreasing.
+        Has no effect, and is only accepted for backward compatibility: a grid with
+        longitudes beyond 180 is always realigned (see the returned longitudes).
     resample : tuple, optional, default=None
         If provided as ``resample = (spacingX, spacingY)``, the grid data will be resampled with these x and y resolutions.
     resize : tuple, optional, default=None
@@ -326,14 +311,29 @@ def read_netcdf_grid(
     Returns
     -------
     grid_z : `MaskedArray`_
-        A `MaskedArray`_ object containing the grid data. The longitudes are re-aligned between -180 and 180 degrees.
+        A `MaskedArray`_ object containing the grid data.
         Missing values of floating-point data are NaN, as well as masked where the file has
         a fill value for them: ``np.asarray(grid_z)`` has NaN there (not the file's fill
         value), and so has ``grid_z.filled()``. (A grid that is resampled or resized is a
         plain array, with NaN for them.)
     lon, lat : `MaskedArray`_
-        When ``return_grids`` is ``True``, return two additional `MaskedArray`_ objects containing the longitudes and latitudes of the grid data.
+        When ``return_grids`` is ``True``, return two additional arrays containing the longitudes and latitudes of the grid data.
 
+        They are those in the file, unless it has longitudes beyond 180 degrees. Then the
+        grid is realigned to longitudes between -180 and 180 degrees, and its latitudes are
+        in increasing order:
+
+        * A global grid's columns are moved round, without changing their spacing. If it has
+          a column at 180 degrees (0 to 360 degrees, gridline-registered) that column is at
+          both -180 and 180; if not (0.5 to 359.5, pixel-registered) the grid has the same
+          columns as before (-179.5 to 179.5).
+        * A regional grid beyond 180 degrees (200 to 300) is moved as it is (-160 to -60).
+        * A regional grid across the dateline (100 to 200) keeps its longitudes, since it
+          would be in two pieces between -180 and 180. :func:`gplately.grids.sample_grid`
+          finds a point in it whichever way its longitude is given (190 or -170).
+
+        So take the grid's extent from them (``lon[0], lon[-1], lat[0], lat[-1]``), rather
+        than assume it is -180 to 180.
 
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
@@ -396,15 +396,9 @@ def read_netcdf_grid(
                 if (unique_grid == [0, 1]).all():
                     cdf_grid = cdf_grid.astype(bool)
 
-    # we realign the grid to -180/180 when the longitudes are from 0 to 360
-    # this is a temporary fix. we need a more sophisticated solution.
+    # Longitudes from 0 to 360, say, are realigned to -180 to 180.
     if np.max(cdf_lon) > 180:
-        # realign longitudes to -180/180 dateline
         cdf_grid_z, cdf_lon, cdf_lat = _realign_grid(cdf_grid, cdf_lon, cdf_lat)
-        if np.ma.isMaskedArray(cdf_grid_z) and np.issubdtype(
-            cdf_grid_z.dtype, np.floating
-        ):
-            cdf_grid_z.fill_value = np.nan
     else:
         cdf_grid_z = cdf_grid
 
@@ -1097,8 +1091,7 @@ def _check_age_grid_is_global(age_grid_filename, grid_lon=None, grid_lat=None):
     Global is 360 degrees of longitude (its first and last columns the same meridian, or no
     more than a cell apart across it), and latitudes to within half a cell of both poles: a
     gridline-registered or a pixel-registered global grid. And evenly spaced: a regional
-    grid across the dateline on longitudes of 0 to 360 is read as two pieces at either end
-    of -180 to 180.
+    grid across the dateline can be stored as two pieces at either end of -180 to 180.
 
     `grid_lon` and `grid_lat` are its coordinates, if it has been read; otherwise they are
     read from the file (without its data).
@@ -1176,14 +1169,6 @@ def _sample_age_grid_file(age_grid_filename, lon, lat, nearest_only=False):
         age_grid_filename, return_grids=True
     )
     _check_age_grid_is_global(age_grid_filename, grid_lon, grid_lat)
-    # read_netcdf_grid() realigns a grid on longitudes of 0 to 360 that has no column at 180
-    # (a pixel-registered one) by inserting a column at -180, interpolated across the
-    # dateline: half a cell before the next. sample_grid() takes the columns as evenly
-    # spaced, and wraps such a grid across the dateline itself, so that column is left out.
-    if grid_lon.size > 2 and abs(grid_lon[1] - grid_lon[0]) < 0.75 * abs(
-        grid_lon[2] - grid_lon[1]
-    ):
-        age_grid, grid_lon = age_grid[:, 1:], grid_lon[1:]
     return sample_grid(
         lon,
         lat,

@@ -1346,7 +1346,12 @@ class Raster(object):
         Returns
         -------
         Raster
-            The resampled grid. If ``inplace`` is set to ``True`` the returned raster is ``self``,
+            The resampled grid. Its nodes that are outside a regional raster (with
+            ``strict_spacing``, the last row and column can be) have no value: NaN, which
+            makes a raster of integers one of floating-point numbers, or black in an RGB
+            image of integers (transparent black in an RGBA image).
+
+            If ``inplace`` is set to ``True`` the returned raster is ``self``,
             otherwise a new :class:`Raster` object is returned.
         """
         if not (np.isfinite(spacingX) and np.isfinite(spacingY)):
@@ -1389,7 +1394,12 @@ class Raster(object):
             lats = np.linspace(y0, y1, ny)
         lonq, latq = np.meshgrid(lons, lats)
 
-        data = self.interpolate(lonq, latq, method=method)
+        data = np.asarray(self.interpolate(lonq, latq, method=method))
+        if data.ndim == 3 and data.dtype != self.data.dtype:
+            # An image of integers with nodes outside it, where it is NaN. It has to stay an
+            # image of integers: the colours of one of floating-point numbers are 0 to 1.
+            no_value = self._parse_fill_value(None)
+            data = np.where(np.isnan(data), no_value, data).astype(self.data.dtype)
         resampled_extent = (
             float(lons[0]),
             float(lons[-1]),
@@ -1404,7 +1414,7 @@ class Raster(object):
             return self
         else:
             return Raster(
-                np.asarray(data, dtype=self.data.dtype),
+                data,
                 self.plate_reconstruction,
                 resampled_extent,
                 time=self.time,
