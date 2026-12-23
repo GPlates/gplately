@@ -25,7 +25,6 @@ import warnings
 from multiprocessing import cpu_count
 from typing import List, Tuple, Union, cast, overload, Literal
 from shapely import polygons
-from xarray.core.types import InterpOptions
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -36,29 +35,22 @@ from pygplates import (
     RotationModel as _RotationModel,
     PolygonOnSphere as _PolygonOnSphere,
     FeatureCollection as _FeatureCollection,
-    Feature as _Feature,
     FiniteRotation as _FiniteRotation,
-    MultiPointOnSphere as _MultiPointOnSphere,
 )
 from cartopy.crs import PlateCarree as _PlateCarree
 from cartopy.mpl.geoaxes import GeoAxes as _GeoAxes
-from rasterio.enums import MergeAlg
-from rasterio.features import rasterize as _rasterize
-from rasterio.transform import from_bounds as _from_bounds
 from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from scipy.spatial import KDTree
-from scipy.spatial.transform import Rotation as _Rotation
 from scipy.ndimage import distance_transform_edt
 
 from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
 from .lib.exceptions import NegativeReconstructionTime
 from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
+from .lib.move_raster import moved_axes, rotate_points
 
-from .geometry import pygplates_to_shapely
 from .reconstruction import PlateReconstruction
-from .tools import griddata_sphere
 from .utils.io_utils import load_feature_collection, load_data_array_from_netcdf
 
 logger = logging.getLogger("gplately")
@@ -68,6 +60,19 @@ __all__ = [
     "GridRegistration",
     "Raster",
 ]
+
+
+def _with_value(values, outside, value):
+    """`values` with `value` where `outside`: as floating-point numbers, if `value` is NaN and
+    they are of a type without one (integers, say)."""
+    if not np.any(outside):
+        return values
+    if np.any(np.isnan(value)) and values.dtype.kind not in "fc":
+        values = values.astype(float)
+    else:
+        values = values.copy()
+    values[outside] = value
+    return values
 
 
 class Raster(object):
@@ -258,10 +263,10 @@ class Raster(object):
             len(self._lats) == self._data.shape[0]
         ), "The length of the latitude array does not match the number of rows in the data array."
 
-        if (not isinstance(data, str)) and (resample is not None):
+        if resample is not None:
             self.resample(*resample, inplace=True)
 
-        if (not isinstance(data, str)) and (resize is not None):
+        if resize is not None:
             self.resize(*resize, inplace=True)
 
     @property
@@ -274,10 +279,10 @@ class Raster(object):
         """Set a new reconstruction time and reconstruct the raster data."""
         new_time_f = self._get_valid_reconstruction_time(new_time)
         if not math.isclose(self._time, new_time_f):
-            self._time = new_time_f
             logger.info(
                 f"Reconstructing raster data inplace from current time {self._time} to a new time {new_time_f} Ma."
             )
+            # (This sets the time: it reconstructs from the time the raster has until then.)
             self.reconstruct(new_time_f, inplace=True)
         else:
             logger.warning(
@@ -742,6 +747,12 @@ class Raster(object):
             The reconstructed Raster as a Raster object or a numpy array.
             Areas with no valid data will be filled with ``fill_value``.
 
+            A global raster has the same longitudes and latitudes once reconstructed. A
+            regional raster has those of the region its cells move to (those on a plate, at
+            both times), with the same spacing. If that region crosses the dateline it is in one
+            piece, with longitudes that go on past 180 (170 to 200, say). So use the
+            :class:`Raster` returned, rather than an array, for a regional raster.
+
 
         .. note::
 
@@ -787,46 +798,21 @@ class Raster(object):
                     )
                 )
             _parsed_fill_value = self._parse_fill_value(fill_value)
-            # Raster normalization is expensive. Normalize your raster beforehand if you need to call reconstruct() repeatedly.
-            if not self.is_normalized():
-                # If the raster is in 0-360 convention, we need to convert it to -180/180 convention for reconstruction,
-                # and then convert it back to 0-360 convention after reconstruction.
-                # The reason is that the static polygons are usually defined in -180/180 convention.
-                # The mismatch of longitude conventions may cause problems when determining the plate IDs for the raster cells.
-
-                # NOTE: See the warning below
-                # TODO: The code below assumes the partitioning features (static polygons) are in -180/180 convention.
-                # If they are in 0-360 convention, the code may not work correctly. We need to check the longitude convention of the partitioning features and convert them if necessary.
-                _normalized_raster = self.normalized()
-                _reconstructed_raster = _normalized_raster._reconstruct_impl(
-                    to_time=to_time_f,
-                    rotation_model=rotation_model,
-                    partitioning_features=partitioning_features,
-                    threads=threads,
-                    fill_value=_parsed_fill_value,
-                    use_spatial_tree=use_spatial_tree,
-                )
-
-                if self.longitude_convention == LongitudeConvention.POSITIVE_360:
-                    _reconstructed_raster = (
-                        _reconstructed_raster.to_longitude_positive_360()
-                    )
-
-                if self.origin == "upper":
-                    _reconstructed_raster.data = np.flipud(_reconstructed_raster.data)
-                    _reconstructed_raster.lats = np.flip(_reconstructed_raster.lats)
-            else:
-                _reconstructed_raster = self._reconstruct_impl(
-                    to_time=to_time_f,
-                    rotation_model=rotation_model,
-                    partitioning_features=partitioning_features,
-                    threads=threads,
-                    fill_value=_parsed_fill_value,
-                    use_spatial_tree=use_spatial_tree,
-                )
+            _reconstructed_raster = self._reconstruct_impl(
+                to_time=to_time_f,
+                rotation_model=rotation_model,
+                partitioning_features=partitioning_features,
+                threads=threads,
+                fill_value=_parsed_fill_value,
+                use_spatial_tree=use_spatial_tree,
+            )
 
             if inplace:
-                self.data = _reconstructed_raster.data
+                # (With its coordinates: a regional raster moves.)
+                self._data = _reconstructed_raster.data
+                self._lons = _reconstructed_raster.lons
+                self._lats = _reconstructed_raster.lats
+                self._invalidate_spatial_cache()
                 self._time = to_time_f
                 self.fill_value = _parsed_fill_value
                 if rotation_model is not None:
@@ -939,16 +925,16 @@ class Raster(object):
         return new_obj
 
     def is_global(self) -> bool:
-        """Check if the raster covers the whole globe."""
-        if not math.isclose(abs(self.lats[-1] - self.lats[0]), 180):
-            return False
+        """Check if the raster covers the whole globe.
 
-        if np.isclose(self.lons[-1] - self.lons[0], 360):
-            # something like [0, 1, 2, ..., 359, 360] or [-180, -179, ..., 179, 180]
-            return True
-        avg_spacing = np.mean(np.diff(self.lons))
-        # something like [0, 1, 2, ..., 358, 359] or [-180, -179, ..., 178, 179], without the duplicate 360 or 180 at the end, but still covering the whole globe
-        return (self.lons[-1] - self.lons[0]) >= (360 - 1.5 * avg_spacing)
+        That is 360 degrees of longitude, with or without the first meridian repeated in the
+        last column (-180 to 180, or -180 to 179), and latitudes to within half a cell of both
+        poles. So a pixel-registered global raster (-179.5 to 179.5, and -89.5 to 89.5) is
+        global too.
+        """
+        from .grids._grids import _spans_globe
+
+        return _spans_globe(self.lons, self.lats)
 
     def is_normalized(self) -> bool:
         """Check if the raster is normalized.
@@ -1144,15 +1130,24 @@ class Raster(object):
         fill_value=np.nan,
         pointwise=True,
     ) -> np.ndarray:
-        """
-        Interpolate `data` at given longitude/latitude locations.
+        """Interpolate the raster at given longitude/latitude locations.
 
-        `data` may be:
-        - 2D, with dims ('lat', 'lon')
-        - 3D, with dims ('lat', 'lon', <channel>) for RGB/RGBA images
+        The sampling is that of :func:`gplately.grids.sample_grid`, as in :meth:`interpolate`:
+        across the dateline if the raster spans 360 degrees of longitude, and whichever way a
+        longitude is given (190 or -170).
 
         Parameters
         ----------
+        lons, lats : array_like
+            The locations. See `pointwise`.
+        data : xarray.DataArray, optional
+            Interpolate this, with its own coordinates, instead of this raster.
+        method : InterpMethod, default: InterpMethod.LINEAR
+            ``NEAREST``, ``LINEAR`` (or ``SLINEAR``), ``QUADRATIC``, ``CUBIC`` or ``QUINTIC``.
+        fill_value : float or int, default: NaN
+            The value for locations outside a raster that does not span the globe. If it is NaN
+            and there are such locations, those of a raster of integers are given as
+            floating-point numbers.
         pointwise : bool
             If True (default), `lons`/`lats` are treated as paired query
             points (lons[i], lats[i]) — e.g. sampling at scattered station
@@ -1167,71 +1162,46 @@ class Raster(object):
         -------
         np.ndarray
         """
-        lons = np.asarray(lons)
-        lats = np.asarray(lats)
+        raster = self if data is None else Raster(data)
 
-        if data is None:
-            data = self.to_data_array()
+        orders = {
+            InterpMethod.NEAREST: 0,
+            InterpMethod.LINEAR: 1,
+            InterpMethod.SLINEAR: 1,
+            InterpMethod.QUADRATIC: 2,
+            InterpMethod.CUBIC: 3,
+            InterpMethod.QUINTIC: 5,
+        }
+        method = InterpMethod(method)
+        if method not in orders:
+            raise ValueError(f"Rasters cannot be interpolated with method {method}.")
 
-        assert data is not None and isinstance(
-            data, xr.DataArray
-        ), "The `data` variable must be an xarray DataArray"
-
-        orig_dtype = data.dtype
-
-        if "lat" not in data.dims or "lon" not in data.dims:
-            raise ValueError(
-                f"The `data` variable must have 'lat' and 'lon' dimensions, got {data.dims}"
-            )
-
+        lons, lats = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
         if pointwise:
             if lons.shape != lats.shape:
                 raise ValueError(
                     "lons and lats must have the same shape for pointwise interp"
                 )
-
-            # wrap query points as DataArrays sharing a common dim so xarray
-            # does pointwise (vectorized) interpolation instead of building
-            # an outer-product grid
-            lon_da = xr.DataArray(lons, dims="points")
-            lat_da = xr.DataArray(lats, dims="points")
-
-            result = data.interp(
-                lon=lon_da,
-                lat=lat_da,
-                method=cast(InterpOptions, method.value),
-                kwargs={"fill_value": fill_value, "bounds_error": False},
-            )
-
-            # move 'points' to the front, keep any remaining dims (e.g. channel) after it
-            extra_dims = [d for d in result.dims if d != "points"]
-            if extra_dims:
-                result = result.transpose("points", *extra_dims)
-
         else:
-            # grid mode: lons/lats are new 1D coordinate axes, xarray
-            # broadcasts them as an outer product, replacing 'lon' and 'lat'
-            # in place — original dim order (lat, lon, [channel]) is preserved
-            result = data.interp(
-                lon=lons,
-                lat=lats,
-                method=cast(InterpOptions, method.value),
-                kwargs={"fill_value": fill_value, "bounds_error": False},
-            )
+            lons, lats = np.meshgrid(lons, lats)
 
-        values = result.values
+        values, _, outside = raster._sample(lons, lats, order=orders[method])
+        return _with_value(values, outside, fill_value)
 
-        if np.issubdtype(orig_dtype, np.integer):
-            info = np.iinfo(orig_dtype)
-            # NaNs can appear from fill_value / out-of-bounds points; interp
-            # output can't be safely rounded to int while NaNs are present,
-            # so fill them with 0 first (adjust default if 0 isn't a sane nodata value)
-            values = np.nan_to_num(values, nan=0)
-            values = np.clip(np.round(values), info.min, info.max).astype(orig_dtype)
-        else:
-            values = values.astype(orig_dtype)
+    def _sample(self, lons, lats, *, order):
+        """Sample the raster at points, with interpolation of spline `order`. As
+        :func:`gplately.grids.sample_grid`, but returns ``(values, indices, outside)``: the
+        values in the raster's data type, the rows and columns of the nearest nodes, and
+        whether each point is outside the raster (its value means nothing)."""
+        from .grids._grids import _even_coordinates, _sample_evenly_spaced_grid
 
-        return values
+        return _sample_evenly_spaced_grid(
+            _even_coordinates(lons, self.lons, 360.0),
+            _even_coordinates(np.clip(lats, -90.0, 90.0), self.lats),
+            self.data,
+            self.extent,
+            order,
+        )
 
     def interpolate(
         self,
@@ -1335,7 +1305,9 @@ class Raster(object):
             :class:`Raster` object.
 
         strict_spacing : bool, default=True
-            Controls whether spacing or extent is preserved exactly.
+            Controls whether spacing or extent is preserved exactly. (That of a
+            pixel-registered global raster, -179.5 to 179.5 say, is the extent of its cells:
+            it is resampled to another, -179.75 to 179.75.)
 
             - If ``True``, output spacing is exactly ``spacingX``/``spacingY`` and
                 the output extent may differ slightly from the input extent.
@@ -1354,6 +1326,8 @@ class Raster(object):
             If ``inplace`` is set to ``True`` the returned raster is ``self``,
             otherwise a new :class:`Raster` object is returned.
         """
+        from .grids._grids import _is_evenly_spaced, _resampled_axis
+
         if not (np.isfinite(spacingX) and np.isfinite(spacingY)):
             raise ValueError("Spacing values must be finite numbers.")
         if spacingX <= 0.0 or spacingY <= 0.0:
@@ -1362,20 +1336,32 @@ class Raster(object):
         # Don't need to resample if the spacings are the same.
         dX = np.abs(np.diff(self.lons)).mean()
         dY = np.abs(np.diff(self.lats)).mean()
-        if np.isclose(dX, spacingX) and np.isclose(dY, spacingY):
+        if (
+            np.isclose(dX, spacingX)
+            and np.isclose(dY, spacingY)
+            and _is_evenly_spaced(self.lons)
+            and _is_evenly_spaced(self.lats)
+        ):
             if inplace:
                 return self
             else:
                 return Raster(
                     self.data,  # note: this gets copied in Raster constructor
                     self.plate_reconstruction,
-                    self.extent,
                     time=self.time,
+                    lons=self.lons,
+                    lats=self.lats,
                 )
 
-        x0, x1, y0, y1 = self.extent
-        nx = round(np.abs(x1 - x0) / spacingX) + 1
-        ny = round(np.abs(y1 - y0) / spacingY) + 1
+        lons = _resampled_axis(
+            self.lons, 360.0, spacing=spacingX, exact_spacing=strict_spacing
+        )
+        lats = _resampled_axis(
+            self.lats, 180.0, spacing=spacingY, exact_spacing=strict_spacing
+        )
+        # An exact spacing can go past a pole.
+        lats = lats[np.abs(lats) <= 90.0 + 1e-6 * spacingY]
+        nx, ny = lons.size, lats.size
         if nx < 2 or ny < 2:
             raise ValueError(
                 f"Resampling spacings are too large for the given extent. Resulting grid would have shape ({ny}, {nx})."
@@ -1384,14 +1370,6 @@ class Raster(object):
             logger.warning(
                 f"The resulting grid after resampling would have shape ({ny}, {nx}). It may take too long to reconstruct. Consider using smaller spacings."
             )
-        if strict_spacing:
-            x_direction = 1.0 if x1 >= x0 else -1.0
-            y_direction = 1.0 if y1 >= y0 else -1.0
-            lons = x0 + x_direction * spacingX * np.arange(nx, dtype=float)
-            lats = y0 + y_direction * spacingY * np.arange(ny, dtype=float)
-        else:
-            lons = np.linspace(x0, x1, nx)
-            lats = np.linspace(y0, y1, ny)
         lonq, latq = np.meshgrid(lons, lats)
 
         data = np.asarray(self.interpolate(lonq, latq, method=method))
@@ -1400,12 +1378,6 @@ class Raster(object):
             # image of integers: the colours of one of floating-point numbers are 0 to 1.
             no_value = self._parse_fill_value(None)
             data = np.where(np.isnan(data), no_value, data).astype(self.data.dtype)
-        resampled_extent = (
-            float(lons[0]),
-            float(lons[-1]),
-            float(lats[0]),
-            float(lats[-1]),
-        )
         if inplace:
             self._data = data
             self._lons = lons
@@ -1416,9 +1388,9 @@ class Raster(object):
             return Raster(
                 data,
                 self.plate_reconstruction,
-                resampled_extent,
                 time=self.time,
-                origin=self.origin,
+                lons=lons,
+                lats=lats,
             )
 
     @overload
@@ -1502,14 +1474,17 @@ class Raster(object):
                     else Raster(
                         self.data,  # note: this gets copied in Raster constructor
                         self.plate_reconstruction,
-                        self.extent,
                         time=self.time,
+                        lons=self.lons,
+                        lats=self.lats,
                     )
                 )
 
         # construct grid
-        lons = np.linspace(self.extent[0], self.extent[1], resX)
-        lats = np.linspace(self.extent[2], self.extent[3], resY)
+        from .grids._grids import _resampled_axis
+
+        lons = _resampled_axis(self.lons, 360.0, size=resX)
+        lats = _resampled_axis(self.lats, 180.0, size=resY)
         lonq, latq = np.meshgrid(lons, lats)
 
         data: np.ndarray = self.interpolate(lonq, latq, method=method)
@@ -1532,8 +1507,9 @@ class Raster(object):
                 return Raster(
                     data,
                     self.plate_reconstruction,
-                    self.extent,
                     time=self.time,
+                    lons=lons,
+                    lats=lats,
                 )
 
     def fill_NaNs(self, inplace=False, return_array=False):
@@ -1547,7 +1523,12 @@ class Raster(object):
     def save_to_netcdf4(self, filename, significant_digits=None, fill_value=None):
         """Saves the :class:`Raster` object as a netCDF4 file."""
         self._write_netcdf_grid(
-            str(filename), self.data, self.extent, significant_digits, fill_value
+            str(filename),
+            self.data,
+            significant_digits=significant_digits,
+            fill_value=fill_value,
+            lons=self.lons,
+            lats=self.lats,
         )
 
     def save_as_image(
@@ -1627,7 +1608,9 @@ class Raster(object):
         Returns
         -------
         Raster
-            An instance of the :class:`Raster` object containing the rotated grid.
+            An instance of the :class:`Raster` object containing the rotated grid. If the
+            raster is regional, it covers the region that this one rotates to (across the
+            dateline, with longitudes that go on past 180), and has no value around it.
         """
 
         if reconstruction_time is None:
@@ -1658,65 +1641,63 @@ class Raster(object):
         )
         reference_frame_conversion_rotation = to_rotation * from_rotation.get_inverse()
 
-        # Resize the input grid to the specified output resolution before rotating.
-        if grid_spacing_degrees is None:
-            resX = len(self.lons)
-            resY = len(self.lats)
-        else:
+        # Resample the input grid to the specified output resolution before rotating.
+        raster = self._evenly_spaced()
+        if grid_spacing_degrees is not None:
             if not np.isfinite(grid_spacing_degrees) or grid_spacing_degrees <= 0:
                 raise ValueError(
                     "`grid_spacing_degrees` must be a positive finite number."
                 )
-            # import here to avoid circular import issues
-            from .grids import num_grid_points as _num_grid_points
-
-            resX = _num_grid_points(
-                grid_spacing_degrees, self.extent[0], self.extent[1]
+            raster = raster.resample(
+                grid_spacing_degrees, grid_spacing_degrees, strict_spacing=False
             )
-            resY = _num_grid_points(
-                grid_spacing_degrees, self.extent[2], self.extent[3]
+            spacing = abs(raster.lons[1] - raster.lons[0])
+            if not math.isclose(spacing, grid_spacing_degrees, rel_tol=1e-6):
+                logger.warning(
+                    f"A grid spacing of {grid_spacing_degrees} degrees does not divide the extent of the raster evenly. Using {spacing} degrees."
+                )
+
+        # The same region as the input grid if it is global, or else the one it moves to.
+        rotations = [reference_frame_conversion_rotation]
+        inverse_rotation = reference_frame_conversion_rotation.get_inverse()
+        lons, lats = raster.lons, raster.lats
+        if not raster.is_global():
+            moved_poles = [
+                pole.to_lat_lon()[0]
+                for pole in (pygplates.PointOnSphere.north_pole, pygplates.PointOnSphere.south_pole)  # type: ignore
+                if raster._covers_any([inverse_rotation * pole])
+            ]
+            lons, lats = moved_axes(
+                lons,
+                lats,
+                np.zeros(raster.shape[:2], dtype=int),
+                rotations,
+                moved_poles,
             )
-        resized_input_grid = self.resize(resX, resY, inplace=False)
 
-        # Get the flattened lons, lats
-        llons, llats = np.meshgrid(resized_input_grid.lons, resized_input_grid.lats)
-        llons = llons.ravel()
-        llats = llats.ravel()
-
-        # Convert lon-lat points of Raster grid to pyGPlates points
-        input_points = _MultiPointOnSphere((lat, lon) for lon, lat in zip(llons, llats))
-        # Get grid values of the resized Raster object
-        values = np.array(resized_input_grid.data).ravel()
-
-        # Rotate grid nodes to the other reference frame
-        output_points = reference_frame_conversion_rotation * input_points
-
-        # Assemble rotated points with grid values.
-        out_lon = np.empty_like(llons)
-        out_lat = np.empty_like(llats)
-        zdata = np.empty_like(values)
-        for i, point in enumerate(output_points):
-            out_lat[i], out_lon[i] = point.to_lat_lon()
-            zdata[i] = values[i]
-
-        # Create a regular grid on which to interpolate lats, lons and zdata
-        # Use the extent of the original Raster object
-        extent_globe = self.extent
-
-        grid_lon = np.linspace(extent_globe[0], extent_globe[1], resX)
-        grid_lat = np.linspace(extent_globe[2], extent_globe[3], resY)
-
-        X, Y = np.meshgrid(grid_lon, grid_lat)
-
-        # Interpolate lons, lats and zvals over a regular grid using nearest
-        # neighbour interpolation
-        Z = griddata_sphere((out_lon, out_lat), zdata, (X, Y), method="nearest")
+        # Each output node has the value of the input node nearest to where it rotates back to.
+        output_lons, output_lats = np.meshgrid(lons, lats)
+        values, _, outside = raster._sample(
+            *rotate_points(
+                output_lons,
+                output_lats,
+                np.zeros(output_lons.shape, dtype=int),
+                [inverse_rotation],
+            ),
+            order=0,
+        )
+        no_value = np.nan
+        if values.ndim == 3 and values.dtype.kind in "iu":
+            no_value = self._parse_fill_value(None)
+        rotated = Raster(
+            _with_value(values, outside, no_value), time=self.time, lons=lons, lats=lats
+        )
 
         # Write output grid to netCDF if requested.
         if output_name:
-            self._write_netcdf_grid(output_name, Z, extent=extent_globe)
+            rotated.save_to_netcdf4(output_name)
 
-        return Raster(data=Z, extent=extent_globe)
+        return rotated
 
     def sample_values(self, *, lons, lats, method="linear"):
         """Sample grid data at a set of locations. This function is superseded by :meth:`Raster.query` and is kept for backward compatibility."""
@@ -1748,6 +1729,9 @@ class Raster(object):
     ):
         """Query raster values at given longitude/latitude coordinates.
 
+        A point outside a raster that does not span the globe is NaN, and the values are then
+        floating-point numbers, even those of a raster of integers.
+
         Parameters
         ----------
         lons, lats : np.ndarray
@@ -1761,7 +1745,7 @@ class Raster(object):
 
         Returns
         -------
-        tuple
+        numpy.ndarray
             Sampled values at the given coordinates.
         """
         if region_of_interest is not None:
@@ -1804,65 +1788,50 @@ class Raster(object):
         Raster
             The clipped raster.
         """
+        x_min, x_max, y_min, y_max = (float(x) for x in extent)
         if (
-            extent[0] >= extent[1]
-            or extent[2] >= extent[3]
-            or extent[0] < -180
-            or extent[1] > 180
-            or extent[2] < -90
-            or extent[3] > 90
+            x_min >= x_max
+            or x_max - x_min > 360
+            or y_min >= y_max
+            or y_min < -90
+            or y_max > 90
         ):
-            raise Exception(f"Invalid extent: {extent}")
+            raise ValueError(f"Invalid extent: {extent}")
 
-        original_extent = self.normalized_extent
-
-        if (
-            extent[0] < original_extent[0]
-            or extent[1] > original_extent[1]
-            or extent[2] < original_extent[2]
-            or extent[3] > original_extent[3]
-        ):
-            raise Exception(
-                f"The given extent is out of scope. {extent} -- {original_extent}"
-            )
-        y_len, x_len = self.data.shape[0:2]
-        logger.debug(f"the shape of raster data x:{x_len} y:{y_len}")
-
-        x0 = math.floor(
-            (extent[0] - original_extent[0])
-            / (original_extent[1] - original_extent[0])
-            * (x_len - 1)
-        )
-        x1 = math.ceil(
-            (extent[1] - original_extent[0])
-            / (original_extent[1] - original_extent[0])
-            * (x_len - 1)
-        )
-        y0 = math.floor(
-            (extent[2] - original_extent[2])
-            / (original_extent[3] - original_extent[2])
-            * (y_len - 1)
-        )
-        y1 = math.ceil(
-            (extent[3] - original_extent[2])
-            / (original_extent[3] - original_extent[2])
-            * (y_len - 1)
-        )
-        new_extent = (
-            x0 / (x_len - 1) * (original_extent[1] - original_extent[0]) - 180,
-            x1 / (x_len - 1) * (original_extent[1] - original_extent[0]) - 180,
-            y0 / (y_len - 1) * (original_extent[3] - original_extent[2]) - 90,
-            y1 / (y_len - 1) * (original_extent[3] - original_extent[2]) - 90,
-        )
-        ret = self.copy()
-        ret.lats, ret.lons = ret._get_lats_lons_from_extent_origin(new_extent, "lower")
-        if self.origin == "upper":
-            ret.data = np.flipud(self.data)[y0 : y1 + 1, x0 : x1 + 1]
-            ret.data = ret.data[::-1]
-            ret.lats = ret.lats[::-1]
+        # The raster's longitudes may be 0 to 360, or go past 180, and those given -180 to 180.
+        lons, lats = np.sort(self.lons), np.sort(self.lats)
+        rounding = 1e-6
+        for shift in (0.0, 360.0, -360.0):
+            if (
+                x_min + shift >= lons[0] - rounding
+                and x_max + shift <= lons[-1] + rounding
+            ):
+                break
         else:
-            ret.data = self.data[y0 : y1 + 1, x0 : x1 + 1]
+            shift = None
+        if shift is None or y_min < lats[0] - rounding or y_max > lats[-1] + rounding:
+            raise ValueError(
+                f"The given extent is out of scope. {extent} -- {self.normalized_extent}"
+            )
 
+        def nodes_around(coords, lowest, highest):
+            # From the last node before (or at) the lowest to the first after the highest.
+            first = np.searchsorted(coords, lowest + rounding, side="right") - 1
+            last = np.searchsorted(coords, highest - rounding, side="left")
+            return slice(max(first, 0), last + 1)
+
+        columns = nodes_around(lons, x_min + shift, x_max + shift)
+        rows = nodes_around(lats, y_min, y_max)
+        if self.lons[0] > self.lons[-1]:
+            columns = slice(lons.size - columns.stop, lons.size - columns.start)
+        if self.origin == "upper":
+            rows = slice(lats.size - rows.stop, lats.size - rows.start)
+
+        ret = self.copy()
+        ret._data = self.data[rows, columns].copy()
+        ret._lons = self.lons[columns].copy()
+        ret._lats = self.lats[rows].copy()
+        ret._invalidate_spatial_cache()
         return ret
 
     def clip_by_polygons(
@@ -1888,32 +1857,11 @@ class Raster(object):
                     f"Expected a list of pygplates.PolygonOnSphere objects, got {type(polygon)}"
                 )
 
-        shapely_polygons = pygplates_to_shapely(
-            polygons,
-            tessellate_degrees=0.1,
-        )
-        if not isinstance(shapely_polygons, list):
-            shapely_polygons = [shapely_polygons]
+        from .grids._grids import _rasterise_at_nodes
 
-        nx = len(self.lons)
-        ny = len(self.lats)
-        minx, maxx, miny, maxy = self.normalized_extent
-
-        polygon_mask = _rasterize(
-            shapes=zip(shapely_polygons, [1] * len(shapely_polygons)),
-            out_shape=(ny, nx),
-            fill=0,
-            dtype=np.uint8,
-            merge_alg=MergeAlg.replace,
-            transform=_from_bounds(minx, miny, maxx, maxy, nx, ny),
-        )
-        if polygon_mask is not None:
-            polygon_mask = polygon_mask.astype(bool)
-        else:
-            raise ValueError("Failed to rasterize the polygons.")
-
-        if self.origin == "lower":
-            polygon_mask = np.flipud(polygon_mask)
+        polygon_mask = _rasterise_at_nodes(
+            polygons, [1] * len(polygons), self.lons, self.lats, 0, np.uint8
+        ).astype(bool)
 
         if self.data.ndim == 3:
             polygon_mask = polygon_mask[..., np.newaxis]
@@ -1930,7 +1878,6 @@ class Raster(object):
 
         ret = self.copy()
         ret.data = np.asarray(clipped_data, dtype=self.data.dtype)
-        ret.extent = self.extent
         ret.fill_value = fill_value
         return ret
 
@@ -2012,15 +1959,15 @@ class Raster(object):
 
         if isinstance(ax, _GeoAxes) and "transform" not in kwargs.keys():
             kwargs["transform"] = _PlateCarree()
-        extent = self.extent
-        if self.origin == "upper":
-            extent = (
-                extent[0],
-                extent[1],
-                extent[3],
-                extent[2],
+        # The image's edges are those of its cells, half a cell out from the nodes.
+        (west, east), (south, north) = (
+            (
+                float(coords[0]) - 0.5 * (coords[-1] - coords[0]) / (len(coords) - 1),
+                float(coords[-1]) + 0.5 * (coords[-1] - coords[0]) / (len(coords) - 1),
             )
-        self.data[self.data is None] = 0
+            for coords in (self.lons, np.sort(self.lats))
+        )
+        extent = (west, east, south, north)
         im = ax.imshow(self.data, origin=self.origin, extent=extent, **kwargs)
         return im
 
@@ -2036,30 +1983,24 @@ class Raster(object):
     ) -> "Raster":
         """Reconstruct the raster from its current time to a new time.
 
-        .. note::
-            The `RotationModel` object associated with the orginal raster data in this object is self.plate_reconstruction.rotation_model.
-            User may provide a different `RotationModel` object to reconstruct the raster data to a new time, such as useing a different anchor plate ID.
-
         This is a private method and not intended to be called directly by users.
         Instead, users should call the public method :meth:`reconstruct` to reconstruct the raster data.
         The doc is provided here for developers/AI assistants who want to understand the implementation of the raster reconstruction.
 
         .. note::
 
-            There are two options to reconstruct the raster data.
+            1. Get the partitioning polygons at the raster's current time, `from_time`, and
+               rotate them to `to_time`.
+            2. Find the longitudes and latitudes of the output raster: this raster's, if it is
+               global, and otherwise those of the region its cells move to.
+            3. Find the plate of each output node, from the polygons at `to_time`, and rotate
+               the node back to `from_time`.
+            4. Give it the value of this raster's node nearest to there. Or, with
+               `use_spatial_tree`, that of the node that is nearest to it at `to_time` (which
+               can be one on another plate).
 
-            Option 1: Use spatial tree (use_spatial_tree=True)
-                1. Get the partitioning polygons at the `from_time`.
-                2. Reconstruct the partitioning polygons to the `to_time`.
-                3. Initialize the output raster and get the output sample points that are inside the partitioning polygons at `to_time`.
-                4. Reconstruct the input sample points to the `to_time`.
-                5. Use spatial tree to find the nearest input sample point for each output sample point and get the value.
-
-            Option 2: Use raster interpolation (use_spatial_tree=False)
-                1. Get the partitioning polygons at the `from_time`.
-                2. Reconstruct the partitioning polygons to the `to_time`.
-                3. Initialize the output raster and get the output sample points that are inside the partitioning polygons at `to_time`.
-                4. Reverse reconstruct the output sample points to the `from_time` and query the raster values at those points.
+            Each step works on the raster's own longitudes (-180 to 180, 0 to 360, or any
+            other), and on rows in either order.
 
         Parameters
         ----------
@@ -2068,6 +2009,7 @@ class Raster(object):
         rotation_model : Union[pygplates.RotationModel, None], default None
             The rotation model used to reconstruct the raster data to the `to_time`.
             If None is provided, the default rotation model in self.plate_reconstruction.rotation_model will be used.
+            (The one in self.plate_reconstruction is the one the raster is in at its current time.)
         partitioning_features : Union[pygplates.FeatureCollection, None], default None
             The features used to partition the raster grid and assign plate IDs, such as static polygons.
             If None is provided, the `self.plate_reconstruction.static_polygons` will be used.
@@ -2084,9 +2026,7 @@ class Raster(object):
         Raster
             The reconstructed raster. Areas outside of the partitioning polygons will be filled with invalid/default values.
         """
-        assert (
-            self.is_normalized()
-        ), "Raster data must be normalized before calling Raster._reconstruct_impl()."
+        from .grids._grids import _rasterise_at_nodes
 
         # The original time of the raster data, which is the time when the raster data was created or last reconstructed.
         from_time = self.time
@@ -2101,740 +2041,250 @@ class Raster(object):
                 "Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged",
                 UserWarning,
             )
-            return self
+            return self.copy()
 
-        # Get the partitioning polygons at the `from_time` and their corresponding features(we need the features to query plate IDs, or other attributes).
-        # Only get those polygons that are valid at both the `from_time` and `to_time`,
-        # and if they intersect with the raster data extent(not global raster), they will be cut to fit into the extent.
-        # This will make sure the reconstructed raster doesn't contain interpolated data which shouldn't be there.
-        # For example, if the orignal raster covers only half of Australia, you may not want the interpolated data to show up in the other half of Australia after reconstruction.
+        assert (
+            self.plate_reconstruction is not None
+        ), "A valid PlateReconstruction object is required here!"
         if partitioning_features is None:
-            assert (
-                self.plate_reconstruction is not None
-            ), "A valid PlateReconstruction object is required here!"
             partitioning_features = self.plate_reconstruction.static_polygons
+
+        raster = self._evenly_spaced()
 
         # Accept all supported forms (filenames, FeatureCollection, Feature, lists)
         # and normalize them before feature-level operations.
-        partitioning_features = load_feature_collection(partitioning_features)
-        (
-            partitioning_polygons_at_from_time,
-            features_of_partitioning_polygons_at_from_time,
-        ) = self._get_partitioning_polygons_at_from_time(
-            partitioning_features=partitioning_features,
-            from_time=from_time,
-            to_time=to_time,
+        polygons, plate_ids = self._get_partitioning_polygons(
+            load_feature_collection(partitioning_features), from_time, to_time
         )
-        logger.debug(
-            f"Number of partitioning polygons at from_time {from_time}: {len(partitioning_polygons_at_from_time)}"
-        )
-        assert len(partitioning_polygons_at_from_time) == len(
-            features_of_partitioning_polygons_at_from_time
-        ), "The number of partitioning polygons and their corresponding features must be the same."
-
-        # We also need to reconstruct the partitioning polygons to the `to_time`.
-        (
-            partitioning_polygons_at_to_time,
-            features_of_partitioning_polygons_at_to_time,
-        ) = self._get_partitioning_polygons_at_to_time(
-            partitioning_polygons_at_from_time,
-            features_of_partitioning_polygons_at_from_time,
-            from_time,
-            to_time,
-            rotation_model,
-        )
-
-        # Initialize the output raster and get the output sample points that are inside the partitioning polygons at `to_time`.
-        (
-            output_raster,
-            output_raster_extent,
-            output_sample_points_lons,
-            output_sample_points_lats,
-            output_sample_points_pids,
-            output_sample_points_row_col_indices,
-        ) = self._get_output_raster_and_sample_points(
-            partitioning_polygons_at_to_time,
-            features_of_partitioning_polygons_at_to_time,
-            fill_value=fill_value,
-        )
-
-        if not use_spatial_tree:
-            logger.debug(
-                f"Using raster interpolation to reconstruct the raster data from time {from_time} to {to_time}."
+        if not raster.is_global() and len(polygons) > 0:
+            # Only those with some of the raster in them: the others could only hide it, where
+            # polygons overlap at `to_time`.
+            polygon_grid = _rasterise_at_nodes(
+                polygons, range(len(polygons)), raster.lons, raster.lats, -1, np.int32
             )
-            (
-                reverse_reconstructed_lons,
-                reverse_reconstructed_lats,
-            ) = self._reverse_reconstruct_data_points(
-                from_time=from_time,
-                to_time=to_time,
-                lons=output_sample_points_lons,
-                lats=output_sample_points_lats,
-                plate_ids=output_sample_points_pids,
-                rotation_model=rotation_model,
+            used = [
+                index
+                for index, polygon in enumerate(polygons)
+                # (Some have no node of the raster in them, but are in part of a cell.)
+                if index in polygon_grid or raster._covers_any(polygon.get_points())
+            ]
+            polygons = [polygons[index] for index in used]
+            plate_ids = [plate_ids[index] for index in used]
+
+        # The parts of the raster that move are its plates.
+        plates, plate_of_polygon = np.unique(
+            np.array(plate_ids, dtype=int), return_inverse=True
+        )
+        rotations = [
+            self._get_plate_rotation(int(plate_id), from_time, to_time, rotation_model)
+            for plate_id in plates
+        ]
+        moved_polygons = [
+            rotations[plate] * polygon
+            for plate, polygon in zip(plate_of_polygon, polygons)
+        ]
+
+        def plates_at_from_time(lons, lats):
+            return _rasterise_at_nodes(
+                polygons, plate_of_polygon, lons, lats, -1, np.int32
             )
 
-            values = self.interp(
-                lons=reverse_reconstructed_lons,
-                lats=reverse_reconstructed_lats,
-                method=InterpMethod.NEAREST,
+        def plates_at_to_time(lons, lats):
+            return _rasterise_at_nodes(
+                moved_polygons, plate_of_polygon, lons, lats, -1, np.int32
             )
 
-            # The interpolated values may contain a few old fill value, which is a tiny problem by itself(just a small number near the polgyon boundaries).
-            # However, the issue will be amplified when use the method `Raster.fill_gaps()` to fill the gaps in the raster, which will propagate the old fill value to a much larger area.
-            # We need to replace the old fill value with the new fill value.
-            if self.fill_value is not None and self.fill_value != fill_value:
-                logger.debug(
-                    f"Replacing fill value {self.fill_value} with new fill value {fill_value}."
-                )
-                Raster._replace_values(
-                    values,
-                    self.fill_value,
-                    fill_value,
-                )
-
-            output_raster[
-                output_sample_points_row_col_indices[:, 0],
-                output_sample_points_row_col_indices[:, 1],
-            ] = values
+        if len(polygons) == 0:
+            logger.warning(
+                f"None of the raster is on a partitioning polygon at both {from_time} and {to_time} Ma: the reconstructed raster has no values."
+            )
+            lons, lats = raster.lons, raster.lats
+        elif raster.is_global():
+            lons, lats = raster.lons, raster.lats
         else:
-            # Partition the original raster data points using the partitioning polygons
-            # and get the plate IDs from the associated features for each data point.
-            m_lons, m_lats = np.meshgrid(self.lons, self.lats)
-            plate_id_grid = self._get_plate_id_grid(
-                m_lons,
-                m_lats,
-                partitioning_polygons_at_from_time,
-                features_of_partitioning_polygons_at_from_time,
+            moved_poles = [
+                pole.to_lat_lon()[0]
+                for pole in (pygplates.PointOnSphere.north_pole, pygplates.PointOnSphere.south_pole)  # type: ignore
+                if any(
+                    raster._covers_any([rotations[plate].get_inverse() * pole])
+                    and polygon.is_point_in_polygon(pole)
+                    for plate, polygon in zip(plate_of_polygon, moved_polygons)
+                )
+            ]
+            lons, lats = moved_axes(
+                raster.lons,
+                raster.lats,
+                plates_at_from_time(raster.lons, raster.lats),
+                rotations,
+                moved_poles,
             )
-            assert (
-                plate_id_grid.shape == m_lons.shape
-            ), "The shape of the plate ID grid should match the shape of the raster data grid."
 
+        output_plates = plates_at_to_time(lons, lats)
+        rows, columns = np.nonzero(output_plates != -1)
+        output_plates = output_plates[rows, columns]
+        values, _, outside = raster._sample(
+            *rotate_points(
+                lons[columns],
+                lats[rows],
+                output_plates,
+                [rotation.get_inverse() for rotation in rotations],
+            ),
+            order=0,
+        )
+        if use_spatial_tree and len(rows) > 0:
+            values = raster._nearest_moved_values(
+                plates_at_from_time(raster.lons, raster.lats),
+                rotations,
+                lons[columns],
+                lats[rows],
+                threads,
+            )
+
+        # The interpolated values may contain a few old fill value, which is a tiny problem by itself(just a small number near the polgyon boundaries).
+        # However, the issue will be amplified when use the method `Raster.fill_gaps()` to fill the gaps in the raster, which will propagate the old fill value to a much larger area.
+        # We need to replace the old fill value with the new fill value.
+        if self.fill_value is not None and self.fill_value != fill_value:
             logger.debug(
-                f"Number of valid raster data points inside partitioning polygons at from_time {from_time}: {np.count_nonzero(~np.isnan(plate_id_grid))}"
+                f"Replacing fill value {self.fill_value} with new fill value {fill_value}."
             )
+            Raster._replace_values(values, self.fill_value, fill_value)
 
-            # Reconstruct the raster data points to the `to_time` using the given rotation model and plate IDs.
-            # The returned `reconstructed_original_sample_point_lat_lon_array` and `original_sample_point_row_col_index_array` are 1D numpy arrays of the same length,
-            # containing the reconstructed latitudes and longitudes of the raster data points and
-            # the corresponding row and column indices of the raster data points in the original raster.
-            # Note: only the raster data points that are inside the partitioning polygons at `from_time` will be reconstructed.
-            (
-                reconstructed_original_sample_point_lat_lon_array,
-                original_sample_point_row_col_index_array,
-            ) = self._reconstruct_raster_data_points(
-                from_time=from_time,
-                to_time=to_time,
-                m_lons=m_lons,
-                m_lats=m_lats,
-                plate_id_grid=plate_id_grid,
-                rotation_model=rotation_model,
-            )
+        # Preserve trailing dimensions (eg RGB/RGBA channels) so per-cell assignment
+        # accepts vector pixel values from multiband source rasters.
+        output_data = np.full(
+            (len(lats), len(lons)) + raster.data.shape[2:],
+            fill_value,
+            dtype=raster.data.dtype,
+        )
+        output_data[rows[~outside], columns[~outside]] = values[~outside]
 
-            # build a KDTree from the reconstructed original raster data points
-            # and query the nearest neighbor for the sample points of output raster
-            reconstructed_original_sample_points_vecs = self._lat_lon_to_vector(
-                reconstructed_original_sample_point_lat_lon_array[:, 0],
-                reconstructed_original_sample_point_lat_lon_array[:, 1],
-                degrees=True,
-            )
-            # Build a KDTree from the reconstructed original raster data points
-            tree = _cKDTree(reconstructed_original_sample_points_vecs)
-
-            output_vecs = self._lat_lon_to_vector(
-                output_sample_points_lats,
-                output_sample_points_lons,
-                degrees=True,
-            )
-            assert (
-                len(output_vecs) > 1
-            ), "No enough output sample points to proceed. Please check your partitioning features to make sure there are valid polygons at `to_time`."
-
-            # Compatibility with older versions of SciPy:
-            # 'n_jobs' argument was replaced with 'workers'
-            if threads is None:
-                cpu_no = cpu_count()
-                if cpu_no > 2:
-                    threads = cpu_count() - 2  # leave 2 cores for other tasks
-                else:
-                    threads = 1
-
-            try:
-                _, indices = tree.query(output_vecs, k=1, workers=threads)
-            except TypeError:
-                _, indices = tree.query(output_vecs, k=1, n_jobs=threads)  # type: ignore
-
-            assert isinstance(indices, np.ndarray)
-
-            # Fill the output grid with the values from the original raster data.
-            src_rows = original_sample_point_row_col_index_array[indices, 0]
-            src_cols = original_sample_point_row_col_index_array[indices, 1]
-            output_raster[
-                output_sample_points_row_col_indices[:, 0],
-                output_sample_points_row_col_indices[:, 1],
-            ] = self.data[src_rows, src_cols]
-
-        if self.is_global():
-            ret_raster_obj = Raster(
-                data=output_raster,
-                extent=(-180, 180, -90, 90),
-                time=to_time,
-            )
-        else:
-            ret_raster_obj = Raster(
-                data=output_raster,
-                extent=output_raster_extent,
-                time=to_time,
-            )
-        assert (
-            self.plate_reconstruction is not None
-        ), "The PlateReconstruction object in this Raster object should not be None."
+        ret_raster_obj = Raster(output_data, time=to_time, lons=lons, lats=lats)
         ret_raster_obj.plate_reconstruction = copy.copy(self.plate_reconstruction)
         if rotation_model is not None:
             ret_raster_obj.plate_reconstruction.rotation_model = rotation_model
         ret_raster_obj.fill_value = fill_value
         return ret_raster_obj
 
-    def _get_output_raster_and_sample_points(
-        self,
-        partitioning_polygons_at_to_time,
-        features_of_partitioning_polygons_at_to_time,
-        *,
-        fill_value,
-    ) -> Tuple[np.ndarray, tuple, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Get the output raster and the sample points that are inside the partitioning polygons at `to_time`.
+    def _evenly_spaced(self) -> "Raster":
+        """This raster, or if its longitudes or latitudes are not evenly spaced (Gaussian
+        latitudes, say) one the same size over the same extent that is, with the values of the
+        nearest nodes."""
+        from .grids._grids import _is_evenly_spaced
 
-        Parameters
-        ----------
-        partitioning_polygons_at_to_time : list[pygplates.PolygonOnSphere]
-            A list of partitioning polygons at the `to_time`.
-        features_of_partitioning_polygons_at_to_time : list[pygplates.Feature]
-            A list of features corresponding to the partitioning polygons at the `to_time`.
-        fill_value : float, int, str, or tuple
-            The value to be used for regions outside of the partitioning polygons at ``to_time``.
-            The fill value must have been parsed, see :meth:`_parse_fill_value`.
-
-        Returns
-        -------
-        output_raster : np.ndarray
-            A 2D array of the output raster, initialized with the specified fill value.
-        output_raster_extent : tuple
-            The extent of the output raster.
-        output_sample_points_lons : np.ndarray
-            A 1D array of longitudes of the sample points that are inside the partitioning polygons at `to_time`.
-        output_sample_points_lats : np.ndarray
-            A 1D array of latitudes of the sample points that are inside the partitioning polygons at `to_time`.
-        output_sample_points_pids : np.ndarray
-            A 1D array of plate IDs corresponding to the sample points that are inside the partitioning polygons at `to_time`.
-        output_sample_points_row_col_indices : np.ndarray
-            A 1D array of tuples, where each tuple contains the row and column indices of the sample points in the output raster that are inside the partitioning polygons at `to_time`.
-
-        """
-        # If the original raster extent is global, the output raster extent will also be global.
-        if self.is_global():
-            output_raster_extent = self.extent
-        else:
-            # Get output raster extent from the partitioning polygons at the `to_time`.
-            coords = np.vstack(
-                [
-                    polygon.to_lat_lon_array()
-                    for polygon in partitioning_polygons_at_to_time
-                ]
-            )
-            output_raster_extent = (
-                coords[:, 1].min(),  # min lon
-                coords[:, 1].max(),  # max lon
-                coords[:, 0].min(),  # min lat
-                coords[:, 0].max(),  # max lat
-            )
-
-        # Build the initial output mesh grid from the output raster extent
-        output_lon_mesh, output_lat_mesh = np.meshgrid(
-            np.linspace(
-                output_raster_extent[0], output_raster_extent[1], len(self.lons)
-            ),
-            np.linspace(
-                output_raster_extent[2], output_raster_extent[3], len(self.lats)
-            ),
+        if _is_evenly_spaced(self.lons) and _is_evenly_spaced(self.lats):
+            return self
+        logger.info(
+            "The raster is not evenly spaced. Resampling it to evenly spaced longitudes and latitudes."
+        )
+        lons = np.linspace(self.lons[0], self.lons[-1], len(self.lons))
+        lats = np.linspace(self.lats[0], self.lats[-1], len(self.lats))
+        data = self.interp(
+            lons=lons, lats=lats, method=InterpMethod.NEAREST, pointwise=False
+        )
+        return Raster(
+            data, self.plate_reconstruction, time=self.time, lons=lons, lats=lats
         )
 
-        # Preserve trailing dimensions (eg RGB/RGBA channels) so per-cell assignment
-        # accepts vector pixel values from multiband source rasters.
-        output_shape = output_lon_mesh.shape
-        if self.data.ndim > 2:
-            output_shape = output_shape + self.data.shape[2:]
-        output_raster = np.full(
-            output_shape,
-            fill_value,
-            dtype=self.data.dtype,
-        )
+    def _covers_any(self, points) -> bool:
+        """Whether any of a sequence of :class:`pygplates.PointOnSphere` is within the raster
+        (to within half a cell of its edges)."""
+        lats, lons = np.array([point.to_lat_lon() for point in points]).T
+        _, _, outside = self._sample(lons, lats, order=0)
+        return not outside.all()
 
-        # Rasterise to get a boolean mask of which output grid cells fall inside any partitioning polygon.
-        assert (
-            len(partitioning_polygons_at_to_time) > 0
-        ), "No partitioning polygons at `to_time` to rasterize."
-        shapely_geoms = pygplates_to_shapely(
-            partitioning_polygons_at_to_time,
-            tessellate_degrees=0.1,
-        )
-        if not isinstance(shapely_geoms, list):
-            shapely_geoms = [shapely_geoms]
-        pids = [
-            f.get_reconstruction_plate_id()  # type: ignore
-            for f in features_of_partitioning_polygons_at_to_time
-        ]
-        assert len(shapely_geoms) == len(
-            pids
-        ), "The number of partitioning polygons and their corresponding plate IDs must be the same."
-        ny, nx = output_lon_mesh.shape
-        minx, maxx, miny, maxy = output_raster_extent
-        polygon_mask = _rasterize(
-            shapes=zip(shapely_geoms, pids),
-            out_shape=(ny, nx),
-            fill=0,
-            dtype=np.uint32,
-            merge_alg=MergeAlg.replace,
-            transform=_from_bounds(minx, miny, maxx, maxy, nx, ny),
-        )
-        assert (
-            polygon_mask is not None
-        ), "Rasterization of partitioning polygons failed. This should never happen."
-        polygon_mask = np.flipud(polygon_mask)
-
-        # Extract output sample points in a vectorized way for better performance.
-        rows, cols = np.where(polygon_mask > 0)
-        output_sample_points_lons = output_lon_mesh[rows, cols]
-        output_sample_points_lats = output_lat_mesh[rows, cols]
-        output_sample_points_pids = polygon_mask[rows, cols]
-        output_sample_points_row_col_indices = np.column_stack((rows, cols))
-
-        return (
-            output_raster,
-            output_raster_extent,
-            output_sample_points_lons,
-            output_sample_points_lats,
-            output_sample_points_pids,
-            output_sample_points_row_col_indices,
-        )
-
-    def _get_partitioning_polygons_at_to_time(
-        self,
-        partitioning_polygons_at_from_time: list[_PolygonOnSphere],
-        features_of_partitioning_polygons_at_from_time: list[_Feature],
-        from_time: float,
-        to_time: float,
-        rotation_model: _RotationModel,
-    ) -> Tuple[list[_PolygonOnSphere], list[_Feature]]:
-        """Get the partitioning polygons at the `to_time` by reconstructing the partitioning polygons at the `from_time`."""
-        polygon_feature_collection = _FeatureCollection()
-        for p, f in zip(
-            partitioning_polygons_at_from_time,
-            features_of_partitioning_polygons_at_from_time,
-        ):
-            feature = _Feature()
-            feature.set_reconstruction_plate_id(f.get_reconstruction_plate_id())  # type: ignore
-            feature.set_geometry(p)
-            polygon_feature_collection.add(feature)
-
-        # If the from_time is not 0, we need to reverse reconstruct the partitioning polygons
-        # to the present-day coordinates before reconstructing them to the to_time.
-        # Note: this is done by using the original rotation model in self.plate_reconstruction.rotation_model.
+    def _get_partitioning_polygons(
+        self, partitioning_features, from_time: float, to_time: float
+    ) -> Tuple[List[_PolygonOnSphere], List[int]]:
+        """The partitioning polygons at `from_time` of the features valid at both `from_time`
+        and `to_time`, and their plate IDs."""
         assert self.plate_reconstruction is not None
-        if not math.isclose(from_time, 0.0):
-            pygplates.reverse_reconstruct(  # type: ignore
-                polygon_feature_collection,
-                self.plate_reconstruction.rotation_model,
-                from_time,
-            )
-        if rotation_model is None:
-            rotation_model = self.plate_reconstruction.rotation_model
-        assert rotation_model is not None, "A valid RotationModel object is required!"
-        rfgs = []
-        pygplates.reconstruct(polygon_feature_collection, rotation_model, rfgs, to_time)  # type: ignore
-        polygons_at_to_time = []
-        features_of_partitioning_polygons = []
-        for rfg in rfgs:
-            geom = rfg.get_reconstructed_geometry()
-            if geom is not None and isinstance(geom, _PolygonOnSphere):
-                polygons_at_to_time.append(geom)
-                features_of_partitioning_polygons.append(rfg.get_feature())
-        return polygons_at_to_time, features_of_partitioning_polygons
-
-    def _get_plate_id_grid(
-        self,
-        lon_mesh: np.ndarray,
-        lat_mesh: np.ndarray,
-        partitioning_polygons: list[_PolygonOnSphere],
-        features_of_partitioning_polygons: list[_Feature],
-    ) -> np.ndarray:
-        """Get the plate ID grid for the raster data points based on the partitioning polygons and their corresponding features.
-
-        Parameters
-        ----------
-        lon_mesh : np.ndarray
-            A 2D array of longitudes of the raster data points.
-        lat_mesh : np.ndarray
-            A 2D array of latitudes of the raster data points.
-        partitioning_polygons : list[pygplates.PolygonOnSphere]
-            A list of partitioning polygons.
-        features_of_partitioning_polygons : list[pygplates.Feature]
-            A list of features corresponding to the partitioning polygons.
-
-        Returns
-        -------
-        np.ndarray
-            A 2D array of plate IDs corresponding to the raster data points. Each number in the returned 2D array is the plate ID of the polygon that contains that lat_lon point,
-            or -1 if no polygon contains the point.
-        """
-        assert (
-            len(partitioning_polygons) > 0
-        ), "At least one partitioning polygon is required! Do not call this function if there are no partitioning polygons at all."
-        plate_ids = [
-            f.get_reconstruction_plate_id()  # type: ignore
-            for f in features_of_partitioning_polygons
+        features = [
+            feature
+            for feature in partitioning_features
+            if feature.is_valid_at_time(from_time) and feature.is_valid_at_time(to_time)
         ]
-
-        # Convert pygplates PolygonOnSphere objects to shapely geometries for rasterio
-        shapely_geoms = pygplates_to_shapely(
-            partitioning_polygons,
-            tessellate_degrees=0.1,
-        )
-
-        ny, nx = lon_mesh.shape
-        minx = float(lon_mesh[0, 0])
-        maxx = float(lon_mesh[0, -1])
-        miny = float(lat_mesh[0, 0])
-        maxy = float(lat_mesh[-1, 0])
-
-        if not isinstance(shapely_geoms, list):
-            shapely_geoms = [shapely_geoms]
-
-        return np.flipud(
-            _rasterize(
-                shapes=zip(shapely_geoms, plate_ids),
-                out_shape=(ny, nx),
-                fill=-1,
-                dtype=np.int32,
-                merge_alg=MergeAlg.replace,
-                transform=_from_bounds(minx, miny, maxx, maxy, nx, ny),
-            )
-        )
-
-    def _reverse_reconstruct_data_points(
-        self,
-        *,
-        from_time: float,
-        to_time: float,
-        lons: np.ndarray,
-        lats: np.ndarray,
-        plate_ids: np.ndarray,
-        rotation_model: _RotationModel,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """Reverse reconstruct the raster data points from `to_time` to `from_time` using the given rotation model and plate IDs."""
-        assert (
-            lons.shape == lats.shape == plate_ids.shape
-        ), "Input arrays must have the same shape."
-
-        assert np.all(plate_ids > 0), "All plate IDs must be positive integers."
-        assert (
-            self.plate_reconstruction is not None
-        ), "A valid PlateReconstruction object is required!"
-
-        if rotation_model is None:
-            rotation_model = self.plate_reconstruction.rotation_model
-        assert rotation_model is not None, "A valid RotationModel object is required!"
-
-        unique_plate_ids, inv = np.unique(plate_ids, return_inverse=True)
-
-        # Compute one finite rotation per unique plate, then broadcast by inverse index.
-        rotations_dict: dict[int, np.ndarray] = {}
-        for plate_id in unique_plate_ids:
-            if (
-                not math.isclose(to_time, 0.0)
-                and self.plate_reconstruction is not None
-                and self.plate_reconstruction.rotation_model is not None
-                and rotation_model is not self.plate_reconstruction.rotation_model
-            ):
-                # If to_time is not 0 and a different rotation model is used,
-                # rotate from to_time to present-day with the provided model,
-                # then from present-day to from_time with the original model.
-                assert self.plate_reconstruction.rotation_model is not None
-                rotation_to_present_day = rotation_model.get_rotation(
-                    to_time=0.0,
-                    from_time=float(to_time),
-                    moving_plate_id=int(plate_id),
-                )
-                rotation_to_from_time = (
-                    self.plate_reconstruction.rotation_model.get_rotation(
-                        to_time=float(from_time),
-                        from_time=0.0,
-                        moving_plate_id=int(plate_id),
-                    )
-                )
-                rotation = rotation_to_from_time * rotation_to_present_day
-            else:
-                rotation = rotation_model.get_rotation(
-                    to_time=float(from_time),
-                    from_time=float(to_time),
-                    moving_plate_id=int(plate_id),
-                )
-
-            if not isinstance(rotation, _FiniteRotation):
-                raise ValueError(f"No rotation found for plate ID: {plate_id}")
-
-            lat, lon, angle = rotation.get_lat_lon_euler_pole_and_angle_degrees()
-            angle = np.deg2rad(angle)
-            axis_vec = self._lat_lon_to_vector(lat, lon, degrees=True)
-            rotations_dict[int(plate_id)] = np.asarray(axis_vec, dtype=float) * float(
-                angle
-            )
-
-        rotation_vectors = np.array(
-            [rotations_dict[int(pid)] for pid in unique_plate_ids]
-        )
-        combined_rotations = _Rotation.from_rotvec(rotation_vectors[inv])
-
-        point_vecs = self._lat_lon_to_vector(
-            lats,
-            lons,
-            degrees=True,
-        )
-        rotated_vecs = combined_rotations.apply(point_vecs)
-
-        # Convert vectors back to (lat, lon) in degrees.
-        rotated_lats = np.rad2deg(np.arcsin(np.clip(rotated_vecs[:, 2], -1.0, 1.0)))
-        rotated_lons = np.rad2deg(np.arctan2(rotated_vecs[:, 1], rotated_vecs[:, 0]))
-
-        return rotated_lons, rotated_lats
-
-    def _reconstruct_raster_data_points(
-        self,
-        from_time: float,
-        to_time: float,
-        m_lons: np.ndarray,
-        m_lats: np.ndarray,
-        plate_id_grid: np.ndarray,
-        rotation_model: _RotationModel,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """Reconstruct the raster data points from `from_time` to `to_time` using the given rotation model and plate IDs.
-
-        .. note::
-            Only the raster data points have valid plate IDs will be reconstructed.
-            The raster data points with invalid plate IDs (i.e., -1) will be ignored.
-
-        Parameters
-        ----------
-        from_time : float
-            The time from which to reconstruct the raster data points.
-        to_time : float
-            The time to which to reconstruct the raster data points.
-        m_lons : np.ndarray
-            A 2D array of longitudes of the raster data points.
-        m_lats : np.ndarray
-            A 2D array of latitudes of the raster data points.
-        plate_id_grid : np.ndarray
-            A 2D array of plate IDs corresponding to the raster data points.
-        rotation_model : pygplates.RotationModel
-            The rotation model to use for the reconstruction.
-
-        Returns
-        -------
-        Tuple[np.ndarray, np.ndarray]
-            A tuple containing two 2D arrays:
-            - The first array contains the reconstructed latitudes and longitudes of the raster data points.
-            - The second array contains the row and column indices of the raster data points in the original raster.
-        """
-        # m_lons, m_lats and plate_id_grid are 2D arrays of the same shape,
-        # representing the longitudes, latitudes and plate IDs of the raster data points.
-        assert (
-            m_lons.shape == m_lats.shape == plate_id_grid.shape
-        ), "Input arrays must have the same shape."
-
-        if rotation_model is None:
-            assert (
-                self.plate_reconstruction is not None
-            ), "A valid PlateReconstruction object is required!"
-            rotation_model = self.plate_reconstruction.rotation_model
-        assert rotation_model is not None, "A valid RotationModel object is required!"
-
-        # Reconstruct only the points with valid plate IDs.
-        valid_mask = plate_id_grid != -1
-        rows, cols = np.where(valid_mask)
-        valid_plate_ids = plate_id_grid[valid_mask]
-
-        # Keep output shape compatible with downstream code.
-        if valid_plate_ids.size == 0:
-            return np.empty((0, 2), dtype=float), np.empty((0, 2), dtype=int)
-
-        unique_plate_ids, inv = np.unique(valid_plate_ids, return_inverse=True)
-
-        # Compute one finite rotation per unique plate, then broadcast by inverse index.
-        rotations_dict: dict[int, np.ndarray] = {}
-        for plate_id in unique_plate_ids:
-            if (
-                not math.isclose(from_time, 0.0)
-                and self.plate_reconstruction is not None
-                and self.plate_reconstruction.rotation_model is not None
-                and rotation_model is not self.plate_reconstruction.rotation_model
-            ):
-                # If from_time is not 0 and a different rotation model is used,
-                # rotate from from_time to present-day with the original model,
-                # then from present-day to to_time with the provided model.
-                assert self.plate_reconstruction.rotation_model is not None
-                rotation_to_present_day = (
-                    self.plate_reconstruction.rotation_model.get_rotation(
-                        to_time=float(0),
-                        from_time=float(from_time),
-                        moving_plate_id=int(plate_id),
-                    )
-                )
-                rotation_to_time = rotation_model.get_rotation(
-                    to_time=float(to_time),
-                    from_time=0.0,
-                    moving_plate_id=int(plate_id),
-                )
-                rotation = rotation_to_time * rotation_to_present_day
-            else:
-                rotation = rotation_model.get_rotation(
-                    to_time=float(to_time),
-                    from_time=float(from_time),
-                    moving_plate_id=int(plate_id),
-                )
-
-            if not isinstance(rotation, _FiniteRotation):
-                raise ValueError(f"No rotation found for plate ID: {plate_id}")
-
-            lat, lon, angle = rotation.get_lat_lon_euler_pole_and_angle_degrees()
-            angle = np.deg2rad(angle)
-            axis_vec = self._lat_lon_to_vector(lat, lon, degrees=True)
-            rotations_dict[int(plate_id)] = np.asarray(axis_vec, dtype=float) * float(
-                angle
-            )
-
-        rotation_vectors = np.array(
-            [rotations_dict[int(pid)] for pid in unique_plate_ids]
-        )
-        combined_rotations = _Rotation.from_rotvec(rotation_vectors[inv])
-
-        point_vecs = self._lat_lon_to_vector(
-            m_lats[valid_mask],
-            m_lons[valid_mask],
-            degrees=True,
-        )
-        rotated_vecs = combined_rotations.apply(point_vecs)
-
-        # Convert vectors back to (lat, lon) in degrees.
-        rotated_lats = np.rad2deg(np.arcsin(np.clip(rotated_vecs[:, 2], -1.0, 1.0)))
-        rotated_lons = np.rad2deg(np.arctan2(rotated_vecs[:, 1], rotated_vecs[:, 0]))
-
-        reconstructed_lat_lon_array = np.column_stack((rotated_lats, rotated_lons))
-        row_col_index_array = np.column_stack((rows, cols))
-
-        assert len(reconstructed_lat_lon_array) == len(row_col_index_array)
-        return reconstructed_lat_lon_array, row_col_index_array
-
-    def _partition_raster_data_points(
-        self,
-        lon_mesh: np.ndarray,
-        lat_mesh: np.ndarray,
-        polygons: list[_PolygonOnSphere],
-    ) -> np.ndarray:
-        """Find which partitioning polygon each point in the lat_lon mesh belongs to.
-        Return a 2D array of the same shape as the input lat_lon mesh.
-        Each number in the returned 2D array is the index of the polygon that contains that lat_lon point,
-        or -1 if no polygon contains the point.
-        """
-        polygon_idx_grid = np.full(lon_mesh.shape, -1, dtype=int)
-        # Check each grid point to see if it is inside the polygon.
-        for (row, col), _ in np.ndenumerate(polygon_idx_grid):
-            lat = lat_mesh[row, col]
-            lon = lon_mesh[row, col]
-            for idx, polygon in enumerate(polygons):
-                # If a point is found inside a polygon, assign the polygon index to that grid point
-                # and break the loop for that point.
-                if polygon.is_point_in_polygon((lat, lon)):
-                    polygon_idx_grid[row, col] = idx
-                    break  # No need to check other polygons for this point.
-        return polygon_idx_grid
-
-    def _get_partitioning_polygons_at_from_time(
-        self,
-        partitioning_features: Union[_FeatureCollection, List[_Feature]],
-        *,
-        from_time: float,
-        to_time: float,
-    ) -> Tuple[List[_PolygonOnSphere], List[_Feature]]:
-        """Return the partitioning polygons at `from_time` and their corresponding features.
-
-        - The polygons must be valid at both `from_time` and `to_time`.
-        - The polygons will be reconstructed to the `from_time` if `from_time` is greater than 0(not present-day).
-        - The polygons will be cut to fit into the extent of the raster. If the raster is global, the cutting step is unnecessary.
-        """
-        # The polygons must be valid at both from_time and to_time.
-        valid_partitioning_features = [
-            f
-            for f in partitioning_features
-            if f.is_valid_at_time(from_time) and f.is_valid_at_time(to_time)
-        ]
-
-        partitioning_polygons: list[_PolygonOnSphere] = []
-        associated_features: list[_Feature] = []
         if from_time > 0.0:
-            # Reconstruct the valid partitioning polygons to the `from_time` using the rotation model in this object.
-            rfgs = []
-            assert self.plate_reconstruction is not None
+            reconstructed: list = []
             pygplates.reconstruct(  # type: ignore
-                valid_partitioning_features,
+                features,
                 self.plate_reconstruction.rotation_model,
-                rfgs,
+                reconstructed,
                 from_time,
             )
-            for rfg in rfgs:
-                geom = rfg.get_reconstructed_geometry()
-                if geom is not None and isinstance(geom, _PolygonOnSphere):
-                    partitioning_polygons.append(geom)
-                    associated_features.append(rfg.get_feature())
+            geometries = [
+                (rfg.get_reconstructed_geometry(), rfg.get_feature())
+                for rfg in reconstructed
+            ]
         else:
-            # If from_time is 0, we don't need to reconstruct the partitioning polygons, just use the polygons from the valid partitioning features directly.
-            for f in valid_partitioning_features:
-                for geom in f.get_all_geometries():
-                    if geom is not None and isinstance(geom, _PolygonOnSphere):
-                        partitioning_polygons.append(geom)
-                        associated_features.append(f)
-
-        # If the raster is global, no need to cut the partitioning polygons.
-        if self.is_global():
-            return partitioning_polygons, associated_features
-
-        # Otherwise, define the rectangular extent polygon to cut the partitioning polygons
-        left, right, bottom, top = self.extent
-        extent_polygon = _PolygonOnSphere((lat, lon) for lon, lat in [(left, bottom), (left, top), (right, top), (right, bottom)])  # type: ignore
-        extent_feature = _Feature()
-        extent_feature.set_geometry(extent_polygon)
-        partitioner = (
-            pygplates.PlatePartitioner(  # pyright: ignore[reportAttributeAccessIssue]
-                _FeatureCollection([extent_feature]),
-                _RotationModel([]),
-            )
+            # At 0 Ma they are where they are in the features.
+            geometries = [
+                (geometry, feature)
+                for feature in features
+                for geometry in feature.get_all_geometries()
+            ]
+        geometries = [
+            (geometry, feature)
+            for geometry, feature in geometries
+            if isinstance(geometry, _PolygonOnSphere)
+        ]
+        return (
+            [geometry for geometry, _ in geometries],
+            [feature.get_reconstruction_plate_id() for _, feature in geometries],
         )
 
-        # cut the partitioning polygons with the extent polygon and return the new polygons and their corresponding features
-        inside_geometries = []
-        outside_geometries = []
-        polygons_within_extent: list[_PolygonOnSphere] = []
-        polygons_within_extent_features: list[_Feature] = []
-        for polygon, feature in zip(partitioning_polygons, associated_features):
-            partitioner.partition_geometry(polygon, inside_geometries, outside_geometries)  # type: ignore
-            for inside_geom in inside_geometries:
-                if isinstance(inside_geom, _PolygonOnSphere):
-                    polygons_within_extent.append(inside_geom)
-                else:
-                    # The PlatePartitioner may cut a polygon into polylines. Convert the polylines into polygons by connecting the endpoints of the polylines to form a closed polygon.
-                    polygons_within_extent.append(_PolygonOnSphere(inside_geom))
-                polygons_within_extent_features.append(feature)
-        assert len(polygons_within_extent) == len(polygons_within_extent_features)
-        return polygons_within_extent, polygons_within_extent_features
+    def _get_plate_rotation(
+        self,
+        plate_id: int,
+        from_time: float,
+        to_time: float,
+        rotation_model: Union[_RotationModel, None],
+    ) -> _FiniteRotation:
+        """The rotation of a plate from `from_time` to `to_time`, in the rotation model of this
+        raster at `from_time` and in `rotation_model` (if it is not None) at `to_time`.
+        """
+        assert self.plate_reconstruction is not None
+        original_model = self.plate_reconstruction.rotation_model
+        if rotation_model is None or rotation_model is original_model:
+            rotation = original_model.get_rotation(
+                to_time=float(to_time),
+                moving_plate_id=plate_id,
+                from_time=float(from_time),
+            )
+        else:
+            # From `from_time` to present day with the original model,
+            # then from present day to `to_time` with the provided model.
+            rotation = rotation_model.get_rotation(
+                to_time=float(to_time), moving_plate_id=plate_id, from_time=0.0
+            )
+            if not math.isclose(from_time, 0.0):
+                rotation = rotation * original_model.get_rotation(
+                    to_time=0.0,
+                    moving_plate_id=plate_id,
+                    from_time=float(from_time),
+                )
+        if not isinstance(rotation, _FiniteRotation):
+            raise ValueError(f"No rotation found for plate ID: {plate_id}")
+        return rotation
+
+    def _nearest_moved_values(self, parts, rotations, lons, lats, threads):
+        """The values at points of the raster's nodes nearest to them, once each node has moved
+        by the rotation of its part (see :mod:`gplately.lib.move_raster`)."""
+        if threads is None:
+            # leave 2 cores for other tasks
+            threads = max(cpu_count() - 2, 1)
+        rows, columns = np.nonzero(parts != -1)
+        moved_lons, moved_lats = rotate_points(
+            self.lons[columns], self.lats[rows], parts[rows, columns], rotations
+        )
+        tree = _cKDTree(
+            np.atleast_2d(self._lat_lon_to_vector(moved_lats, moved_lons, degrees=True))
+        )
+        _, nearest = tree.query(
+            np.atleast_2d(self._lat_lon_to_vector(lats, lons, degrees=True)),
+            k=1,
+            workers=threads,
+        )
+        return self.data[rows[nearest], columns[nearest]]
 
     def _query_by_KDTree(
         self,
@@ -3163,7 +2613,9 @@ class Raster(object):
         for coords in (self.lats, self.lons):
             steps = np.diff(np.asarray(coords, dtype=np.float64))
             if steps.size == 0:
-                spacing.append(1.0)  # only one row or column, so its spacing doesn't matter
+                spacing.append(
+                    1.0
+                )  # only one row or column, so its spacing doesn't matter
                 continue
             if not np.allclose(steps, steps[0], rtol=1e-6, atol=0):
                 return None
@@ -3276,23 +2728,26 @@ class Raster(object):
 
     def _load_data_from_data_array(self, x_data_array: xr.DataArray):
         """Load raster data from an xarray DataArray."""
+        # get the lons and lats
+        lon_name = lat_name = None
+        for name in x_data_array.coords:
+            if lon_name is None and self._is_a_common_name_for_longitude(str(name)):
+                lon_name = name
+            if lat_name is None and self._is_a_common_name_for_latitude(str(name)):
+                lat_name = name
+        if self._lon_name in x_data_array.coords:
+            lon_name = self._lon_name
+        if self._lat_name in x_data_array.coords:
+            lat_name = self._lat_name
+        if lon_name in x_data_array.dims and lat_name in x_data_array.dims:
+            # The rows are latitudes, whichever way round the data has them.
+            x_data_array = x_data_array.transpose(lat_name, lon_name, ...)
+        if lon_name is not None:
+            self._lons = x_data_array.coords[lon_name].to_numpy()
+        if lat_name is not None:
+            self._lats = x_data_array.coords[lat_name].to_numpy()
         # get the data
         self._data = x_data_array.to_numpy()
-        # get the lons and lats
-        if self._lon_name in x_data_array.coords:
-            self._lons = x_data_array.coords[self._lon_name].to_numpy()
-        else:
-            for name in x_data_array.coords:
-                if self._is_a_common_name_for_longitude(str(name)):
-                    self._lons = x_data_array.coords[name].to_numpy()
-                    break
-        if self._lat_name in x_data_array.coords:
-            self._lats = x_data_array.coords[self._lat_name].to_numpy()
-        else:
-            for name in x_data_array.coords:
-                if self._is_a_common_name_for_latitude(str(name)):
-                    self._lats = x_data_array.coords[name].to_numpy()
-                    break
 
     def _handle_deprecated_args(self, data, plate_reconstruction, kwargs):
         _data = data
