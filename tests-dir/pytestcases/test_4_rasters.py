@@ -2988,6 +2988,32 @@ def test_rotate_reference_frames_of_a_raster_with_few_nodes(lons, lats, dtype):
     assert min(numbers) == 0 and max(numbers) > 0
 
 
+@pytest.mark.parametrize("spacing", [0.1, 1.0, 5.0])
+@pytest.mark.parametrize("west", [-180.0, 0.0, 150.0])
+def test_rasterise_lines_beside_the_dateline(west, spacing):
+    """The columns on it had all the lines that are within half a degree, whatever the spacing."""
+    from gplately.grids._grids import _rasterise_at_nodes
+
+    width = 360.0 if west < 150.0 else 60.0
+    lons = west + spacing * np.arange(round(width / spacing) + 1)
+    lats = np.arange(-60.0, 61.0, 5.0)
+    distances = (0.3, -0.3, 2.0, -2.0)
+    lines = [
+        pygplates.PolylineOnSphere(
+            [(15 * index - 40, 180 + distance), (15 * index - 28, 180 + distance)]
+        )
+        for index, distance in enumerate(distances)
+    ]
+    grid = _rasterise_at_nodes(lines, range(1, 5), lons, lats, 0, int)
+    on_dateline = np.abs(np.mod(lons, 360.0) - 180.0) < 1e-6
+    assert on_dateline.any()
+    for index, distance in enumerate(distances):
+        in_line = grid[:, on_dateline] == index + 1
+        assert in_line.any(axis=0).all() == (abs(distance) < 0.5 * spacing)
+        assert in_line.any() == (abs(distance) < 0.5 * spacing)
+        assert (grid == index + 1).any()
+
+
 def test_reconstructed_regional_raster_keeps_its_longitudes(two_plate_model):
     """Whether -180 to 180 or 0 to 360, when it hardly moves."""
     for west, east in ((-180, -130), (180, 230), (130, 180), (105, 200)):

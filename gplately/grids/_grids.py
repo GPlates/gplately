@@ -899,7 +899,7 @@ def write_netcdf_grid(
             if no_number.any():
                 if isinstance(fill_value, bool):
                     raise ValueError(
-                        "A grid with NaN values cannot be written with `significant_digits` "
+                        "A grid with NaN or infinite values cannot be written with `significant_digits` "
                         "and no fill value: netCDF would write them as zeros."
                     )
                 grid = np.where(
@@ -2050,13 +2050,20 @@ def _rasterise_at_nodes(
 
         shapes = [shapely_transform(to_even_coordinates, shape) for shape in shapes]
 
-    def values_at(first_lon, last_lon, size):
-        # At a row for each of `lats`, and `size` columns from one longitude (of the shapes) to
-        # another east of it.
-        left, right = pixel_edges(first_lon, last_lon, size)
+    def values_between(left, right, size):
+        # At a row for each of `lats`, and `size` columns between two longitudes (of the shapes).
         bottom, top = pixel_edges(south, north, lats.size)
+        in_reach = [
+            (shape, value)
+            for shape, value, (shape_west, _, shape_east, _) in zip(
+                shapes, values, bounds
+            )
+            if shape_west <= right and shape_east >= left
+        ]
+        if len(in_reach) == 0:
+            return np.full((lats.size, size), fill_value, dtype=dtype)
         grid = _rasterize(
-            shapes=zip(shapes, values),
+            shapes=in_reach,
             out_shape=(lats.size, size),
             fill=fill_value,
             dtype=dtype,
@@ -2065,18 +2072,22 @@ def _rasterise_at_nodes(
         )
         return np.flipud(grid) if lats[0] <= lats[-1] else grid  # (north first)
 
-    grid = values_at(west - turns, east - turns, lons.size)
+    bounds = [shape.bounds or (np.nan,) * 4 for shape in shapes]  # (none if empty)
+    left, right = pixel_edges(west - turns, east - turns, lons.size)
+    grid = values_between(left, right, lons.size)
     if lons[0] > lons[-1]:
         grid = np.fliplr(grid)
 
     # Polygons often end at the dateline, and all are cut opposite the middle of the grid. A node
-    # there is in those on either side of it: so look on both, just off it.
-    for meridian in {180.0, middle - 180.0}:
+    # there is in those on either side of it: so look on both, in a column just off it (as wide as
+    # the others, for the lines and points that are in it).
+    half_a_column = 0.5 * (right - left) / lons.size
+    for meridian in {180.0, float(np.mod(middle - 180.0, 360.0))}:
         off_it = np.mod(lons - meridian + 180.0, 360.0) - 180.0
         columns = np.flatnonzero(np.abs(off_it) < 1e-6)
         if columns.size > 0:
             west_side, east_side = (
-                values_at(lon, lon, 1)[:, 0]
+                values_between(lon - half_a_column, lon + half_a_column, 1)[:, 0]
                 for lon in even(
                     np.mod(meridian + np.array([-1e-6, 1e-6]) - middle + 180.0, 360.0)
                     + middle
