@@ -375,7 +375,7 @@ def merge_pybacktrack_paleobathymetry(
     The grids are written by pyBacktrack (through GMT) with longitudes from 0 to 360 and
     32-bit values, where Steps 1-4 write theirs with longitudes from -180 to 180 and 64-bit
     values: the same nodes, labelled differently. :func:`gplately.read_netcdf_grid` reads
-    both onto -180 to 180.
+    both onto -180 to 180 with ``realign=True``.
 
     Parameters
     ----------

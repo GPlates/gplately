@@ -356,7 +356,7 @@ class TopologySeafloorGrid(object):
     def _map_res_to_node_percentage(self, continent_mask_filename):
         """Determine which percentage to use to scale the continent mask resolution at max time."""
         maskY, maskX = read_netcdf_grid(
-            continent_mask_filename.format(self._max_time)
+            continent_mask_filename.format(self._max_time), realign=True
         ).shape  # pyright: ignore[reportAttributeAccessIssue]
 
         mask_deg = (self.extent[1] - self.extent[0]) / (maskX - 1)  # extent / spacing
@@ -1993,7 +1993,7 @@ def _lat_lon_z_to_netCDF_time(
     # in the uniform grid defined above. This is important if we
     # pass our own continental mask to TopologySeafloorGrid
     cont_mask = read_netcdf_grid(
-        continent_mask_filename.format(time), resize=(resX, resY)
+        continent_mask_filename.format(time), realign=True, resize=(resX, resY)
     )
 
     # The fill value to use for masking out continents.

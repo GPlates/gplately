@@ -114,16 +114,23 @@ def _batch_regrid_netcdf4(
     significant_digits=None,
 ):
 
+    # The grid keeps its own longitudes and latitudes. (Except, to resample it, a region stored
+    # as two pieces at either end of 0 to 360: realigning puts that in one.)
+    realign = False
     if resample is not None:
-        # (As it is read: a region stored as two pieces is put in one, if it can be.)
-        _, lons, lats = read_netcdf_grid(input_raster_filename, return_grids=True)
-        if not (_is_evenly_spaced(lons) and _is_evenly_spaced(lats)):
+        for realign in (False, True):
+            _, lons, lats = read_netcdf_grid(
+                input_raster_filename, return_grids=True, realign=realign
+            )
+            if _is_evenly_spaced(lons) and _is_evenly_spaced(lats):
+                break
+        else:
             raise ValueError(
                 f"Cannot resample {str(input_raster_filename)!r}: its longitudes or "
                 "latitudes are not evenly spaced."
             )
     grid, lons, lats = read_netcdf_grid(
-        input_raster_filename, return_grids=True, resample=resample
+        input_raster_filename, return_grids=True, realign=realign, resample=resample
     )
     write_netcdf_grid(
         output_raster_filename,

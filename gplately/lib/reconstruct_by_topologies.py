@@ -316,7 +316,9 @@ class _ContinentCollision(object):
                 print(
                     "Points masked against grid: {0}".format(os.path.basename(filename))
                 )
-            gridZ, gridX, gridY = read_netcdf_grid(filename, return_grids=True)
+            gridZ, gridX, gridY = read_netcdf_grid(
+                filename, return_grids=True, realign=True
+            )
             self.gridZ = gridZ
             self.ni, self.nj = gridZ.shape
             self.xmin = np.nanmin(gridX)

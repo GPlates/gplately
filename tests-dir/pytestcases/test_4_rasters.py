@@ -1124,7 +1124,9 @@ def test_read_netcdf_grid_realigned_keeps_its_mask(tmp_path):
         filename = _write_grid_with_fill_value(
             tmp_path / "grid.nc", lon, lat, values, missing, fill_value
         )
-        grid, grid_lon, _ = gplately.read_netcdf_grid(filename, return_grids=True)
+        grid, grid_lon, _ = gplately.read_netcdf_grid(
+            filename, return_grids=True, realign=True
+        )
         assert np.ma.isMaskedArray(grid)
         np.testing.assert_array_equal(grid_lon, np.arange(-175.0, 180.0, 10.0))
         # The columns as they were, 185 E first: masked where missing, with NaN under it.
@@ -1197,7 +1199,9 @@ def test_read_netcdf_grid_realigns_longitudes(
     filename = _write_wave(
         tmp_path / "grid.nc", file_lon, lat[::-1] if north_first else lat
     )
-    grid, grid_lon, grid_lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    grid, grid_lon, grid_lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=True
+    )
     np.testing.assert_allclose(grid_lon, expected_lon, atol=2e-5)
     np.testing.assert_array_equal(grid_lat, lat)
     np.testing.assert_allclose(
@@ -1205,16 +1209,44 @@ def test_read_netcdf_grid_realigns_longitudes(
     )
 
 
+def test_read_netcdf_grid_keeps_the_coordinates_of_the_file(tmp_path):
+    """As in GPlately 2.0, unless asked to realign them. (For a while it always realigned.)"""
+    for lons, lats in (
+        (np.arange(0.0, 361.0, 10.0), np.arange(-90.0, 91.0, 10.0)),
+        (np.arange(5.0, 360.0, 10.0), np.arange(85.0, -90.0, -10.0)),
+        (np.arange(200.0, 301.0, 10.0), np.arange(-40.0, 41.0, 10.0)),
+    ):
+        filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+        grid, grid_lons, grid_lats = gplately.read_netcdf_grid(
+            filename, return_grids=True
+        )
+        np.testing.assert_array_equal(grid_lons, lons)
+        np.testing.assert_array_equal(grid_lats, lats)
+        np.testing.assert_array_equal(grid, _wave(*np.meshgrid(lons, lats)))
+    # Realigned, the south is first, whatever the longitudes were.
+    filename = _write_wave(tmp_path / "grid.nc", np.arange(-20.0, 21.0), lats[::-1])
+    grid, grid_lons, grid_lats = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=True
+    )
+    np.testing.assert_array_equal(grid_lats, lats)
+    np.testing.assert_array_equal(grid, _wave(*np.meshgrid(grid_lons, lats)))
+
+
+@pytest.mark.parametrize("realign", [False, True])
 @pytest.mark.parametrize(
     "file_lon", [np.arange(0.5, 360.0), np.arange(0.0, 361.0), np.arange(-179.5, 180.0)]
 )
-def test_global_grids_read_and_sampled_at_their_own_longitudes(tmp_path, file_lon):
+def test_global_grids_read_and_sampled_at_their_own_longitudes(
+    tmp_path, file_lon, realign
+):
     """The extent of a grid as read_netcdf_grid() returns it is all sample_grid() needs. (A
     pixel-registered grid on 0 to 360 was up to half a cell out: 0.6 here.)"""
     from gplately.grids import sample_grid
 
     filename = _write_wave(tmp_path / "grid.nc", file_lon, np.arange(-90.0, 91.0))
-    grid, lon, lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    grid, lon, lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=realign
+    )
     rng = np.random.default_rng(0)
     point_lon, point_lat = rng.uniform(-180, 360, 2000), rng.uniform(-90, 90, 2000)
     np.testing.assert_allclose(
@@ -1255,8 +1287,9 @@ def test_regional_grid_across_the_dateline_read_and_sampled(tmp_path):
 @pytest.mark.parametrize(
     "file_lon, file_lat, extent",
     [
-        # As the command always labelled its output.
-        (np.arange(0.0, 361.0), np.arange(-90.0, 91.0), (-180, 180, -90, 90)),
+        (np.arange(-180.0, 181.0), np.arange(-90.0, 91.0), (-180, 180, -90, 90)),
+        # On 0 to 360: moved to -180 to 180.
+        (np.arange(0.0, 361.0), np.arange(-90.0, 91.0), (0, 360, -90, 90)),
         # North first: written upside down.
         (np.arange(-180.0, 181.0), np.arange(90.0, -91.0, -1.0), (-180, 180, 90, -90)),
         # Regional, and pixel-registered: stretched over the globe.
@@ -1265,7 +1298,7 @@ def test_regional_grid_across_the_dateline_read_and_sampled(tmp_path):
         (
             np.arange(2.5, 360.0, 5),
             np.arange(-87.5, 90, 5),
-            (-177.5, 177.5, -87.5, 87.5),
+            (2.5, 357.5, -87.5, 87.5),
         ),
     ],
 )
@@ -1318,11 +1351,12 @@ def test_global_grids_resampled_as_they_are_read_are_still_global(
     assert np.diff(lon) == pytest.approx(spacing)
     assert np.diff(lat) == pytest.approx(spacing)
     assert lon.size == 360 / spacing
+    west = np.floor(file_lon[0])  # -180 or 0
     if file_lat.size == 180:
-        assert (lon[0], lat[0]) == (-180 + spacing / 2, -90 + spacing / 2)
-        assert (lon[-1], lat[-1]) == (180 - spacing / 2, 90 - spacing / 2)
+        assert (lon[0], lat[0]) == (west + spacing / 2, -90 + spacing / 2)
+        assert (lon[-1], lat[-1]) == (west + 360 - spacing / 2, 90 - spacing / 2)
     else:
-        assert (lon[0], lat[0], lat[-1]) == (-180.0, -90.0, 90.0)
+        assert (lon[0], lat[0], lat[-1]) == (west, -90.0, 90.0)
     # Each node has the value of the nearest node of the grid read, a cell away at most.
     np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=2.0)
     everywhere = sample_grid(
@@ -2221,15 +2255,11 @@ def test_regrid_command_resamples_a_region_stored_as_two_pieces(tmp_path):
     np.testing.assert_allclose(grid, _wave(*np.meshgrid(lons, lats)), atol=1e-10)
 
 
-def test_realign_is_deprecated(tmp_path):
-    """read_netcdf_grid() always realigns. Raster was an error with it, which GPlately 2.0
-    took: to -180 to 180, with the south first."""
+def test_raster_realign_is_deprecated(tmp_path):
+    """GPlately 2.0 took it: to -180 to 180, with the south first. It was an error."""
     lons, lats = np.arange(0.0, 361.0, 10.0), np.arange(90.0, -91.0, -10.0)
     filename = _write_wave(tmp_path / "grid.nc", lons, lats)
     for realign in (False, True):
-        with pytest.warns(DeprecationWarning, match="realign"):
-            grid = gplately.read_netcdf_grid(filename, realign=realign)
-        np.testing.assert_array_equal(grid, gplately.read_netcdf_grid(filename))
         for data in (filename, _wave(*np.meshgrid(lons, lats))):
             with pytest.warns(DeprecationWarning, match="realign"):
                 raster = gplately.Raster(
@@ -2243,5 +2273,4 @@ def test_realign_is_deprecated(tmp_path):
             )
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
-        gplately.read_netcdf_grid(filename)
         gplately.Raster(filename)
