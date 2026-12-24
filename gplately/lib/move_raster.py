@@ -17,8 +17,8 @@
 
 """Geometry for moving the cells of a raster round the globe, for :class:`gplately.Raster`.
 
-Each part of a raster (such as the cells on one plate) has an index, 0 and up, and a rotation:
-a :class:`pygplates.FiniteRotation`, at that index of a list. A part of -1 is none of them.
+Each part of a raster (what is on one plate, say) has an index, 0 and up, and a rotation: a
+:class:`pygplates.FiniteRotation`, at that index of a list.
 """
 
 import numpy as np
@@ -35,7 +35,7 @@ def _rotation_matrix(rotation):
 
 def rotate_points(lons, lats, parts, rotations):
     """The longitudes (-180 to 180) and latitudes that points rotate to: each by the rotation
-    of its part (none of which is -1). The three are arrays of one shape."""
+    of its part. The three are arrays of one shape."""
     shape = np.shape(lons)
     lons, lats = np.radians(np.ravel(lons)), np.radians(np.ravel(lats))
     parts = np.ravel(parts)
@@ -54,102 +54,92 @@ def rotate_points(lons, lats, parts, rotations):
     )
 
 
-def moved_axes(lons, lats, parts, rotations, moved_poles):
-    """The longitudes and latitudes of a raster that covers where the cells of another go.
+def spacing_of(coords):
+    """The spacing of evenly spaced longitudes or latitudes, or 1 degree if there is only one."""
+    if len(coords) < 2:
+        return 1.0
+    return abs(float(coords[-1]) - float(coords[0])) / (len(coords) - 1)
+
+
+def moved_axes(lons, lats, moved_segments, moved_poles):
+    """The longitudes and latitudes of a raster that covers where parts of another have moved.
 
     Its nodes continue those of the other raster (they are a whole number of its cells away),
-    in the same order, over the region its cells move to. A region across the dateline is in
-    one piece, with longitudes that go on past 180 (or before 0, for a raster on longitudes of
-    0 to 360). A raster that goes all the way round, or that covers a pole once moved, has all
-    longitudes.
+    in the same order. It covers a few cells more than the parts, since they are only as good
+    as their outlines: see `trimmed`.
+
+    A region across the dateline is in one piece, with longitudes that go on past 180. The
+    raster has all longitudes if the other has, if a part covers a pole once moved, or if no
+    more than a few cells of them are left out.
 
     Parameters
     ----------
     lons, lats : 1-D arrays
-        The longitudes and latitudes of the raster's nodes, evenly spaced.
-    parts : 2-D array of int
-        The part that each node is in, or -1 if it is in none and so goes nowhere. At least
-        one node is in a part.
-    rotations : list of pygplates.FiniteRotation
-        The rotation of each part.
+        The longitudes and latitudes of the other raster's nodes, evenly spaced.
+    moved_segments : tuple of 4 arrays
+        The outlines of the parts, once moved: the start longitudes and latitudes, and the end
+        longitudes and latitudes, of short segments.
     moved_poles : iterable of float
-        Which of the poles (their latitudes, -90 and 90) a cell moves to.
+        Which of the poles (their latitudes, -90 and 90) a part covers once moved.
+
+    Returns
+    -------
+    new_lons, new_lats : 1-D arrays
+    all_the_way_round : bool
+        Whether the raster has all longitudes.
     """
-    lon_spacing, lat_spacing = (abs(x[-1] - x[0]) / (len(x) - 1) for x in (lons, lats))
+    lon_spacing, lat_spacing = spacing_of(lons), spacing_of(lats)
+    start_lons, start_lats, end_lons, end_lats = moved_segments
 
-    # Where do the cells go? (Step B of Raster._reconstruct_impl(), which has an example.) Each
-    # part moves rigidly, so none of its cells goes further than those along its edges do.
-    # Those are the ones beside another part, or none: rotate their corners.
-    padded = np.pad(parts, 1, constant_values=-1)
-    beside_another = np.zeros(parts.shape, dtype=bool)
-    for neighbours in (
-        padded[:-2, 1:-1],
-        padded[2:, 1:-1],
-        padded[1:-1, :-2],
-        padded[1:-1, 2:],
-    ):
-        beside_another |= neighbours != parts
-    rows, columns = np.nonzero(beside_another & (parts != -1))
-    corner_lons = (
-        lons[columns]
-        + np.multiply.outer([-0.5, 0.5, -0.5, 0.5], lon_spacing)[:, np.newaxis]
-    )
-    corner_lats = (
-        lats[rows]
-        + np.multiply.outer([-0.5, -0.5, 0.5, 0.5], lat_spacing)[:, np.newaxis]
-    )
-    moved_lons, moved_lats = rotate_points(
-        corner_lons,
-        np.clip(corner_lats, -90.0, 90.0),
-        np.broadcast_to(parts[rows, columns], corner_lons.shape),
-        rotations,
-    )
-
-    # What nodes cover that? (Step C.) From the lowest latitude to the highest...
-    south = min(np.min(moved_lats), *moved_poles, 90.0)
-    north = max(np.max(moved_lats), *moved_poles, -90.0)
+    # From the lowest latitude to the highest.
+    south = min(np.min(start_lats), np.min(end_lats), *moved_poles, 90.0)
+    north = max(np.max(start_lats), np.max(end_lats), *moved_poles, -90.0)
     new_lats = _continued(np.min(lats), lat_spacing, south, north)
     new_lats = new_lats[np.abs(new_lats) <= 90.0 + 1e-6 * lat_spacing]
 
-    # ...and all longitudes but the widest gap between them, going round the circle. The gap is
-    # where nothing goes, so starting after it leaves the region in one piece: the dateline is
-    # nowhere special in it.
-    around = np.sort(np.mod(moved_lons, 360.0), axis=None)
-    gaps = np.diff(around, append=around[0] + 360.0)
+    # All longitudes but the widest gap between those of the segments, going round the circle.
+    # Nothing goes there, so starting after it leaves the region in one piece: the dateline is
+    # nowhere special in it. (A segment covers the longitudes from one end of it to the other,
+    # which can be far apart near a pole. So the gaps between points are not enough.)
+    across = np.mod(end_lons - start_lons + 180.0, 360.0) - 180.0
+    starts = np.mod(start_lons + np.minimum(across, 0.0), 360.0)
+    order = np.argsort(starts)
+    starts, ends = starts[order], (starts + np.abs(across))[order]
+    # The furthest that those before each go, and those that go on past 360.
+    ends_before = np.maximum.accumulate(np.append(np.max(ends) - 360.0, ends[:-1]))
+    gaps = starts - ends_before
     widest = int(np.argmax(gaps))
-    all_the_way_round = 360.0 - abs(lons[-1] - lons[0]) <= 1.01 * lon_spacing
-    if all_the_way_round or len(moved_poles) > 0 or gaps[widest] <= 1.01 * lon_spacing:
+
+    all_the_way_round = (
+        360.0 - (np.max(lons) - np.min(lons)) <= 1.01 * lon_spacing
+        or len(moved_poles) > 0
+        or gaps[widest] <= (2 * _SPARE_CELLS + 2) * lon_spacing
+    )
+    if all_the_way_round:
         new_lons = _all_longitudes(lons, lon_spacing)
     else:
-        west = around[(widest + 1) % around.size]
-        # Starting from -180 to 180 for a raster on those, and 0 to 360 for one on those (but
-        # before 0, if it would go on past 360).
-        earliest = 0.0 if np.max(lons) > 180.0 else -180.0
-        west -= 360.0 * np.floor((west - earliest) / 360.0)
-        east = west + 360.0 - gaps[widest]
-        if east > 360.0:
-            west, east = west - 360.0, east - 360.0
-        new_lons = _continued(np.min(lons), lon_spacing, west, east)
+        west = starts[widest]
+        new_lons = _continued(
+            np.min(lons), lon_spacing, west, west + 360.0 - gaps[widest]
+        )
 
     if lons[0] > lons[-1]:
         new_lons = new_lons[::-1]
     if lats[0] > lats[-1]:
         new_lats = new_lats[::-1]
-    return new_lons, new_lats
+    return new_lons, new_lats, all_the_way_round
+
+
+# How many cells more than the region that it is for `moved_axes` covers, on each side.
+_SPARE_CELLS = 2
 
 
 def _continued(node, spacing, lowest, highest):
-    """The nodes from `lowest` to `highest`, in increasing order, that are a whole number of
-    `spacing` from `node`: two at least, so a little beyond them if need be."""
-    first = (lowest - node) / spacing
-    last = (highest - node) / spacing
-    rounding = 1e-6
-    first_within, last_within = np.ceil(first - rounding), np.floor(last + rounding)
-    if last_within - first_within < 1:
-        first_within, last_within = np.floor(first), np.ceil(last)
-        if last_within - first_within < 1:
-            last_within += 1
-    return node + spacing * np.arange(first_within, last_within + 1)
+    """The nodes from `lowest` to `highest`, and `_SPARE_CELLS` more on either side, in
+    increasing order, that are a whole number of `spacing` from `node`."""
+    first = np.floor((lowest - node) / spacing) - _SPARE_CELLS
+    last = np.ceil((highest - node) / spacing) + _SPARE_CELLS
+    return node + spacing * np.arange(first, last + 1)
 
 
 def _all_longitudes(lons, spacing):
@@ -169,3 +159,36 @@ def _all_longitudes(lons, spacing):
         # With the meridian they start at again at the end, as -180 to 180 or 0 to 360 have.
         all_lons = np.append(all_lons, first + 360.0)
     return all_lons
+
+
+def trimmed(new_lons, new_lats, all_the_way_round, rows, columns, lons):
+    """What `moved_axes` returned without the rows and columns around the edges that turned out
+    to have nothing in them, given the rows and columns of the nodes that have something.
+
+    Returns ``(new_lons, new_lats, row_slice, column_slice)``. The longitudes start between -180
+    and 180 if those of the other raster, `lons`, do not go past 180, and between 0 and 360
+    otherwise. (But a turn before that, if they would go on past 360.)
+    """
+
+    def from_first_to_last(indices, size):
+        first, last = int(np.min(indices)), int(np.max(indices))
+        if first == last and size > 1:
+            # Two at least, so that there is a spacing.
+            first, last = (first, last + 1) if last + 1 < size else (first - 1, last)
+        return slice(first, last + 1)
+
+    row_slice = from_first_to_last(rows, len(new_lats))
+    if all_the_way_round:
+        return new_lons, new_lats[row_slice], row_slice, slice(None)
+
+    column_slice = from_first_to_last(columns, len(new_lons))
+    new_lons = new_lons[column_slice]
+    earliest = 0.0 if np.max(lons) > 180.0 else -180.0
+    rounding = 1e-6 * spacing_of(lons)
+    turns = np.floor((np.min(new_lons) - earliest + rounding) / 360.0)
+    if np.max(new_lons) - 360.0 * turns > 360.0 + rounding:
+        turns += 1
+    # (Exactly those of the other raster, if it did not move by a turn.)
+    if turns != 0:
+        new_lons = new_lons - 360.0 * turns
+    return new_lons, new_lats[row_slice], row_slice, column_slice

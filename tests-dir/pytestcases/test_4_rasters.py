@@ -2602,3 +2602,146 @@ def test_nodes_in_the_hole_of_a_polygon_are_not_in_it(extent):
         shapes = gplately.geometry.pygplates_to_shapely(polygon, **options)
         area = sum(shape.area for shape in getattr(shapes, "geoms", [shapes]))
         assert area == pytest.approx(70**2 - 30**2, rel=0.1)
+
+
+@pytest.fixture(scope="module")
+def six_plate_model():
+    """Six plates that cover the globe (the faces of a cube, turned a little so that their edges
+    are at no node), and go up to 100 degrees by 100 Ma, about poles all over the globe.
+    """
+    turned = pygplates.FiniteRotation((37.0, 23.0), 0.3)
+    corners = [
+        turned * pygplates.PointOnSphere(*(np.array(corner) / np.sqrt(3.0)))
+        for corner in (
+            (1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1),
+            (-1, 1, 1), (-1, 1, -1), (-1, -1, 1), (-1, -1, -1),
+        )
+    ]  # fmt: skip
+    rng = np.random.default_rng(5)
+    polygons, rotations = [], []
+    for plate_id, face in enumerate(
+        (
+            (0, 1, 3, 2),
+            (4, 5, 7, 6),
+            (0, 1, 5, 4),
+            (2, 3, 7, 6),
+            (0, 2, 6, 4),
+            (1, 3, 7, 5),
+        ),
+        start=1,
+    ):
+        feature = pygplates.Feature()
+        feature.set_geometry(pygplates.PolygonOnSphere([corners[i] for i in face]))
+        feature.set_reconstruction_plate_id(plate_id)
+        feature.set_valid_time(200.0, 0.0)
+        polygons.append(feature)
+        pole, angle = rng.normal(size=3), rng.uniform(-100.0, 100.0)
+        pole = pygplates.PointOnSphere(*(pole / np.linalg.norm(pole)))
+        rotations.append(
+            pygplates.Feature.create_total_reconstruction_sequence(
+                0,
+                plate_id,
+                pygplates.GpmlIrregularSampling(
+                    [
+                        pygplates.GpmlTimeSample(
+                            pygplates.GpmlFiniteRotation(
+                                pygplates.FiniteRotation(
+                                    pole, np.radians(angle * time / 100.0)
+                                )
+                            ),
+                            time,
+                        )
+                        for time in (0.0, 100.0)
+                    ]
+                ),
+            )
+        )
+    return gplately.PlateReconstruction(
+        pygplates.RotationModel(rotations),
+        static_polygons=pygplates.FeatureCollection(polygons),
+    )
+
+
+def _in_a_global_raster(raster, model, spacing):
+    """`raster` as part of a global one, that has no values around it."""
+    lons = raster.lons[0] + spacing * np.arange(round(360 / spacing))
+    lats = np.arange(-90.0 + (raster.lats[0] + 90.0) % spacing, 90.1, spacing)
+    data = np.full((lats.size, lons.size), np.nan)
+    row = round((raster.lats[0] - lats[0]) / spacing)
+    data[row : row + raster.lats.size, : raster.lons.size] = raster.data
+    return gplately.Raster(data, model, lons=lons, lats=lats)
+
+
+def _assert_has_all_of(regional, whole):
+    """Every value of the global raster `whole` is in `regional`, at its longitude and
+    latitude."""
+    rows, columns = np.nonzero(np.isfinite(whole.data))
+    lons, lats = whole.lons[columns], whole.lats[rows]
+    assert rows.size > 0
+    # (Its value at the node: NaN if the node is not in it.)
+    values = regional.query(lons, lats)
+    at_node = np.min(np.abs(np.subtract.outer(lats, regional.lats)), axis=1) < 1e-6
+    around = np.mod(np.subtract.outer(lons, regional.lons) + 180.0, 360.0) - 180.0
+    at_node &= np.min(np.abs(around), axis=1) < 1e-6
+    lost = ~at_node | np.isnan(values)
+    assert not lost.any(), (lost.sum(), rows.size, lons[lost][:5], lats[lost][:5])
+    np.testing.assert_array_equal(values, whole.data[rows, columns])
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_no_value_is_outside_a_reconstructed_regional_raster(six_plate_model, seed):
+    """Its extent was worked out from the corners of cells, which near the poles can be many
+    cells apart: whole columns, or a row, with values were left out."""
+    rng = np.random.default_rng(seed)
+    spacing = (2.0, 4.0, 5.0)[seed % 3]
+    west, south = spacing * rng.integers(-180 // spacing, 180 // spacing), -90.0
+    # A third of them go nearly all the way round, and a third are near a pole.
+    width = (
+        360 - spacing * rng.integers(2, 6) if seed % 4 == 0 else rng.uniform(20, 330)
+    )
+    height = rng.uniform(10, 60) if seed % 4 == 1 else rng.uniform(10, 170)
+    south += spacing * rng.integers(1, (180 - height) // spacing)
+    if seed % 4 == 1:
+        south = (
+            -90.0 + spacing if seed % 8 == 1 else 90.0 - spacing * (height // spacing)
+        )
+    lons = west + spacing * np.arange(max(width // spacing, 2))
+    lats = south + spacing * np.arange(max(height // spacing, 2))
+    raster = _wave_raster(lons, lats[lats < 90.0], six_plate_model)
+
+    reconstructed = raster.reconstruct(100)
+    whole = _in_a_global_raster(raster, six_plate_model, spacing).reconstruct(100)
+    _assert_has_all_of(reconstructed, whole)
+    # And there is no more of it than need be.
+    has_values = np.isfinite(reconstructed.data)
+    assert has_values[[0, -1]].any(axis=1).all()
+    if reconstructed.lons[-1] - reconstructed.lons[0] < 350.0:
+        assert has_values[:, [0, -1]].any(axis=0).all()
+        # From -180 to 180 on, unless that goes on past 360.
+        first, last = reconstructed.lons[[0, -1]]
+        assert -180.0 <= first < 180.0 or (first < -180.0 and last + 360.0 > 360.0)
+        assert last <= 360.0
+
+    # The same for all of it with one rotation: the frame of plate 1 to that of plate 2.
+    options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
+    model = six_plate_model.rotation_model
+    frames = (70, model, model)
+    _assert_has_all_of(
+        raster.rotate_reference_frames(*frames, **options),
+        _in_a_global_raster(raster, None, spacing).rotate_reference_frames(
+            *frames, **options
+        ),
+    )
+
+
+def test_reconstructed_regional_raster_keeps_its_longitudes(two_plate_model):
+    """Whether -180 to 180 or 0 to 360, when it hardly moves."""
+    for west, east in ((-180, -130), (180, 230), (130, 180), (105, 200)):
+        raster = _wave_raster(
+            np.arange(west, east + 1.0), np.arange(-9.0, 10), two_plate_model
+        )
+        reconstructed = raster.reconstruct(2)  # one degree
+        assert reconstructed.extent[:2] == (west + 1, east + 1)
+    raster = _wave_raster(np.arange(0.0, 41.0), np.arange(-9.0, 10), two_plate_model)
+    reconstructed = raster.reconstruct(1)
+    assert (reconstructed.lons[0], reconstructed.lons[-1]) == (0, 40)
