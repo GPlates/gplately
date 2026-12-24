@@ -383,7 +383,7 @@ def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
 def read_netcdf_grid(
     filename,
     return_grids: bool = False,
-    realign: bool = False,
+    realign: Union[bool, None] = None,
     resample=None,
     resize=None,
     x_dimension_name: str = "",
@@ -398,9 +398,9 @@ def read_netcdf_grid(
         Full path to the ``netCDF`` raster file.
     return_grids : bool, optional, default=False
         If set to ``True``, returns lon, lat arrays associated with the grid data.
-    realign : bool, optional, default=False
-        Has no effect, and is only accepted for backward compatibility: a grid with
-        longitudes beyond 180 is always realigned (see the returned longitudes).
+    realign : bool, optional
+        Deprecated: it has no effect. A grid with longitudes beyond 180 is always realigned
+        (see the returned longitudes).
     resample : tuple, optional, default=None
         If provided as ``resample = (spacingX, spacingY)``, the grid data will be resampled with these x and y resolutions.
         A global pixel-registered grid (-179.5 to 179.5) is resampled to another (-179.75 to 179.75).
@@ -447,6 +447,13 @@ def read_netcdf_grid(
 
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
+
+    if realign is not None:
+        warnings.warn(
+            "The `realign` argument of read_netcdf_grid() is deprecated and has no effect: a grid with longitudes beyond 180 is always realigned.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
 
     # open netCDF file and re-align from -180, 180 degrees
     with netCDF4.Dataset(filename, "r") as cdf:
@@ -601,9 +608,8 @@ def write_netcdf_grid(
     * Longitudes of ``grid`` data
     * The data stored in ``grid``
 
-    However, the latitudes and longitudes of the grid returned to the user are constrained to those
-    specified in ``extent``.
-    By default, ``extent`` assumes a global latitudinal and longitudinal span: `extent=[-180,180,-90,90]`.
+    The latitudes and longitudes are those given by ``lons`` and ``lats``. Without them, they are evenly
+    spaced over ``extent``, which is global by default: `extent=[-180,180,-90,90]`.
 
     Parameters
     ----------
@@ -615,9 +621,11 @@ def write_netcdf_grid(
         the data's latitudes, while the columns correspond to the data's longitudes.
 
     extent : list, default=[-180,180,-90,90]
-        Four elements that specify the [min lon, max lon, min lat, max lat] to constrain the lat and lon
-        variables of the netCDF grid to. If no extents are supplied, full global extent `[-180, 180, -90, 90]`
-        is assumed.
+        Four elements that specify the longitudes of the first and last columns of ``grid``, and the
+        latitudes of its first and last rows: [min lon, max lon, min lat, max lat], or with the latitudes
+        the other way round for a grid stored north first. The others are evenly spaced between them.
+        If neither this nor ``lons`` and ``lats`` are supplied, the full global extent
+        `[-180, 180, -90, 90]` is assumed. Not used if ``lons`` and ``lats`` are supplied.
 
     significant_digits : int, optional
         Optionally applies lossy data compression up to a specified number of significant digits.
@@ -651,8 +659,8 @@ def write_netcdf_grid(
 
     lons, lats : array-like, optional
         The longitude of each column and the latitude of each row, such as
-        :func:`gplately.read_netcdf_grid` returns, instead of ``extent``. They need not be
-        evenly spaced (Gaussian latitudes, say).
+        :func:`gplately.read_netcdf_grid` returns. Supply both or neither: they are used instead
+        of ``extent``, and need not be evenly spaced (Gaussian latitudes, say).
 
     Returns
     -------

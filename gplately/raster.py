@@ -179,7 +179,7 @@ class Raster(object):
             Otherwise, GPlately's guess may/may not be correct.
 
         **kwargs
-            Handle deprecated arguments such as ``PlateReconstruction_object``, ``filename``, and ``array``.
+            Handle deprecated arguments such as ``PlateReconstruction_object``, ``filename``, ``array`` and ``realign``.
         """
         # initialise the attribute to None to avoid potential issues with the setter method
         self._plate_reconstruction = None
@@ -204,6 +204,13 @@ class Raster(object):
         # we will still allow them to do so only when the new `data` and `plate_reconstruction` parameters are not provided,
         # but we will raise warnings and errors as needed.
         # and this function will check for unexpected keyword arguments.
+        realign = kwargs.pop("realign", None)
+        if realign is not None:
+            warnings.warn(
+                "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. Use Raster.to_longitude_signed_180() to change them.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         data, plate_reconstruction = self._handle_deprecated_args(
             data, plate_reconstruction, kwargs
         )
@@ -288,6 +295,12 @@ class Raster(object):
         # (Copies: the caller's own arrays, such as those of another raster, are left alone.)
         self._lons = _in_one_piece(self._lons)
         self._lats = np.array(self._lats).ravel()
+        if realign:
+            from .grids._grids import _realign_grid
+
+            self._data, self._lons, self._lats = _realign_grid(
+                self._data, self._lons, self._lats
+            )
 
         assert (
             self._lons is not None and self._lats is not None
