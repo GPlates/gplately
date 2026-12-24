@@ -14,7 +14,8 @@
 #    with this program; if not, write to Free Software Foundation, Inc.,
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
-import logging, os
+import logging, os, tempfile
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -111,6 +112,25 @@ def _columns_either_side_of_the_map_edge(fig, data):
         side(edge + step * np.arange(-before, 1), shift),
         side(edge + step * np.arange(after + 1), shift - 360.0),
     ]
+
+
+@contextmanager
+def _colours_of_all(data, cmap):
+    """A colour map to draw a grid a part at a time with. Given the name of one, GMT stretches it
+    over the values of what it draws, and so differently for each part: this is a (temporary)
+    file with it stretched over those of all of the grid."""
+    values = data.values[np.isfinite(data.values)]
+    if cmap.endswith(".cpt") or values.size == 0 or values.min() == values.max():
+        yield cmap
+        return
+    assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
+    with tempfile.TemporaryDirectory() as folder:
+        cpt = Path(folder) / "all.cpt"
+        pygmt.makecpt(cmap=cmap, series=[values.min(), values.max()], output=str(cpt))
+        # What GMT starts those that it stretches with: a colour bar then has a label every so
+        # often, and not one at each of the colours.
+        cpt.write_text("# ENABLE_B_OPTION\n" + cpt.read_text())
+        yield str(cpt)
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -441,12 +461,16 @@ class PygmtPlotEngine(PlotEngine):
                     )
             grdimage_kwargs["shading"] = shading
 
-        for columns in _columns_either_side_of_the_map_edge(ax_or_fig, data):
-            part: dict[str, Any] = dict(grdimage_kwargs)
-            for name in ("grid", "shading"):
-                if isinstance(part.get(name), xr.DataArray):
-                    part[name] = columns(part[name])
-            ax_or_fig.grdimage(**part)
+        sides = _columns_either_side_of_the_map_edge(ax_or_fig, data)
+        with (
+            _colours_of_all(data, cmap) if len(sides) > 1 else nullcontext(cmap)
+        ) as cpt:
+            for columns in sides:
+                part: dict[str, Any] = dict(grdimage_kwargs, cmap=cpt)
+                for name in ("grid", "shading"):
+                    if isinstance(part.get(name), xr.DataArray):
+                        part[name] = columns(part[name])
+                ax_or_fig.grdimage(**part)
 
     def plot_plate_motion_vectors(
         self,
