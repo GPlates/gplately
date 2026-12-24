@@ -25,7 +25,6 @@ from pathlib import Path
 import warnings
 from multiprocessing import cpu_count
 from typing import List, Tuple, Union, cast, overload, Literal
-from shapely import polygons
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -43,7 +42,6 @@ from cartopy.mpl.geoaxes import GeoAxes as _GeoAxes
 from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
-from scipy.spatial import KDTree
 from scipy.ndimage import distance_transform_edt
 
 from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
@@ -117,6 +115,7 @@ class Raster(object):
         data=None,
         plate_reconstruction=None,
         extent: Union[str, tuple] = "global",
+        realign: Union[bool, None] = None,
         resample=None,
         resize=None,
         time=0.0,
@@ -150,6 +149,10 @@ class Raster(object):
             For array data with an upper-left origin, make sure ``min_lat`` is
             greater than ``max_lat``, or specify ``origin`` parameter.
             Warning: The coordinates embeded in the data or the ``lons`` and ``lats`` parameters will override ``extent``.
+        realign : bool, optional
+            Deprecated. If ``True``, longitudes beyond 180 are put between -180 and 180, with the south
+            first. A raster can have any longitudes: use :meth:`to_longitude_signed_180` to change them.
+
         resample : 2-tuple, optional
             Optionally resample grid, pass spacing in X and Y direction as a
             2-tuple e.g. resample=(spacingX, spacingY).
@@ -167,7 +170,7 @@ class Raster(object):
             Longitudes that wrap at the dateline (170, 180, -170) are unwrapped (170, 180, 190).
         lats : array-like, optional
             1D array of latitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
-        cell_registration : {'gridline', 'pixel'}, optional, default: 'gridline'
+        grid_registration : {'gridline', 'pixel'}, optional, default: 'gridline'
             Specify whether the raster data is gridline-registered or pixel-registered.
         x_dimension_name : str, optional, default=""
             If the grid file uses the comman names, such as ``x``, ``lon``, ``lons`` or ``longitude``,
@@ -181,7 +184,7 @@ class Raster(object):
             Otherwise, GPlately's guess may/may not be correct.
 
         **kwargs
-            Handle deprecated arguments such as ``PlateReconstruction_object``, ``filename``, ``array`` and ``realign``.
+            Handle deprecated arguments such as ``PlateReconstruction_object``, ``filename``, and ``array``.
         """
         # initialise the attribute to None to avoid potential issues with the setter method
         self._plate_reconstruction = None
@@ -206,7 +209,6 @@ class Raster(object):
         # we will still allow them to do so only when the new `data` and `plate_reconstruction` parameters are not provided,
         # but we will raise warnings and errors as needed.
         # and this function will check for unexpected keyword arguments.
-        realign = kwargs.pop("realign", None)
         if realign is not None:
             warnings.warn(
                 "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. Use Raster.to_longitude_signed_180() to change them.",
@@ -281,6 +283,8 @@ class Raster(object):
 
         # if we cannot find reliable lons and lats from the input data, try the user provided `lons` and `lats`.
         if self._lons is None or self._lats is None:
+            if (lons is None) != (lats is None):
+                raise ValueError("Specify both `lons` and `lats`, or neither.")
             self._lons = lons
             self._lats = lats
         # if user did not provide lons and lats, we will generate them based on the extent and the shape of the data
@@ -301,6 +305,11 @@ class Raster(object):
         assert (
             self._lons is not None and self._lats is not None
         ), "Failed to determine the longitudes and latitudes of the raster data."
+        for name, coords in (("longitudes", self._lons), ("latitudes", self._lats)):
+            steps = np.diff(coords)
+            if not (np.all(steps > 0) or np.all(steps < 0)):
+                raise ValueError(f"The {name} of a raster have to be in order.")
+
         assert (
             len(self._lons) == self._data.shape[1]
         ), "The length of the longitude array does not match the number of columns in the data array."
@@ -377,8 +386,8 @@ class Raster(object):
             logger.warning(
                 f"The new data shape {self._data.shape} is different from the old shape {_old_data_shape}"
             )
-            # recalculate the longitude and latitude coordinates based on the new extent if provided, otherwise use the normalized extent
-            self.extent = extent if extent is not None else self.normalized_extent
+            # recalculate the longitude and latitude coordinates based on the new extent if provided, otherwise use the one it has
+            self.extent = extent if extent is not None else self.extent
         if extent is not None:
             self.extent = extent
         self._invalidate_spatial_cache()
@@ -774,8 +783,9 @@ class Raster(object):
             IDs. By default, ``self.plate_reconstruction.static_polygons``
             will be used, but alternatively any valid argument to
             ``pygplates.FeaturesFunctionArgument`` can be specified here.
-        threads : int, default 1
-            Number of threads to use for certain computationally heavy routines.
+        threads : int or "all", default 1
+            Number of threads to use, with `use_spatial_tree` or `use_old_implementation`. (There is
+            no use for them otherwise.)
         anchor_plate_id : int, optional
             ID of the anchored plate. By default, reconstructions are made with respect to
             the anchor plate ID specified in the :class:`PlateReconstruction` object.
@@ -812,8 +822,8 @@ class Raster(object):
 
             For two-dimensional grids, ``fill_value`` should be a single
             number. The default value will be ``np.nan`` for float or
-            complex types, the minimum value for integer types, and the
-            maximum value for unsigned types.
+            complex types, the minimum value for integer types, the
+            maximum value for unsigned types, and ``False`` for booleans.
             For RGB image grids, ``fill_value`` should be a 3-tuple RGB
             colour code or a matplotlib colour string. The default value
             will be black (0.0, 0.0, 0.0) or (0, 0, 0).
@@ -1177,6 +1187,72 @@ class Raster(object):
         return_indices: Literal[True],
     ) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]: ...
 
+    def interpolate(
+        self,
+        lons,
+        lats,
+        method="linear",
+        *,
+        return_indices=False,
+    ) -> Union[np.ndarray, tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]]:
+        """Sample grid data at a set of points using spline interpolation.
+
+        Parameters
+        ----------
+        lons, lats : array_like
+            The longitudes and latitudes of the points to interpolate onto the
+            gridded data. Must be broadcastable to a common shape.
+        method : str or int; default: 'linear'
+            The order of spline interpolation. Must be an integer in the range
+            0-5. ``nearest``, ``linear``, and ``cubic`` are aliases for 0, 1, and 3,
+            respectively.
+        return_indices : bool, default=False
+            Whether to return the row and column indices of the nearest grid
+            points.
+
+        Returns
+        -------
+        numpy.ndarray
+            The values interpolated at the input points. A raster that spans 360 degrees of
+            longitude wraps in longitude; no raster wraps across a pole; and a point outside
+            a raster that does not span the globe is NaN (see
+            :func:`gplately.grids.sample_grid`, which does the sampling).
+        indices : 2-tuple of numpy.ndarray
+            The i- and j-indices of the nearest grid points to the input
+            points, only present if ``return_indices=True``.
+
+        Raises
+        ------
+        ValueError
+            If an invalid ``method`` is provided.
+        RuntimeWarning
+            If ``lats`` contains any invalid values outside of the interval
+            [-90, 90]. Invalid values will be clipped to this interval.
+
+
+        .. note::
+
+            If ``return_indices`` is set to ``True``, the nearest array indices
+            are returned as a tuple of arrays, in ``(i, j)`` or ``(lat, lon)`` format.
+
+
+        An example output:
+
+        .. code:: console
+
+            # The first array holds the rows of the raster where point data spatially falls near.
+            # The second array holds the columns of the raster where point data spatially falls near.
+            sampled_indices = (array([1019, 1019, 1019, ..., 1086, 1086, 1087]), array([2237, 2237, 2237, ...,  983,  983,  983]))
+        """
+        values, indices = self.sample_values(
+            lons=lons,
+            lats=lats,
+            method=method,
+        )
+        if return_indices:
+            return values, indices
+        return values
+
     def interp(
         self,
         *,
@@ -1259,72 +1335,6 @@ class Raster(object):
             self.extent,
             order,
         )
-
-    def interpolate(
-        self,
-        lons,
-        lats,
-        method="linear",
-        *,
-        return_indices=False,
-    ) -> Union[np.ndarray, tuple[np.ndarray, tuple[np.ndarray, np.ndarray]]]:
-        """Sample grid data at a set of points using spline interpolation.
-
-        Parameters
-        ----------
-        lons, lats : array_like
-            The longitudes and latitudes of the points to interpolate onto the
-            gridded data. Must be broadcastable to a common shape.
-        method : str or int; default: 'linear'
-            The order of spline interpolation. Must be an integer in the range
-            0-5. ``nearest``, ``linear``, and ``cubic`` are aliases for 0, 1, and 3,
-            respectively.
-        return_indices : bool, default=False
-            Whether to return the row and column indices of the nearest grid
-            points.
-
-        Returns
-        -------
-        numpy.ndarray
-            The values interpolated at the input points. A raster that spans 360 degrees of
-            longitude wraps in longitude; no raster wraps across a pole; and a point outside
-            a raster that does not span the globe is NaN (see
-            :func:`gplately.grids.sample_grid`, which does the sampling).
-        indices : 2-tuple of numpy.ndarray
-            The i- and j-indices of the nearest grid points to the input
-            points, only present if ``return_indices=True``.
-
-        Raises
-        ------
-        ValueError
-            If an invalid ``method`` is provided.
-        RuntimeWarning
-            If ``lats`` contains any invalid values outside of the interval
-            [-90, 90]. Invalid values will be clipped to this interval.
-
-
-        .. note::
-
-            If ``return_indices`` is set to ``True``, the nearest array indices
-            are returned as a tuple of arrays, in ``(i, j)`` or ``(lat, lon)`` format.
-
-
-        An example output:
-
-        .. code:: console
-
-            # The first array holds the rows of the raster where point data spatially falls near.
-            # The second array holds the columns of the raster where point data spatially falls near.
-            sampled_indices = (array([1019, 1019, 1019, ..., 1086, 1086, 1087]), array([2237, 2237, 2237, ...,  983,  983,  983]))
-        """
-        values, indices = self.sample_values(
-            lons=lons,
-            lats=lats,
-            method=method,
-        )
-        if return_indices:
-            return values, indices
-        return values
 
     def resample(
         self,
@@ -1649,7 +1659,7 @@ class Raster(object):
             that the input grid shall be rotated with.
         grid_spacing_degrees : float, optional
             The spacing (in degrees) for the output rotated grid.
-            If not specified, the output grid keeps the input raster shape.
+            If not specified, the output grid keeps that of the input raster.
         from_rotation_reference_plate : int, default = 0
             The current reference plate for the plate model the grid
             is defined in. Defaults to the anchor plate 0.
@@ -1778,6 +1788,7 @@ class Raster(object):
         from .grids import sample_grid as _sample_grid
 
         # Do not wrap from North to South Pole (or vice versa)
+        lats = np.asarray(lats, dtype=float)
         if np.any(np.abs(lats) > 90.0):
             if np.any(np.abs(lats) > 90.0 + 1e-8):
                 # Only raise a warning when the values are really invalid, not just slightly out of bounds due to floating point errors.
@@ -2063,26 +2074,31 @@ class Raster(object):
         The doc is provided here for developers/AI assistants who want to understand the implementation of the raster reconstruction.
 
         How it works, with the numbers of a regional raster from 110 to 180 E and 50 to 10 S,
-        every degree, reconstructed to 60 Ma:
+        every degree, reconstructed to 60 Ma with the static polygons of Muller et al. (2019):
 
-        A. **Which plate is each node of this raster on?** From the partitioning polygons at the
-           raster's current time, `from_time`. Nodes on no plate play no further part.
-        B. **Where do they go?** Each plate moves rigidly, so nothing inside it goes further than
-           its edges do. The corners of the cells along the edges of each plate (545 of 2911
-           cells) are rotated to `to_time`. They land between 70.7 and 21.3 S, and at all
-           longitudes but one wide gap, from 206.6 eastwards round to 86.1.
-        C. **What are the nodes of the output raster?** Everything but that gap: 87 to 206 E, and
-           70 to 22 S, at the spacing of this raster. Longitudes are taken as a circle that is
-           only broken where the output is empty, so 180 is a column like any other in it, and
-           a region across the dateline is not split in two.
-        D. **Fill it, working backwards.** For each output node: find the plate that is there at
+        A. **Which polygons have some of this raster in them?** At the raster's current time,
+           `from_time`: 128 of 931. The rest play no further part.
+        B. **Where do those parts go?** Each moves rigidly, with its plate, so nothing in it goes
+           further than its outline. That is the edges of the polygon that are in the raster, and
+           the edges of the raster that are in the polygon: 6949 short segments, which are
+           rotated to `to_time`. They go between 70.8 and 21.0 S, and to all longitudes but one
+           wide gap, from 206.8 eastwards round to 85.7.
+        C. **Which nodes might have values?** Those everywhere but in that gap, and a few cells
+           more, at the spacing of this raster. Longitudes are taken as a circle that is only
+           broken where nothing goes, so 180 is a column like any other in it, and a region
+           across the dateline is not split in two.
+        D. **Fill them, working backwards.** For each node: find the plate that is there at
            `to_time`, from the rotated polygons; rotate the node back to `from_time` with that
            plate; and take the value of the node of this raster nearest to there. It has none
-           if it is on no plate, or was outside this raster. (Moving the values of this raster
-           forwards instead would leave holes and overlaps between its cells.)
+           if it is on no plate, or was outside this raster (even if another plate, that it is on
+           too, brought something there: the last polygon has it, as in a global raster).
+           (Moving the values of this raster forwards instead would leave holes and overlaps
+           between its cells.)
+        E. **Trim it** to the first and last rows and columns that have something: 87 to 206 E,
+           and 70 to 22 S.
 
-        A global raster only needs step D, since the output has the nodes that it has. Steps B
-        and C are in :func:`gplately.lib.move_raster.moved_axes`.
+        A global raster only needs step D, since the output has the nodes that it has. Steps C
+        and E are in :mod:`gplately.lib.move_raster`.
 
         With `use_spatial_tree`, step D gives an output node the value of the node of this raster
         that is nearest to it once they have all moved to `to_time`, which can be on another
@@ -2469,6 +2485,11 @@ class Raster(object):
         if threads is None:
             # leave 2 cores for other tasks
             threads = max(cpu_count() - 2, 1)
+        elif isinstance(threads, str):
+            if threads.lower() not in ("all", "max"):
+                raise ValueError(f"Invalid `threads` value: {threads}")
+            threads = cpu_count()
+        threads = max(int(threads), 1)
         rows, columns = np.nonzero(parts != -1)
         moved_lons, moved_lats = rotate_points(
             self.lons[columns], self.lats[rows], parts[rows, columns], rotations
@@ -2874,13 +2895,13 @@ class Raster(object):
         """
         try:
             new_time_f = float(new_time)
-            if new_time_f < 0.0:
-                raise NegativeReconstructionTime(new_time_f)
-            return new_time_f
         except ValueError:
             raise ValueError(
-                f"Invalid reconstruction time: {new_time}. Must be a float number greater than 0."
+                f"Invalid reconstruction time: {new_time}. Must be a number that is not negative."
             )
+        if new_time_f < 0.0:
+            raise NegativeReconstructionTime(new_time_f)
+        return new_time_f
 
     def _copy_from_other(self, other: "Raster"):
         _other_dict = other.__dict__.copy()
@@ -3058,6 +3079,7 @@ class Raster(object):
         - 3D rasters return a tuple with one value per channel.
         - ``None`` chooses a dtype-aware default:
         - 2D integer: dtype minimum (signed) or maximum (unsigned)
+        - 2D boolean: ``False``
         - 2D float/complex: ``np.nan``
         - 3D integer: all zeros
         - 3D float/complex: all zeros as float
@@ -3141,6 +3163,8 @@ class Raster(object):
                     return np.iinfo(dtype).min
                 if kind == "u":
                     return np.iinfo(dtype).max
+                if kind == "b":
+                    return False  # (NaN would be True)
                 return np.nan  # float/complex
             base = 0 if kind in ("i", "u", "b") else 0.0
             return tuple([base] * n_channels)

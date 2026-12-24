@@ -62,7 +62,8 @@ def spacing_of(coords):
 
 
 def moved_axes(lons, lats, moved_segments, moved_poles):
-    """The longitudes and latitudes of a raster that covers where parts of another have moved.
+    """The longitudes and latitudes of a raster that covers where parts of another have moved
+    (step C of ``Raster._reconstruct_impl()``, which has an example).
 
     Its nodes continue those of the other raster (they are a whole number of its cells away),
     in the same order. It covers a few cells more than the parts, since they are only as good
@@ -162,7 +163,7 @@ def _all_longitudes(lons, spacing):
 
 
 def trimmed(new_lons, new_lats, all_the_way_round, rows, columns, lons):
-    """What `moved_axes` returned without the rows and columns around the edges that turned out
+    """(Step E.) What `moved_axes` returned without the rows and columns around the edges that turned out
     to have nothing in them, given the rows and columns of the nodes that have something.
 
     Returns ``(new_lons, new_lats, row_slice, column_slice)``. The longitudes start between -180
