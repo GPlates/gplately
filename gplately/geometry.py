@@ -243,17 +243,27 @@ def pygplates_to_shapely(
             output_geoms.append(tmp)
             output_type = _MultiLineString
         elif isinstance(i, pygplates.DateLineWrapper.LatLonPolygon):
-            tmp = np.array([j.to_lat_lon()[::-1] for j in i.get_exterior_points()])
-            # Clip near the dateline.
-            tmp[:, 0] = np.clip(
-                tmp[:, 0],
-                central_meridian - (180 - dateline_clip_threshold),
-                central_meridian + (180 - dateline_clip_threshold),
-            )
+            # Its exterior and then its holes.
+            rings = []
+            for points in (
+                i.get_exterior_points(),
+                *(
+                    i.get_interior_points(ring_index)
+                    for ring_index in range(i.get_number_of_interior_rings())
+                ),
+            ):
+                ring = np.array([j.to_lat_lon()[::-1] for j in points])
+                # Clip near the dateline.
+                ring[:, 0] = np.clip(
+                    ring[:, 0],
+                    central_meridian - (180 - dateline_clip_threshold),
+                    central_meridian + (180 - dateline_clip_threshold),
+                )
+                rings.append(ring)
             # tmp[:,1] = np.clip(tmp[:,1], -89, 89) # clip polygons near poles
-            tmp = _Polygon(tmp)
+            tmp = _Polygon(rings[0], rings[1:])
             if force_ccw and tmp.exterior is not None and not tmp.exterior.is_ccw:
-                tmp = _Polygon(list(tmp.exterior.coords)[::-1])
+                tmp = _Polygon(list(tmp.exterior.coords)[::-1], tmp.interiors)
                 # tmp.exterior.coords = list(tmp.exterior.coords)[::-1]
             if validate:
                 tmp = tmp.buffer(0.0)
@@ -587,5 +597,5 @@ def _ensure_ccw(geometry):
         and geometry.exterior is not None
         and not geometry.exterior.is_ccw
     ):
-        return _Polygon(list(geometry.exterior.coords)[::-1])
+        return _Polygon(list(geometry.exterior.coords)[::-1], geometry.interiors)
     return geometry
