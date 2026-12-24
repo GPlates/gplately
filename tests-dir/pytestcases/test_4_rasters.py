@@ -2219,3 +2219,29 @@ def test_regrid_command_resamples_a_region_stored_as_two_pieces(tmp_path):
     )
     np.testing.assert_array_equal(lons, np.arange(-50.0, 51.0, 5.0))
     np.testing.assert_allclose(grid, _wave(*np.meshgrid(lons, lats)), atol=1e-10)
+
+
+def test_realign_is_deprecated(tmp_path):
+    """read_netcdf_grid() always realigns. Raster was an error with it, which GPlately 2.0
+    took: to -180 to 180, with the south first."""
+    lons, lats = np.arange(0.0, 361.0, 10.0), np.arange(90.0, -91.0, -10.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    for realign in (False, True):
+        with pytest.warns(DeprecationWarning, match="realign"):
+            grid = gplately.read_netcdf_grid(filename, realign=realign)
+        np.testing.assert_array_equal(grid, gplately.read_netcdf_grid(filename))
+        for data in (filename, _wave(*np.meshgrid(lons, lats))):
+            with pytest.warns(DeprecationWarning, match="realign"):
+                raster = gplately.Raster(
+                    data, extent=(0, 360, 90, -90), realign=realign
+                )
+            assert raster.extent == (
+                (-180, 180, -90, 90) if realign else (0, 360, 90, -90)
+            )
+            np.testing.assert_allclose(
+                raster.data, _wave(*np.meshgrid(raster.lons, raster.lats)), atol=1e-10
+            )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        gplately.read_netcdf_grid(filename)
+        gplately.Raster(filename)

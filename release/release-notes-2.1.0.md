@@ -88,6 +88,7 @@
 
 ### Other Changes
 
+* The `realign` argument of `Raster` and `read_netcdf_grid()` is deprecated. `read_netcdf_grid()` always puts longitudes of 0 to 360 on -180 to 180, and `Raster` works on any longitudes: use `Raster.to_longitude_signed_180()` to change them.
 * `ContinentContouring`'s first parameter is renamed from `rotaton_model_or_features` (a misspelling) to `rotation_model_or_features`. Code that passes it by name needs the new name.
 * Adds joblib and psutil as dependencies, used by the paleobathymetry workflow to run in parallel within a memory limit.
 * Requires pyGPlates 1.1.0 or later. With conda, GPlately now needs Python 3.12 or later (conda-forge's rasterio can't be installed with pyGPlates 1.1 on earlier Pythons); with pip, Python 3.10 or later, as before.
