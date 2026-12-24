@@ -77,7 +77,9 @@ def moved_axes(lons, lats, parts, rotations, moved_poles):
     """
     lon_spacing, lat_spacing = (abs(x[-1] - x[0]) / (len(x) - 1) for x in (lons, lats))
 
-    # The corners of the cells at the edges of the parts: no other goes further than them.
+    # Where do the cells go? (Step B of Raster._reconstruct_impl(), which has an example.) Each
+    # part moves rigidly, so none of its cells goes further than those along its edges do.
+    # Those are the ones beside another part, or none: rotate their corners.
     padded = np.pad(parts, 1, constant_values=-1)
     beside_another = np.zeros(parts.shape, dtype=bool)
     for neighbours in (
@@ -103,12 +105,15 @@ def moved_axes(lons, lats, parts, rotations, moved_poles):
         rotations,
     )
 
+    # What nodes cover that? (Step C.) From the lowest latitude to the highest...
     south = min(np.min(moved_lats), *moved_poles, 90.0)
     north = max(np.max(moved_lats), *moved_poles, -90.0)
     new_lats = _continued(np.min(lats), lat_spacing, south, north)
     new_lats = new_lats[np.abs(new_lats) <= 90.0 + 1e-6 * lat_spacing]
 
-    # All the longitudes but the widest gap between them.
+    # ...and all longitudes but the widest gap between them, going round the circle. The gap is
+    # where nothing goes, so starting after it leaves the region in one piece: the dateline is
+    # nowhere special in it.
     around = np.sort(np.mod(moved_lons, 360.0), axis=None)
     gaps = np.diff(around, append=around[0] + 360.0)
     widest = int(np.argmax(gaps))
@@ -117,7 +122,8 @@ def moved_axes(lons, lats, parts, rotations, moved_poles):
         new_lons = _all_longitudes(lons, lon_spacing)
     else:
         west = around[(widest + 1) % around.size]
-        # From -180 to 180 for a raster on those, and 0 to 360 for one on those.
+        # Starting from -180 to 180 for a raster on those, and 0 to 360 for one on those (but
+        # before 0, if it would go on past 360).
         earliest = 0.0 if np.max(lons) > 180.0 else -180.0
         west -= 360.0 * np.floor((west - earliest) / 360.0)
         east = west + 360.0 - gaps[widest]

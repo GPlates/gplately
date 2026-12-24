@@ -788,7 +788,16 @@ class Raster(object):
         return_array : bool, default False
             Return a ``numpy.ndarray``, rather than a :class:`Raster`.
         use_spatial_tree : bool, default False
-            Whether to use a spatial tree for faster feature lookup.
+            How an output node gets its value. By default it is rotated back to the raster's
+            current time with its plate, and takes the value of the node nearest to there. If
+            ``True``, it takes the value of the raster's node that is nearest to it once they
+            have all moved to the new time, which can be one on another plate.
+        use_old_implementation : bool, default False
+            Use :func:`gplately.grids.reconstruct_grid`. It differs in that it keeps the extent of
+            a regional raster, so whatever moves out of that is lost; and, if `anchor_plate_id`
+            is given, in taking a raster at a past time to be in that plate's frame already. For
+            a global raster it is otherwise the same as `use_spatial_tree`. Kept for now, in case
+            it is needed.
 
         Returns
         -------
@@ -1709,7 +1718,8 @@ class Raster(object):
                     f"A grid spacing of {grid_spacing_degrees} degrees does not divide the extent of the raster evenly. Using {spacing} degrees."
                 )
 
-        # The same region as the input grid if it is global, or else the one it moves to.
+        # The same region as the input grid if it is global, or else the one it moves to. (As
+        # _reconstruct_impl() does, but the whole raster moves with one rotation.)
         rotations = [reference_frame_conversion_rotation]
         inverse_rotation = reference_frame_conversion_rotation.get_inverse()
         lons, lats = raster.lons, raster.lats
@@ -2040,20 +2050,36 @@ class Raster(object):
         Instead, users should call the public method :meth:`reconstruct` to reconstruct the raster data.
         The doc is provided here for developers/AI assistants who want to understand the implementation of the raster reconstruction.
 
-        .. note::
+        How it works, with the numbers of a regional raster from 110 to 180 E and 50 to 10 S,
+        every degree, reconstructed to 60 Ma:
 
-            1. Get the partitioning polygons at the raster's current time, `from_time`, and
-               rotate them to `to_time`.
-            2. Find the longitudes and latitudes of the output raster: this raster's, if it is
-               global, and otherwise those of the region its cells move to.
-            3. Find the plate of each output node, from the polygons at `to_time`, and rotate
-               the node back to `from_time`.
-            4. Give it the value of this raster's node nearest to there. Or, with
-               `use_spatial_tree`, that of the node that is nearest to it at `to_time` (which
-               can be one on another plate).
+        A. **Which plate is each node of this raster on?** From the partitioning polygons at the
+           raster's current time, `from_time`. Nodes on no plate play no further part.
+        B. **Where do they go?** Each plate moves rigidly, so nothing inside it goes further than
+           its edges do. The corners of the cells along the edges of each plate (545 of 2911
+           cells) are rotated to `to_time`. They land between 70.7 and 21.3 S, and at all
+           longitudes but one wide gap, from 206.6 eastwards round to 86.1.
+        C. **What are the nodes of the output raster?** Everything but that gap: 87 to 206 E, and
+           70 to 22 S, at the spacing of this raster. Longitudes are taken as a circle that is
+           only broken where the output is empty, so 180 is a column like any other in it, and
+           a region across the dateline is not split in two.
+        D. **Fill it, working backwards.** For each output node: find the plate that is there at
+           `to_time`, from the rotated polygons; rotate the node back to `from_time` with that
+           plate; and take the value of the node of this raster nearest to there. It has none
+           if it is on no plate, or was outside this raster. (Moving the values of this raster
+           forwards instead would leave holes and overlaps between its cells.)
 
-            Each step works on the raster's own longitudes (-180 to 180, 0 to 360, or any
-            other), and on rows in either order.
+        A global raster only needs step D, since the output has the nodes that it has. Steps B
+        and C are in :func:`gplately.lib.move_raster.moved_axes`.
+
+        With `use_spatial_tree`, step D gives an output node the value of the node of this raster
+        that is nearest to it once they have all moved to `to_time`, which can be on another
+        plate. (The old implementation, :func:`gplately.grids.reconstruct_grid`, does that too.)
+
+        None of this converts the raster to longitudes of -180 to 180. Rotations are in 3D, and
+        sampling finds a point whichever way its longitude is written. Only finding the plate of
+        a node uses the polygons' longitudes, and `_rasterise_at_nodes` has pyGPlates give those
+        on the longitudes of the raster. Rows can be in either order.
 
         Parameters
         ----------
@@ -2072,7 +2098,10 @@ class Raster(object):
         threads : int, default 1
             Number of threads to use for certain computationally heavy routines.
         use_spatial_tree : bool, default False
-            Whether to use a spatial tree for faster feature lookup.
+            How an output node gets its value. By default it is rotated back to the raster's
+            current time with its plate, and takes the value of the node nearest to there. If
+            ``True``, it takes the value of the raster's node that is nearest to it once they
+            have all moved to the new time, which can be one on another plate.
 
         Returns
         -------
@@ -2133,7 +2162,7 @@ class Raster(object):
             polygons = [polygons[index] for index in used]
             plate_ids = [plate_ids[index] for index in used]
 
-        # The parts of the raster that move are its plates.
+        # The parts of the raster that move are its plates (step A finds which each node is in).
         plates, plate_of_polygon = np.unique(
             np.array(plate_ids, dtype=int), return_inverse=True
         )
@@ -2164,6 +2193,7 @@ class Raster(object):
         elif raster.is_global():
             lons, lats = raster.lons, raster.lats
         else:
+            # Steps A to C.
             moved_poles = [
                 pole.to_lat_lon()[0]
                 for pole in (pygplates.PointOnSphere.north_pole, pygplates.PointOnSphere.south_pole)  # type: ignore
@@ -2181,6 +2211,7 @@ class Raster(object):
                 moved_poles,
             )
 
+        # Step D: the plate of each output node, and the value where that plate brought it from.
         output_plates = plates_at_to_time(lons, lats)
         rows, columns = np.nonzero(output_plates != -1)
         output_plates = output_plates[rows, columns]
@@ -2194,6 +2225,7 @@ class Raster(object):
             order=0,
         )
         if use_spatial_tree and len(rows) > 0:
+            # Or that of the node that is nearest once they have moved.
             values = raster._nearest_moved_values(
                 plates_at_from_time(raster.lons, raster.lats),
                 rotations,
