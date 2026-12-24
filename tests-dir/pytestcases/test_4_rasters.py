@@ -1523,39 +1523,61 @@ def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits)
         )
 
 
-@pytest.mark.parametrize("dtype", ["f4", "f8"])
-@pytest.mark.parametrize("digits", [2, 5])
-def test_missing_values_lost_by_gplately_2_0(tmp_path, dtype, digits):
-    """It wrote NaN as the missing value of lossy grids, which netCDF made -0.0: continents of
-    the age grids that it made were 0 Ma."""
+def _write_as_gplately_2_0(filename, stored, actual_range, mode="GranularBitRound"):
+    """Write a lossy grid of the values that netCDF would store (which is not rounded again)."""
     import netCDF4
 
-    data = np.array([[0.0, np.nan, 1e-30], [np.nan, -1e-30, 100.0]])
-    filename = str(tmp_path / "grid.nc")
-    for is_lossy in (True, False):
-        with netCDF4.Dataset(filename, "w") as cdf:
-            for name, size in (("lon", 3), ("lat", 2)):
-                cdf.createDimension(name, size)
-                cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
-            lossy = dict(significant_digits=digits, quantize_mode="GranularBitRound")
-            z = cdf.createVariable(
-                "z", dtype, ("lat", "lon"), **(lossy if is_lossy else {})
-            )
-            z.missing_value = np.array(np.nan, dtype=dtype)
-            # (As this version of netCDF stores it, or another might.)
-            z[:] = np.where(np.isnan(data), -0.0, data) if is_lossy else data
-        for saved in (
-            gplately.read_netcdf_grid(filename),
-            gplately.Raster(filename).data,
-        ):
-            np.testing.assert_array_equal(np.isnan(np.asarray(saved)), np.isnan(data))
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in zip(("lat", "lon"), stored.shape):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable("z", stored.dtype, ("lat", "lon"))
+        z.missing_value = np.array(np.nan, dtype=stored.dtype)
+        z.actual_range = actual_range
+        if mode is not None:
+            z.setncattr(f"_Quantize{mode}NumberOfSignificantDigits", np.int32(3))
+        z[:] = stored
 
-    # A zero with a minus sign is a value in a grid that is not one of those.
-    gplately.write_netcdf_grid(filename, np.array([[-0.0, 1.0], [0.0, np.nan]]))
-    np.testing.assert_array_equal(
-        np.isnan(np.asarray(gplately.read_netcdf_grid(filename))),
-        [[False, False], [False, True]],
-    )
+
+@pytest.mark.parametrize("dtype", ["f4", "f8"])
+@pytest.mark.parametrize(
+    "stored, actual_range, is_missing",
+    [
+        # An age grid. (netCDF stores np.nan as -0.0.)
+        ([0.0, -0.0, 1e-30, 100.0], (0.0, 100.0), [False, True, False, False]),
+        ([-5.0, -0.0, 0.0, 100.0], (-5.0, 100.0), [False, True, False, False]),
+        # Depths: no zero is one, whatever its sign.
+        ([-3000.0, -0.0, 0.0, -5.0], (-3000.0, -5.0), [False, True, True, False]),
+        # An age grid multiplied by -1, in which they can't be told from the real zeros.
+        ([-100.0, -0.0, 0.0, -5.0], (-100.0, -0.0), [False] * 4),
+    ],
+)
+def test_missing_values_lost_by_gplately_2_0(
+    tmp_path, dtype, stored, actual_range, is_missing
+):
+    """It wrote NaN as the missing value of lossy grids, which netCDF made zeros: continents of
+    the age grids that it made were 0 Ma."""
+    filename = str(tmp_path / "grid.nc")
+    stored = np.array([stored, stored], dtype=dtype)
+
+    def missing():
+        in_grid, in_raster = (
+            np.isnan(np.ma.filled(grid, np.nan))
+            for grid in (
+                gplately.read_netcdf_grid(filename),
+                gplately.Raster(filename).data,
+            )
+        )
+        np.testing.assert_array_equal(in_grid, in_raster)
+        return in_grid
+
+    _write_as_gplately_2_0(filename, stored, actual_range)
+    np.testing.assert_array_equal(missing(), [is_missing, is_missing])
+
+    # The other ways to round data keep NaN, and so does no rounding.
+    for mode in ("BitGroom", "BitRound", None):
+        _write_as_gplately_2_0(filename, stored, actual_range, mode)
+        assert not missing().any()
 
 
 @pytest.mark.parametrize("digits", [2, 3])
