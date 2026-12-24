@@ -1548,6 +1548,9 @@ def _write_as_gplately_2_0(filename, stored, actual_range, mode="GranularBitRoun
         ([-5.0, -0.0, 0.0, 100.0], (-5.0, 100.0), [False, True, False, False]),
         # Depths: no zero is one, whatever its sign.
         ([-3000.0, -0.0, 0.0, -5.0], (-3000.0, -5.0), [False, True, True, False]),
+        ([3000.0, -0.0, 0.0, 5.0], (5.0, 3000.0), [False, True, True, False]),
+        # Zero is the highest value.
+        ([-3000.0, -0.0, 0.0, -5.0], (-3000.0, 0.0), [False, True, False, False]),
         # An age grid multiplied by -1, in which they can't be told from the real zeros.
         ([-100.0, -0.0, 0.0, -5.0], (-100.0, -0.0), [False] * 4),
     ],

@@ -387,7 +387,7 @@ def _is_missing_value(data, attributes):
 
     - All zeros are missing if zero is outside the range that it says the data has.
     - Otherwise those with a minus sign are. (Real data can have them, but rarely does.)
-    - None are if zero is the highest value, as in an age grid multiplied by -1: that gives a
+    - None are if the highest value is -0.0, as in an age grid multiplied by -1: that gives a
       minus sign to its zeros, and to its NaN. Which are which can't be told.
 
     Nothing more is taken as missing, or real data goes too: depths of more than 9000 m are
@@ -420,7 +420,7 @@ def _is_missing_value(data, attributes):
         is_zero = np.ma.filled(np.equal(data, 0.0), False)
         if lowest > 0.0 or highest < 0.0:
             is_missing |= is_zero
-        elif highest != 0.0:
+        elif not (highest == 0.0 and np.signbit(highest)):
             is_missing |= is_zero & np.signbit(np.ma.getdata(data))
     for value in missing_values:
         if value is not None:
