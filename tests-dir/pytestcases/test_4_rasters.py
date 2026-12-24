@@ -2871,6 +2871,62 @@ def test_nowhere_is_ruled_out_that_a_regional_raster_goes_to(
         np.testing.assert_array_equal(result.data, again.data)
 
 
+@pytest.mark.parametrize("south_first", [True, False])
+@pytest.mark.parametrize("window", [(-150, 208, -90, 90), (-180, 180, -90, 90)])
+def test_part_of_the_globe_with_something_in_it(window, south_first):
+    """The rows and columns of the raster that a regional one moves to."""
+    from gplately.lib.move_raster import fitted, nodes_within
+
+    lons, lats = np.arange(10.0, 51.0, 10.0), np.arange(-20.0, 21.0, 10.0)
+    lats = lats if south_first else lats[::-1]
+    # All longitudes, if no more than a cell of them is ruled out.
+    all_lons, all_lats = nodes_within(lons, lats, window)
+    np.testing.assert_allclose(all_lons, np.arange(-180.0, 181.0, 10.0))
+    np.testing.assert_allclose(np.sort(all_lats), np.arange(-90.0, 91.0, 10.0))
+    assert (all_lats[0] < all_lats[-1]) == south_first
+
+    def part(at_lons, at_lats, among=all_lons):
+        rows = np.array([np.argmin(np.abs(all_lats - lat)) for lat in at_lats])
+        columns = np.array([np.argmin(np.abs(among - lon)) for lon in at_lons])
+        new_lons, new_lats, rows, columns = fitted(
+            among, all_lats, rows, columns, lons, lats
+        )
+        # Everything is still where it was.
+        np.testing.assert_allclose(new_lats[rows], at_lats)
+        np.testing.assert_allclose(np.mod(new_lons[columns] - at_lons, 360.0), 0.0)
+        assert (new_lats[0] < new_lats[-1]) == south_first
+        return new_lons.tolist(), sorted(new_lats)
+
+    # Across the dateline.
+    assert part([170, -170], [0, 30]) == ([170, 180, 190], [0, 10, 20, 30])
+    # A single node: two rows and columns, so that they have a spacing.
+    for lat in (-90, 0, 90):
+        part_lons, part_lats = part([50], [lat])
+        assert part_lons == [50, 60]
+        assert len(part_lats) == 2 and part_lats[1] - part_lats[0] == 10
+        assert -90 <= part_lats[0] and part_lats[1] <= 90
+    # Two gaps are the widest: which is left out does not depend on where the nodes start.
+    from_40 = 40.0 + 10.0 * np.arange(35)
+    assert part([-90, 90], [0, 10]) == part([270, 90], [0, 10], among=from_40)
+
+
+def test_regional_raster_reaches_a_pole_if_less_than_a_cell_from_it():
+    raster = gplately.Raster(
+        np.ones((3, 4)), lons=np.arange(4.0) * 4.0, lats=np.array([77.5, 82.5, 87.5])
+    )
+    west, east, south, north = raster._outer_edges()
+    assert north == 90.0 and 74.0 < south <= 75.0
+    opposite = gplately.Raster(raster.data, lons=raster.lons, lats=-raster.lats)
+    assert opposite._outer_edges() == (west, east, -north, -south)
+    assert -2.5 < west <= -2.0 and 14.0 <= east < 14.5
+    raster = gplately.Raster(
+        np.ones((3, 4)), lons=np.arange(4.0), lats=np.array([-86.0, -87.0, -88.0])
+    )
+    assert -89.0 < raster._outer_edges()[2] < -88.5
+    # (As when it is sampled.)
+    assert np.isnan(raster.query(np.array([1.0]), np.array([-89.0])))[0]
+
+
 @pytest.mark.parametrize("distance", [0.01, 1.0, 20.0])
 @pytest.mark.parametrize(
     "edges",
@@ -2907,12 +2963,141 @@ def test_points_in_or_near_a_rectangle(edges, distance):
         assert not in_or_near(np.array([east + 4.0]), middle, edges, 0.01).any()
 
 
-def _one_plate_model(polygon, pole, angle):
-    """A plate, with one polygon, that rotates about a pole by 100 Ma."""
-    feature = pygplates.Feature()
-    feature.set_geometry(polygon)
-    feature.set_reconstruction_plate_id(1)
-    feature.set_valid_time(200.0, 0.0)
+@pytest.mark.parametrize("seed", range(4))
+def test_only_blocks_and_polygons_with_none_of_a_regional_raster_are_ruled_out(
+    monkeypatch, gplately_plate_reconstruction_object, seed
+):
+    """Each block of the globe, and each polygon, of a real model. (Leaving out one often makes no
+    difference to the raster, so the tests of that would not notice.)"""
+    from gplately.raster import Raster
+
+    model = gplately_plate_reconstruction_object
+    rng = np.random.default_rng(seed)
+    whole_globe = (-180.0, 180.0, -90.0, 90.0)
+    moves = []
+
+    def window(self, *args):
+        moves.append(self._blocks_moved_to(whole_globe, *args))
+        return whole_globe
+
+    monkeypatch.setattr(Raster, "_window_moved_to", window)
+    in_polygons = 0
+    for index in range(12):
+        spacing = (0.5, 0.25, 1.0)[index % 3]
+        shape = rng.integers(3, 60, 2)
+        south = rng.uniform(-90.0, 90.0 - spacing * (shape[0] - 1))
+        if index % 4 == 0:
+            south = -90.0 + spacing * rng.integers(0, 2)
+        west = rng.uniform(-180.0, 180.0)
+        raster = _wave_raster(
+            west + spacing * np.arange(shape[1]),
+            south + spacing * np.arange(shape[0]),
+            model,
+        )
+        time = float(rng.choice([5, 60, 170, 220]))
+        moved = raster.reconstruct(time)
+        rows, columns = np.nonzero(np.isfinite(moved.data))
+        # (A node that is on the edge of a block can be in either.)
+        ruled_out = np.ones(len(rows), dtype=bool)
+        for nudge in (-1e-6, 1e-6):
+            in_rows = (moved.lats[rows] + 90.0 + nudge) / 2.0
+            in_columns = np.mod(moved.lons[columns] + 180.0 + nudge, 360.0) / 2.0
+            ruled_out &= ~moves[-1][
+                np.clip(in_rows, 0, 89).astype(int), in_columns.astype(int)
+            ]
+        assert not ruled_out.any()
+
+        # The polygons that some points of it are in, out to the edges of its cells.
+        polygons, _ = raster._get_partitioning_polygons(
+            model.static_polygons, 0.0, time
+        )
+        might_be_in = set(raster._might_be_in(polygons))
+        assert len(might_be_in) < 0.5 * len(polygons)
+        lons = rng.uniform(-0.5, shape[1] - 0.5, 60) * spacing + west
+        lats = rng.uniform(-0.5, shape[0] - 0.5, 60) * spacing + south
+        # (Not at a pole itself: some polygons only touch the raster there.)
+        points = [
+            pygplates.PointOnSphere(lat, lon)
+            for lat, lon in zip(np.clip(lats, -89.99, 89.99), lons)
+        ]
+        for polygon_index, polygon in enumerate(polygons):
+            if any(polygon.is_point_in_polygon(point) for point in points):
+                assert polygon_index in might_be_in
+                in_polygons += 1
+    assert in_polygons > 20
+
+
+@pytest.mark.parametrize("width", [130.0, 338.0, 345.0])
+@pytest.mark.parametrize("spacing", [7.0, 3.7, 0.7])
+@pytest.mark.parametrize("west", [-175.0, 0.0])
+def test_regional_raster_with_a_spacing_that_does_not_divide_360(
+    six_plate_model, west, spacing, width
+):
+    """It could be on more than a turn of longitudes (some of it twice), or on some past 360."""
+    lons = west + spacing * np.arange(int(width / spacing) + 1)
+    lats = np.arange(-40.0, 41.0, 8.0)
+    raster = _wave_raster(lons, lats, six_plate_model)
+    model = six_plate_model.rotation_model
+    for index, moved in enumerate(
+        (
+            raster.rotate_reference_frames(20, model, model, non_reference_plate=1),
+            raster.rotate_reference_frames(
+                20, model, model, to_rotation_reference_plate=2, non_reference_plate=3
+            ),
+            raster.reconstruct(5),
+            raster.reconstruct(100),
+        )
+    ):
+        np.testing.assert_allclose(np.diff(moved.lons), spacing)
+        assert moved.lons[-1] - moved.lons[0] < 360.0
+        assert moved.lons[0] < 180.0 and moved.lons[-1] <= 360.0
+        assert np.isfinite(moved.data[:, [0, -1]]).any(axis=0).all()
+        if index < 2:
+            # It has the same area as it had. (The plates leave gaps, and overlap.)
+            rows, _ = np.nonzero(np.isfinite(moved.data))
+            area = np.cos(np.radians(moved.lats[rows])).sum()
+            expected = np.cos(np.radians(lats)).sum() * len(lons)
+            assert area == pytest.approx(expected, rel=0.05)
+
+
+def test_polygons_with_none_of_a_regional_raster_do_not_hide_it():
+    """Where polygons overlap once they have moved, the last one has the node."""
+    polygons = []
+    for plate_id, west in ((1, 0), (2, 100)):
+        feature = pygplates.Feature()
+        feature.set_geometry(
+            pygplates.PolygonOnSphere(
+                [(-10, west), (10, west), (10, west + 20), (-10, west + 20)]
+            )
+        )
+        feature.set_reconstruction_plate_id(plate_id)
+        feature.set_valid_time(200.0, 0.0)
+        polygons.append(feature)
+    model = gplately.PlateReconstruction(
+        pygplates.RotationModel(
+            [_rotation_feature(1, (90, 0), 0.0), _rotation_feature(2, (90, 0), -90.0)]
+        ),
+        static_polygons=pygplates.FeatureCollection(polygons),
+    )
+    lats = np.arange(-5.0, 6.0)
+    # The second plate goes from 100-120 E to 10-30 E, over half of the first. If it has none of
+    # the raster then the first keeps all of its own.
+    alone = _wave_raster(np.arange(2.0, 19.0), lats, model).reconstruct(100)
+    np.testing.assert_array_equal(alone.lons, np.arange(2.0, 19.0))
+    assert np.isfinite(alone.data).all()
+    # And if it has, it covers the first, also where it brings nothing.
+    both = _wave_raster(np.arange(2.0, 106.0), lats, model).reconstruct(100)
+    row = both.data[5]
+    np.testing.assert_allclose(
+        row[both.lons == 5.0], _wave(np.array([5.0]), np.array([0.0]))
+    )
+    np.testing.assert_allclose(
+        row[both.lons == 12.0], _wave(np.array([102.0]), np.array([0.0]))
+    )
+
+
+def _rotation_feature(plate_id, pole, angle):
+    """That of a plate that rotates about a pole by 100 Ma."""
     samples = [
         pygplates.GpmlTimeSample(
             pygplates.GpmlFiniteRotation(
@@ -2922,11 +3107,19 @@ def _one_plate_model(polygon, pole, angle):
         )
         for time in (0.0, 100.0)
     ]
-    rotation = pygplates.Feature.create_total_reconstruction_sequence(
-        0, 1, pygplates.GpmlIrregularSampling(samples)
+    return pygplates.Feature.create_total_reconstruction_sequence(
+        0, plate_id, pygplates.GpmlIrregularSampling(samples)
     )
+
+
+def _one_plate_model(polygon, pole, angle):
+    """A plate, with one polygon, that rotates about a pole by 100 Ma."""
+    feature = pygplates.Feature()
+    feature.set_geometry(polygon)
+    feature.set_reconstruction_plate_id(1)
+    feature.set_valid_time(200.0, 0.0)
     return gplately.PlateReconstruction(
-        pygplates.RotationModel([rotation]),
+        pygplates.RotationModel([_rotation_feature(1, pole, angle)]),
         static_polygons=pygplates.FeatureCollection([feature]),
     )
 
