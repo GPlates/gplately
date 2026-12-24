@@ -1437,6 +1437,116 @@ def test_regrid_command_with_an_unevenly_spaced_grid(tmp_path):
     assert not (tmp_path / "resampled.nc").exists()
 
 
+@pytest.mark.parametrize("attribute", ["_FillValue", "missing_value"])
+def test_read_netcdf_grid_keeps_values_near_the_missing_value(tmp_path, attribute):
+    """Everything within 10% of it was taken to be missing: with -9999, all depths of more than
+    9000 metres or so."""
+    import netCDF4
+
+    depths = np.array([[-8000.0, -9100.0, -9998.0], [-9999.0, -10500.0, -10994.0]])
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, values in (("lon", [0.0, 1.0, 2.0]), ("lat", [0.0, 1.0])):
+            cdf.createDimension(name, len(values))
+            cdf.createVariable(name, "f8", (name,))[:] = values
+        fill_value = -9999.0 if attribute == "_FillValue" else None
+        z = cdf.createVariable("z", "f4", ("lat", "lon"), fill_value=fill_value)
+        if attribute == "missing_value":
+            z.missing_value = -9999.0
+        z[:] = depths
+    expected = np.where(depths == -9999.0, np.nan, depths)
+    np.testing.assert_array_equal(
+        np.asarray(gplately.read_netcdf_grid(filename)), expected
+    )
+    np.testing.assert_array_equal(gplately.Raster(filename).data, expected)
+
+
+@pytest.mark.parametrize("fill_value", [None, np.nan, -9999.0, 1e35])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("masked", [False, True])
+def test_missing_values_survive_lossy_compression(tmp_path, fill_value, dtype, masked):
+    """netCDF writes NaN as zero if it rounds data to a number of significant digits: the
+    continents of an age grid saved like that were 0 Ma."""
+    lons, lats = np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0)
+    data = 1000.0 + _wave(*np.meshgrid(lons, lats)).astype(dtype)
+    missing = np.zeros(data.shape, dtype=bool)
+    missing[5:9, 10:20] = True
+    data[missing] = np.nan
+    grid = np.ma.masked_invalid(data) if masked else data
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, grid, significant_digits=3, fill_value=fill_value
+    )
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        saved = np.asarray(saved)
+        np.testing.assert_array_equal(np.isnan(saved), missing)
+        np.testing.assert_allclose(saved[~missing], data[~missing], rtol=5e-3)
+    # (The caller's array is left alone.)
+    np.testing.assert_array_equal(np.isnan(np.asarray(data)), missing)
+
+    gplately.Raster(data, lons=lons, lats=lats).save_to_netcdf4(
+        filename, significant_digits=3
+    )
+    np.testing.assert_array_equal(np.isnan(gplately.Raster(filename).data), missing)
+    if not masked:
+        with pytest.raises(ValueError, match="NaN"):
+            gplately.write_netcdf_grid(
+                filename, data, significant_digits=3, fill_value=False
+            )
+
+
+@pytest.mark.parametrize("missing_value", [-9999.0, 1e35])
+@pytest.mark.parametrize("digits", [2, 3])
+def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits):
+    """It wrote only a ``missing_value`` attribute, so lossy compression rounded the missing
+    values with the rest."""
+    import netCDF4
+
+    data = np.array([[-8000.0, missing_value], [missing_value, 3000.0], [10.0, 20.0]])
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in (("lon", 2), ("lat", 3)):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable(
+            "z",
+            "f4",
+            ("lat", "lon"),
+            significant_digits=digits,
+            quantize_mode="GranularBitRound",
+        )
+        z.missing_value = np.float32(missing_value)
+        z[:] = data
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        np.testing.assert_array_equal(
+            np.isnan(np.asarray(saved)), data == missing_value
+        )
+
+
+@pytest.mark.parametrize("num_lats", [3, 5])
+def test_read_netcdf_grid_with_a_row_for_each_longitude(tmp_path, num_lats):
+    import xarray as xr
+
+    lons, lats = np.arange(3.0), np.arange(float(num_lats))
+    data = _wave(*np.meshgrid(lons, lats))
+    filename = str(tmp_path / "grid.nc")
+    xr.DataArray(
+        data.T, coords={"lon": lons, "lat": lats}, dims=("lon", "lat"), name="z"
+    ).to_netcdf(filename)
+    np.testing.assert_array_equal(gplately.read_netcdf_grid(filename), data)
+    np.testing.assert_array_equal(gplately.Raster(filename).data, data)
+
+
+def test_raster_from_a_file_that_cannot_be_read(tmp_path):
+    """The error was that the raster has no dimensions."""
+    with pytest.raises(FileNotFoundError, match="none.nc"):
+        gplately.Raster(str(tmp_path / "none.nc"))
+    (tmp_path / "text.nc").write_text("not a grid")
+    with pytest.raises(Exception) as error:
+        gplately.Raster(tmp_path / "text.nc")
+    assert "dimension" not in str(error.value) and "0D" not in str(error.value)
+
+
 def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
     lon, lat = np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19)
     values = np.arange(19 * 37).reshape(19, 37) % 7

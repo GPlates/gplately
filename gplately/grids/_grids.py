@@ -367,6 +367,31 @@ _Z_LABELS = _with_capitalised_and_upper_case(
 )
 
 
+def _is_missing_value(data, attributes):
+    """Which of floating-point `data` is a missing value, given the attributes that a netCDF
+    file has for it: ``missing_value`` and ``_FillValue``.
+
+    Those that are exactly one of them have mostly been found already, by netCDF4 or xarray.
+    This is for those rounded: 32-bit values of a 64-bit one, and those that GPlately 2.0 wrote
+    with lossy compression, which rounded the missing values with the rest. No more tolerance
+    than that is given, or real data goes too: depths of more than 9000 m are within 10% of
+    -9999. But no data is near a value as large as netCDF's default, 9.97e36.
+    """
+    rounding = 1e-6
+    for name, value in attributes.items():
+        if name.startswith("_Quantize") and "SignificantDigits" in name:
+            rounding = 10.0 ** -int(value)
+    is_missing = np.zeros(np.shape(data), dtype=bool)
+    for name in ("missing_value", "_FillValue"):
+        value = attributes.get(name)
+        if value is not None and np.ndim(value) == 0 and np.isfinite(value):
+            tolerance = max(rounding, 0.1) if abs(value) > 1e30 else rounding
+            is_missing |= np.ma.filled(
+                np.isclose(data, value, rtol=tolerance, atol=0.0), False
+            )
+    return is_missing
+
+
 def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
     """The names of the longitude and latitude variables of an open netCDF grid: those given,
     or else the first of the common names it has."""
@@ -468,8 +493,6 @@ def read_netcdf_grid(
             )
 
         # extract data from cdf variables
-        # TODO: the dimensions of data may not be (lat, lon). It is possible(but unlikely?) that the dimensions are(lon, lat).
-        # just note you may need numpy.swapaxes() here.
         if len(cdf[key_z].dimensions) != 2:
             raise Exception(
                 f"The data in the netcdf file is not two-dimensional. This function can only handle two-dimensional data."
@@ -478,15 +501,19 @@ def read_netcdf_grid(
         cdf_grid = cdf[key_z][:]
         cdf_lon = cdf[key_lon][:]
         cdf_lat = cdf[key_lat][:]
+        if cdf[key_z].dimensions == (
+            *cdf[key_lon].dimensions,
+            *cdf[key_lat].dimensions,
+        ):
+            # Stored with a row for each longitude: the grid has a row for each latitude.
+            cdf_grid = cdf_grid.T
 
         # fill missing values
         if np.issubdtype(cdf_grid.dtype, np.floating):
-            if hasattr(cdf[key_z], "missing_value"):
-                fill_value = cdf[key_z].missing_value
-                cdf_grid[np.isclose(cdf_grid, fill_value, rtol=0.1)] = np.nan
-            elif hasattr(cdf[key_z], "_FillValue"):
-                fill_value = cdf[key_z]._FillValue
-                cdf_grid[np.isclose(cdf_grid, fill_value, rtol=0.1)] = np.nan
+            attributes = {
+                name: getattr(cdf[key_z], name) for name in cdf[key_z].ncattrs()
+            }
+            cdf_grid[_is_missing_value(cdf_grid, attributes)] = np.nan
             # A file's missing values come masked (the step above leaves them as they are:
             # its comparison is masked there too), with the file's fill value, such as -9999
             # or 9.97e36, still in the data under the mask: which is what np.asarray(), and
@@ -625,6 +652,9 @@ def write_netcdf_grid(
     fill_value : scalar or False or None, default=None
         Value used to fill in missing data.
 
+        With ``significant_digits``, NaN elements of a floating-point ``grid`` are written as the fill value,
+        since `netCDF` would otherwise write them as zeros. If the fill value is NaN, the default one is used.
+
         If ``False`` is specified then no fill value is used, and you must ensure that data was written to *all* elements of ``grid``.
         And any NaN elements will be written as the raw bit pattern for NaN (rather than automatically converted to a fill value).
 
@@ -761,7 +791,8 @@ def write_netcdf_grid(
 
         # add more keyword arguments for quantizing data
         # (netCDF only does so for floating-point data: integers keep all of theirs.)
-        if significant_digits and np.issubdtype(grid.dtype, np.floating):
+        is_lossy = bool(significant_digits) and np.issubdtype(grid.dtype, np.floating)
+        if is_lossy:
             data_kwds["significant_digits"] = int(significant_digits)
             data_kwds["quantize_mode"] = "GranularBitRound"
 
@@ -785,6 +816,22 @@ def write_netcdf_grid(
                 raise ValueError(
                     "Grid type does not have a default fill value (according to netCDF4)"
                 )
+
+        if is_lossy:
+            # netCDF does not keep NaN when it rounds data (it comes back as zero), only the
+            # fill value: so NaN is written as that, which cannot be NaN either.
+            if not isinstance(fill_value, bool) and np.isnan(fill_value):
+                fill_value = default_netcdf_fill_value(grid, significant_digits)
+            if isinstance(grid, np.ma.MaskedArray) and not isinstance(fill_value, bool):
+                grid = grid.filled(fill_value)
+            is_nan = np.isnan(np.ma.getdata(grid))
+            if is_nan.any():
+                if isinstance(fill_value, bool):
+                    raise ValueError(
+                        "A grid with NaN values cannot be written with `significant_digits` "
+                        "and no fill value: netCDF would write them as zeros."
+                    )
+                grid = np.where(is_nan, np.asarray(fill_value, dtype=grid.dtype), grid)
 
         # Set the fill value keyword argument.
         #

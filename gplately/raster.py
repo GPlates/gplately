@@ -20,6 +20,7 @@ import functools
 import logging
 import math
 import numbers
+import os
 from pathlib import Path
 import warnings
 from multiprocessing import cpu_count
@@ -235,15 +236,10 @@ class Raster(object):
         # - an xarray.DataArray object
         # - an xarray.Dataset object
         load_data_success = False
-        try:
-            # first, try and see if we can load the data from a file, such as a NetCDF file or a GeoTIFF file.
+        if isinstance(data, (str, os.PathLike)):
+            # (If this fails, its error says why.)
             self._load_data_from_file(filename=data)
             load_data_success = True
-        except Exception as e:
-            logger.debug(
-                f"Raster.__init__(): Failed to load data from file. Error: {e}. Will try to load data from array."
-            )
-            # if we cannot load the data from a file, we will try to load the data in other ways, such as from a numpy array or an xarray.DataArray object.
 
         if not load_data_success and isinstance(data, xr.Dataset):
             # if the "data" parameter is an xarray.Dataset object, we will try to get a DataArray by the data_variable_name
@@ -270,8 +266,7 @@ class Raster(object):
         if np.ma.isMaskedArray(data):
             logger.debug("Raster.__init__(): Loading data from masked array.")
             # If the input data is a masked array, we will convert it to a regular numpy array and fill the masked values with np.nan
-            # TODO: Check the input data type and fill the masked array properly
-            self._data_masked = data
+            # (So integers become floating-point numbers: they have no value for none.)
             self._data = np.ma.asarray(data, dtype=float).filled(np.nan)
             load_data_success = True
 
@@ -2850,6 +2845,15 @@ class Raster(object):
             self._lats = x_data_array.coords[lat_name].to_numpy()
         # get the data
         self._data = x_data_array.to_numpy()
+        if np.issubdtype(self._data.dtype, np.floating):
+            from .grids._grids import _is_missing_value
+
+            # (What xarray leaves: those that are not exactly the file's missing value.)
+            missing = _is_missing_value(
+                self._data, {**x_data_array.attrs, **x_data_array.encoding}
+            )
+            if missing.any():
+                self._data = np.where(missing, np.nan, self._data)
 
     def _handle_deprecated_args(self, data, plate_reconstruction, kwargs):
         _data = data
