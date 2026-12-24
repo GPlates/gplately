@@ -2570,3 +2570,35 @@ def test_reconstruct_grid_to_the_same_time_reads_the_file(tmp_path, two_plate_mo
             0,
         )
     np.testing.assert_array_equal(grid, _wave(*np.meshgrid(lons, lats)))
+
+
+@pytest.mark.parametrize("extent", [(-20, 60, -40, 40), (140, 220, -40, 40)])
+def test_nodes_in_the_hole_of_a_polygon_are_not_in_it(extent):
+    """Holes were ignored: a node in one was on the plate of the polygon around it."""
+    west, east, south, north = extent
+
+    def box(margin):
+        return [
+            (south + margin, west + margin),
+            (south + margin, east - margin),
+            (north - margin, east - margin),
+            (north - margin, west + margin),
+        ]
+
+    polygon = pygplates.PolygonOnSphere(box(5.0), [box(25.0)])
+    raster = gplately.Raster(np.ones((41, 41)), extent=extent)
+    kept = np.isfinite(raster.clip_by_polygons([polygon]).data)
+    expected = [
+        [
+            polygon.is_point_in_polygon(pygplates.PointOnSphere(lat, lon))
+            for lon in raster.lons
+        ]
+        for lat in raster.lats
+    ]
+    assert not kept[20, 20] and kept[8, 8]
+    np.testing.assert_array_equal(kept, expected)
+
+    for options in ({}, dict(force_ccw=True), dict(validate=True)):
+        shapes = gplately.geometry.pygplates_to_shapely(polygon, **options)
+        area = sum(shape.area for shape in getattr(shapes, "geoms", [shapes]))
+        assert area == pytest.approx(70**2 - 30**2, rel=0.1)
