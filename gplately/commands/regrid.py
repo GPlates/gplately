@@ -24,7 +24,7 @@ import time
 from functools import partial
 
 from ..grids import read_netcdf_grid, write_netcdf_grid
-from ..grids._grids import _is_evenly_spaced
+from ..grids._grids import _is_evenly_spaced, _netcdf_grid_coordinates
 
 logger = logging.getLogger("gplately")
 
@@ -116,15 +116,15 @@ def _batch_regrid_netcdf4(
 
     # The grid keeps its own longitudes and latitudes. (Except, to resample it, a region stored
     # as two pieces at either end of 0 to 360: realigning puts that in one.)
-    realign = False
-    if resample is not None:
-        for realign in (False, True):
-            _, lons, lats = read_netcdf_grid(
-                input_raster_filename, return_grids=True, realign=realign
-            )
-            if _is_evenly_spaced(lons) and _is_evenly_spaced(lats):
-                break
-        else:
+    realign = resample is not None and not all(
+        _is_evenly_spaced(coords)
+        for coords in _netcdf_grid_coordinates(input_raster_filename)
+    )
+    if realign:
+        _, lons, lats = read_netcdf_grid(
+            input_raster_filename, return_grids=True, realign=True
+        )
+        if not (_is_evenly_spaced(lons) and _is_evenly_spaced(lats)):
             raise ValueError(
                 f"Cannot resample {str(input_raster_filename)!r}: its longitudes or "
                 "latitudes are not evenly spaced."
@@ -184,7 +184,7 @@ def _regrid_netcdf4(args):
         ):  # directory can have a suffix, but it must not be .nc
             raise ValueError("Specify output directory, not a single output file")
 
-        p_output.mkdir(parents=False, exist_ok=True)
+        p_output.mkdir(parents=True, exist_ok=True)
 
         # find all .nc files in this directory
         input_raster_filenames = []

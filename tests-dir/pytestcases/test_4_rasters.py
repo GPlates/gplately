@@ -1495,8 +1495,8 @@ def test_missing_values_survive_lossy_compression(tmp_path, fill_value, dtype, m
             )
 
 
-@pytest.mark.parametrize("missing_value", [-9999.0, 1e35])
-@pytest.mark.parametrize("digits", [2, 3])
+@pytest.mark.parametrize("missing_value", [-9999.0, 1e35, 1e20, -1e30, -11000.0])
+@pytest.mark.parametrize("digits", [2, 3, 7])
 def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits):
     """It wrote only a ``missing_value`` attribute, so lossy compression rounded the missing
     values with the rest."""
@@ -1521,6 +1521,92 @@ def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits)
         np.testing.assert_array_equal(
             np.isnan(np.asarray(saved)), data == missing_value
         )
+
+
+@pytest.mark.parametrize("digits", [2, 3])
+def test_values_near_the_fill_value_survive_lossy_compression(tmp_path, digits):
+    """netCDF rounds the data but not the cells that are the fill value, so nothing near it is
+    taken as missing. (Only a value that is rounded to it is.)"""
+    data = np.array([[-9800.0, -9900.0, np.nan], [-9950.0, -10040.0, -10100.0]])
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, data, significant_digits=digits, fill_value=-9999.0
+    )
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        np.testing.assert_array_equal(np.isnan(np.asarray(saved)), np.isnan(data))
+
+
+@pytest.mark.parametrize("fill_value", [None, np.nan, -9999.0])
+@pytest.mark.parametrize("significant_digits", [None, 2])
+@pytest.mark.parametrize("masked", [False, True])
+def test_write_netcdf_grid_with_no_values(
+    tmp_path, fill_value, significant_digits, masked
+):
+    data = np.full((3, 4), np.nan, dtype=np.float32)
+    filename = str(tmp_path / "grid.nc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        gplately.write_netcdf_grid(
+            filename,
+            np.ma.masked_invalid(data) if masked else data,
+            significant_digits=significant_digits,
+            fill_value=fill_value,
+        )
+    assert np.isnan(np.asarray(gplately.read_netcdf_grid(filename))).all()
+
+
+def test_infinite_values_are_missing_in_lossy_compression(tmp_path):
+    """netCDF writes them as zeros."""
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, np.array([[np.inf, 1.0], [-np.inf, 2.0]]), significant_digits=3
+    )
+    grid = np.asarray(gplately.read_netcdf_grid(filename))
+    np.testing.assert_array_equal(np.isnan(grid), [[True, False], [True, False]])
+
+
+def test_write_netcdf_grid_takes_any_sequence_as_extent(tmp_path):
+    filename = str(tmp_path / "grid.nc")
+    for extent in ((10, 40, -10, 10), [10, 40, -10, 10], np.array([10, 40, -10, 10])):
+        gplately.write_netcdf_grid(filename, np.zeros((3, 4)), extent)
+        assert gplately.Raster(filename).extent == (10, 40, -10, 10)
+
+
+@pytest.mark.parametrize("dtype", ["f4", "f8", "i2", "i1"])
+def test_grids_resampled_as_they_are_read_keep_their_data_type(tmp_path, dtype):
+    """They were all 64-bit floating-point: a grid is read as a masked array, and that was what
+    sample_grid() made of any."""
+    from gplately.grids import sample_grid
+
+    lons, lats = np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0)
+    values = np.random.default_rng(0).integers(0, 2 if dtype == "i1" else 100, (19, 37))
+    for missing in (False, values == 1):
+        filename = _write_grid_with_fill_value(
+            tmp_path / "grid.nc", lons, lats, values, missing, None, dtype=dtype
+        )
+        expected = gplately.read_netcdf_grid(filename).dtype
+        if missing is not False and not np.issubdtype(expected, np.floating):
+            expected = np.dtype(float)  # (for NaN)
+        for change in (dict(resample=(5.0, 5.0)), dict(resize=(73, 37))):
+            assert gplately.read_netcdf_grid(filename, **change).dtype == expected
+    # Any masked array, of which it keeps the type and the values under the mask.
+    grid = np.ma.masked_array(np.ones((19, 37), dtype=np.float32), mask=False)
+    grid[3, 4] = np.ma.masked
+    sampled = sample_grid(lons, np.full(37, lats[3]), grid, method="nearest")
+    assert sampled.dtype == np.float32
+    np.testing.assert_array_equal(np.isnan(sampled), np.arange(37) == 4)
+    assert np.ma.getdata(grid)[3, 4] == 1.0
+
+
+def test_sample_grid_takes_return_indices_by_position():
+    """As in GPlately 2.0."""
+    from gplately.grids import sample_grid
+
+    grid = np.arange(12.0).reshape(3, 4)
+    value, (row, column) = sample_grid(
+        12.0, 1.0, grid, "nearest", (10, 13, 0, 2), None, True
+    )
+    assert (value, row, column) == (6.0, 1, 2)
 
 
 @pytest.mark.parametrize("num_lats", [3, 5])
@@ -2384,3 +2470,103 @@ def test_raster_realign_is_deprecated(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         gplately.Raster(filename)
+
+
+@pytest.mark.parametrize(
+    "lons",
+    [
+        np.arange(-180.0, 181.0, 10.0),
+        np.arange(-180.0, 180.0, 10.0),
+        np.arange(0.0, 361.0, 10.0),
+        np.arange(180.0, -181.0, -10.0),
+        np.arange(100.0, 181.0, 10.0),
+        np.arange(-180.0, -99.0, 10.0),
+        np.arange(150.0, 211.0, 10.0),
+    ],
+)
+def test_nodes_on_the_dateline_are_in_polygons_that_end_there(lons):
+    """Polygons are often cut at the dateline. One that only has the side of it that a node
+    was not looked up on had no such node: half of them, in the two columns that are the
+    dateline."""
+    lats = np.arange(-85.0, 86.0, 10.0)
+    polygons = [  # (none has an edge along a parallel that has nodes)
+        pygplates.PolygonOnSphere([(-48, 142), (-48, 180), (-2, 180), (-2, 142)]),
+        pygplates.PolygonOnSphere([(3, -180), (3, -142), (47, -142), (47, -180)]),
+        pygplates.PolygonOnSphere([(61, 141), (62, 180), (72, 180), (72, 141)]),
+        pygplates.PolygonOnSphere([(61, -141), (62, -180), (72, -180), (72, -141)]),
+    ]
+    grid = gplately.grids.rasterise(
+        polygons,
+        key=[1.0, 2.0, 3.0, 3.0],
+        extent=(lons[0], lons[-1], lats[0], lats[-1]),
+        shape=(lats.size, lons.size),
+    )
+    expected = np.zeros((lats.size, lons.size))
+    for value, polygon in zip((1, 2, 3, 3), polygons):
+        for i, lat in enumerate(lats):
+            for j, lon in enumerate(lons):
+                if polygon.is_point_in_polygon(pygplates.PointOnSphere(lat, lon)):
+                    expected[i, j] = value
+    assert (expected[:, np.abs(lons) == 180] > 0).any()
+    np.testing.assert_array_equal(np.nan_to_num(grid), expected)
+
+
+@pytest.mark.parametrize("spacings", [(2.0, 2.0), (4.0, 0.5), (0.5, 4.0)])
+def test_reconstruct_grid_regional(two_plate_model, spacings):
+    """A node has a value if it was in the grid before it moved with its plate, and otherwise
+    has none. (Near the edges, that was decided by its distance from the nearest node.)
+    """
+    from gplately.grids import reconstruct_grid
+
+    lons = np.arange(110.0, 150.1, spacings[0])
+    lats = np.arange(30.0, 70.1, spacings[1])
+    grid = reconstruct_grid(
+        _wave(*np.meshgrid(lons, lats)),
+        two_plate_model.static_polygons,
+        two_plate_model.rotation_model,
+        15,  # 7.5 degrees, so not a whole number of cells
+        extent=(110, 150, 30, 70),
+    )
+    raster = gplately.Raster(grid, lons=lons, lats=lats)
+    half_a_cell = 0.5 * np.array(spacings)
+    _assert_reconstructed(
+        raster,
+        two_plate_model,
+        15,
+        max(spacings),
+        (
+            110 - half_a_cell[0],
+            150 + half_a_cell[0],
+            30 - half_a_cell[1],
+            70 + half_a_cell[1],
+        ),
+    )
+
+
+def test_reconstruct_grid_with_nothing_on_a_plate(two_plate_model):
+    from gplately.grids import reconstruct_grid
+
+    reconstructed = reconstruct_grid(
+        np.zeros((5, 5)),
+        two_plate_model.static_polygons,
+        two_plate_model.rotation_model,
+        10,
+        extent=(50, 60, -10, 10),
+    )
+    assert np.isnan(reconstructed).all()
+
+
+def test_reconstruct_grid_to_the_same_time_reads_the_file(tmp_path, two_plate_model):
+    """It returned the filename."""
+    from gplately.grids import reconstruct_grid
+
+    lons, lats = np.arange(110.0, 161.0, 5.0), np.arange(-20.0, 21.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    with pytest.warns(UserWarning, match="same as the original time"):
+        grid = reconstruct_grid(
+            filename,
+            two_plate_model.static_polygons,
+            two_plate_model.rotation_model,
+            0,
+        )
+    np.testing.assert_array_equal(grid, _wave(*np.meshgrid(lons, lats)))
