@@ -29,6 +29,7 @@ from shapely.geometry import Point as _Point
 from shapely.geometry import Polygon as _Polygon
 from shapely.geometry.base import BaseGeometry as _BaseGeometry
 from shapely.geometry.base import BaseMultipartGeometry as _BaseMultipartGeometry
+from shapely.geometry.polygon import orient as _orient
 
 from pygplates import (
     GeometryOnSphere as _GeometryOnSphere,
@@ -153,7 +154,7 @@ def pygplates_to_shapely(
     validate : bool, default: False
         Attempt to ensure output geometry is valid by applying a buffer of 0.
     force_ccw : bool, default: False
-        Ensure the coordinates of the output geometry are counter-clockwise(only applies to polygons).
+        Ensure the coordinates of the output geometry are counter-clockwise (only applies to polygons), and those of its holes clockwise.
     explode : bool, default: False
         Convert multi-part output geometries to multiple single-part geometries.
 
@@ -262,9 +263,8 @@ def pygplates_to_shapely(
                 rings.append(ring)
             # tmp[:,1] = np.clip(tmp[:,1], -89, 89) # clip polygons near poles
             tmp = _Polygon(rings[0], rings[1:])
-            if force_ccw and tmp.exterior is not None and not tmp.exterior.is_ccw:
-                tmp = _Polygon(list(tmp.exterior.coords)[::-1], tmp.interiors)
-                # tmp.exterior.coords = list(tmp.exterior.coords)[::-1]
+            if force_ccw:
+                tmp = _ensure_ccw(tmp)
             if validate:
                 tmp = tmp.buffer(0.0)
             # this is for pole-clipped polygons turned into MultiPolygons
@@ -396,7 +396,7 @@ def wrap_geometries(
     validate : bool, default: False
         Attempt to ensure output geometry is valid by applying a buffer of 0.
     force_ccw : bool, default: False
-        Ensure the coordinates of the output geometry are counter-clockwise(only applies to polygons).
+        Ensure the coordinates of the output geometry are counter-clockwise (only applies to polygons), and those of its holes clockwise.
     explode : bool, default: False
         Convert multi-part output geometries to multiple single-part geometries.
 
@@ -592,10 +592,8 @@ def _contains_pygplates_geometries(i):
 
 
 def _ensure_ccw(geometry):
-    if (
-        isinstance(geometry, _Polygon)
-        and geometry.exterior is not None
-        and not geometry.exterior.is_ccw
-    ):
-        return _Polygon(list(geometry.exterior.coords)[::-1], geometry.interiors)
+    """A polygon with its exterior counter-clockwise, and its holes clockwise: Matplotlib fills
+    those that go the same way as the exterior."""
+    if isinstance(geometry, _Polygon) and not geometry.is_empty:
+        return _orient(geometry, 1.0)
     return geometry

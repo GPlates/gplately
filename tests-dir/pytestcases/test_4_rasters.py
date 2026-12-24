@@ -2655,10 +2655,20 @@ def test_nodes_in_the_hole_of_a_polygon_are_not_in_it(extent):
     assert not kept[20, 20] and kept[8, 8]
     np.testing.assert_array_equal(kept, expected)
 
-    for options in ({}, dict(force_ccw=True), dict(validate=True)):
+    for options in (
+        {},
+        dict(force_ccw=True),
+        dict(validate=True),
+        dict(force_ccw=True, validate=True),
+    ):
         shapes = gplately.geometry.pygplates_to_shapely(polygon, **options)
         area = sum(shape.area for shape in getattr(shapes, "geoms", [shapes]))
         assert area == pytest.approx(70**2 - 30**2, rel=0.1)
+        if "force_ccw" in options:
+            # (Matplotlib fills the holes that go the same way as the exterior.)
+            for shape in getattr(shapes, "geoms", [shapes]):
+                assert shape.exterior.is_ccw
+                assert not any(hole.is_ccw for hole in shape.interiors)
 
 
 @pytest.fixture(scope="module")
@@ -2919,3 +2929,33 @@ def test_pygmt_draws_each_side_of_the_map_edge(region, lons):
     assert parts[0].lon[-1] == region[1] and parts[1].lon[0] == region[0]
     # A figure with no map yet, or a global grid.
     assert len(_columns_either_side_of_the_map_edge(SimpleNamespace(), grid)) == 1
+
+
+def test_pygmt_draws_both_sides_of_the_map_edge_in_the_same_colours(tmp_path):
+    """Each side had the colour map stretched over its own values."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    import xarray as xr
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    # Values that go steadily up from 150 to 210 E.
+    lons, lats = np.arange(150.0, 211.0), np.arange(-90.0, 91.0, 2.0)
+    grid = xr.DataArray(
+        np.tile(np.linspace(-1.0, 1.0, lons.size), (lats.size, 1)),
+        coords={"lat": lats, "lon": lons},
+        dims=("lat", "lon"),
+    )
+    colours = []
+    for region, middle in (("d", 0), ("g", 180)):
+        figure = pygmt.Figure()
+        figure.basemap(region=region, projection=f"Q{middle}/18c", frame="+ggray")
+        PygmtPlotEngine().plot_grid(figure, grid, cmap="viridis")
+        filename = str(tmp_path / f"{region}.png")
+        figure.savefig(filename, dpi=100, crop=True)
+        image = matplotlib.image.imread(filename)[..., :3]
+        # The colours at some longitudes, half way up the map (which is gray otherwise).
+        fractions = np.mod(np.arange(152.5, 210.0, 5.0) - middle + 180.0, 360.0) / 360.0
+        columns = (fractions * image.shape[1]).astype(int)
+        colours.append(image[image.shape[0] // 2, columns])
+    # The same whether the map is cut there or not.
+    np.testing.assert_allclose(colours[0], colours[1], atol=0.05)
