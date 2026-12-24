@@ -382,9 +382,13 @@ def _is_missing_value(data, attributes):
     wrote with lossy compression. It gave files a ``missing_value`` only, so netCDF rounded it
     with the data. (It leaves the cells that are the ``_FillValue`` as they are.)
 
-    By default, GPlately 2.0 gave them a missing value of NaN, which netCDF rounds to -0.0. So in
-    such a file, zero with a minus sign is missing: real data has no such value but by rounding
-    a negative one to zero, and netCDF rounds none to that.
+    By default, GPlately 2.0 gave them a missing value of NaN, and netCDF stored those as zeros:
+    ``np.nan`` as -0.0 (and as 0.0 a NaN with a sign, which arithmetic can make). So in such a file:
+
+    - All zeros are missing if zero is outside the range that it says the data has.
+    - Otherwise those with a minus sign are. (Real data can have them, but rarely does.)
+    - None are if zero is the highest value, as in an age grid multiplied by -1: that gives a
+      minus sign to its zeros, and to its NaN. Which are which can't be told.
 
     Nothing more is taken as missing, or real data goes too: depths of more than 9000 m are
     within 10% of -9999. But no data is near a value as large as netCDF's default, 9.97e36.
@@ -397,6 +401,9 @@ def _is_missing_value(data, attributes):
             return None
         return value if np.isfinite(value) else None
 
+    is_missing = np.zeros(np.shape(data), dtype=bool)
+    if "scale_factor" in attributes or "add_offset" in attributes:
+        return is_missing  # they are of the packed data, not of this
     missing_values = [number("_FillValue")]
     if number("missing_value") != number("_FillValue"):
         missing_values.append(number("missing_value"))
@@ -404,13 +411,17 @@ def _is_missing_value(data, attributes):
             missing_values += _rounded_by_netcdf(
                 number("missing_value"), np.asarray(data).dtype, attributes
             )
-    is_missing = np.zeros(np.shape(data), dtype=bool)
-    if "scale_factor" in attributes or "add_offset" in attributes:
-        return is_missing  # they are of the packed data, not of this
     if _is_nan(attributes.get("missing_value")) and any(
-        name.startswith("_Quantize") for name in attributes
+        name.startswith("_QuantizeGranularBitRound") for name in attributes
     ):
-        is_missing |= np.ma.filled(np.equal(data, 0.0) & np.signbit(data), False)
+        lowest, highest = -np.inf, np.inf
+        if np.size(attributes.get("actual_range")) == 2:
+            lowest, highest = np.asarray(attributes["actual_range"], dtype=float)
+        is_zero = np.ma.filled(np.equal(data, 0.0), False)
+        if lowest > 0.0 or highest < 0.0:
+            is_missing |= is_zero
+        elif highest != 0.0:
+            is_missing |= is_zero & np.signbit(np.ma.getdata(data))
     for value in missing_values:
         if value is not None:
             tolerance = 0.1 if abs(value) > 1e30 else 1e-6
