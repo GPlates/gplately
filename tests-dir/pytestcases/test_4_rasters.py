@@ -2755,35 +2755,43 @@ def _assert_has_all_of(regional, whole):
     np.testing.assert_array_equal(values, whole.data[rows, columns])
 
 
-@pytest.mark.parametrize("seed", range(24))
-def test_no_value_is_outside_a_reconstructed_regional_raster(six_plate_model, seed):
-    """Its extent was worked out from the corners of cells, which near the poles can be many
-    cells apart: whole columns, or a row, with values were left out."""
+@pytest.mark.parametrize("seed", range(32))
+def test_no_value_is_outside_a_reconstructed_regional_raster(
+    monkeypatch, six_plate_model, seed
+):
+    """Its extent was worked out from the corners of cells, and then from the outlines of what
+    is on each plate. Both left out rows or columns with values, near the poles above all.
+    """
     rng = np.random.default_rng(seed)
     spacing = (2.0, 4.0, 5.0)[seed % 3]
     west, south = spacing * rng.integers(-180 // spacing, 180 // spacing), -90.0
-    # A third of them go nearly all the way round, and a third are near a pole.
+    # A quarter of them go nearly all the way round, and a quarter have a row at a pole, or one
+    # next to it. (Half of those are narrow.)
     width = (
         360 - spacing * rng.integers(2, 6) if seed % 4 == 0 else rng.uniform(20, 330)
     )
-    height = rng.uniform(10, 60) if seed % 4 == 1 else rng.uniform(10, 170)
+    height = rng.uniform(25, 60) if seed % 4 == 1 else rng.uniform(10, 170)
     south += spacing * rng.integers(1, (180 - height) // spacing)
     if seed % 4 == 1:
+        width = rng.uniform(20, 35) if seed % 16 < 8 else width
+        beside_the_pole = spacing * rng.integers(0, 2)
         south = (
-            -90.0 + spacing if seed % 8 == 1 else 90.0 - spacing * (height // spacing)
+            -90.0 + beside_the_pole
+            if seed % 8 == 1
+            else 90.0 - beside_the_pole - spacing * (height // spacing - 1)
         )
     lons = west + spacing * np.arange(max(width // spacing, 2))
     lats = south + spacing * np.arange(max(height // spacing, 2))
-    raster = _wave_raster(lons, lats[lats < 90.0], six_plate_model)
+    raster = _wave_raster(lons, lats[lats <= 90.0], six_plate_model)
 
     reconstructed = raster.reconstruct(100)
     whole = _in_a_global_raster(raster, six_plate_model, spacing).reconstruct(100)
     _assert_has_all_of(reconstructed, whole)
-    # And there is no more of it than need be.
+    # And there is no more of it than need be. (But two rows and columns, at least.)
     has_values = np.isfinite(reconstructed.data)
-    assert has_values[[0, -1]].any(axis=1).all()
+    assert has_values[[0, -1]].any(axis=1).all() or len(has_values) == 2
     if reconstructed.lons[-1] - reconstructed.lons[0] < 350.0:
-        assert has_values[:, [0, -1]].any(axis=0).all()
+        assert has_values[:, [0, -1]].any(axis=0).all() or has_values.shape[1] == 2
         # From -180 to 180 on, unless that goes on past 360.
         first, last = reconstructed.lons[[0, -1]]
         assert -180.0 <= first < 180.0 or (first < -180.0 and last + 360.0 > 360.0)
@@ -2793,12 +2801,191 @@ def test_no_value_is_outside_a_reconstructed_regional_raster(six_plate_model, se
     options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
     model = six_plate_model.rotation_model
     frames = (70, model, model)
+    rotated = raster.rotate_reference_frames(*frames, **options)
     _assert_has_all_of(
-        raster.rotate_reference_frames(*frames, **options),
+        rotated,
         _in_a_global_raster(raster, None, spacing).rotate_reference_frames(
             *frames, **options
         ),
     )
+
+    # Working out where it could go only saves time. The result is the same with more steps of
+    # that, and with none: all of the globe.
+    for name, value in (
+        ("_MANY_NODES", 10),
+        ("Raster._window_moved_to", lambda *_: (-180.0, 180.0, -90.0, 90.0)),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(f"gplately.raster.{name}", value)
+            for result, again in (
+                (reconstructed, raster.reconstruct(100)),
+                (rotated, raster.rotate_reference_frames(*frames, **options)),
+            ):
+                np.testing.assert_allclose(again.lons, result.lons, atol=1e-9)
+                np.testing.assert_allclose(again.lats, result.lats, atol=1e-9)
+                np.testing.assert_array_equal(again.data, result.data)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_nowhere_is_ruled_out_that_a_regional_raster_goes_to(
+    monkeypatch, six_plate_model, seed
+):
+    """With cells much smaller than the blocks of the globe that are ruled out (2 degrees)."""
+    rng = np.random.default_rng(seed)
+    spacing, size = 0.25, rng.integers(8, 50, 2)
+    # Half of them in the few degrees at a pole, and a quarter around the dateline.
+    west = (
+        180.0 - spacing * rng.integers(0, 8)
+        if seed % 4 == 1
+        else rng.uniform(-180, 180)
+    )
+    south = rng.uniform(-90.0, 90.0 - spacing * size[0])
+    if seed % 2 == 0:
+        south = (-90.0 if seed % 4 == 0 else 90.0 - spacing * (size[0] - 1)) + (
+            spacing * rng.integers(0, 3) * (1 if seed % 4 == 0 else -1)
+        )
+    raster = _wave_raster(
+        west + spacing * np.arange(size[1]),
+        south + spacing * np.arange(size[0]),
+        six_plate_model,
+    )
+    options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
+    model = six_plate_model.rotation_model
+
+    def results():
+        yield raster.reconstruct(100)
+        yield raster.rotate_reference_frames(seed + 1.0, model, model, **options)
+
+    expected = list(results())
+    monkeypatch.setattr(
+        "gplately.raster.Raster._window_moved_to",
+        lambda *_: (-180.0, 180.0, -90.0, 90.0),
+    )
+    for result, again in zip(expected, results()):
+        assert result.shape == again.shape
+        np.testing.assert_allclose(result.lons, again.lons, atol=1e-9)
+        np.testing.assert_allclose(result.lats, again.lats, atol=1e-9)
+        np.testing.assert_array_equal(result.data, again.data)
+
+
+@pytest.mark.parametrize("distance", [0.01, 1.0, 20.0])
+@pytest.mark.parametrize(
+    "edges",
+    [(-20, 30, -10, 40), (170, 200, 60, 89), (100, 101, -90, -85), (0, 350, -5, 5)],
+)
+def test_points_in_or_near_a_rectangle(edges, distance):
+    from gplately.lib.move_raster import in_or_near
+
+    west, east, south, north = edges
+    rng = np.random.default_rng(3)
+    # Points that are at that distance from some on the edges of it, and inside it.
+    lons, lats = rng.uniform(west, east, 4000), rng.uniform(south, north, 4000)
+    lons[:1000], lons[1000:2000] = west, east
+    lats[2000:3000], lats[3000:] = south, north
+    bearings = rng.uniform(0.0, 2.0 * np.pi, 4000)
+    lat, far = np.radians(lats), np.radians(distance)
+    far_lats = np.arcsin(
+        np.sin(lat) * np.cos(far) + np.cos(lat) * np.sin(far) * np.cos(bearings)
+    )
+    far_lons = lons + np.degrees(
+        np.arctan2(
+            np.sin(bearings) * np.sin(far) * np.cos(lat),
+            np.cos(far) - np.sin(lat) * np.sin(far_lats),
+        )
+    )
+    far_lons = np.mod(far_lons + 180.0, 360.0) - 180.0
+    far_lats = np.degrees(far_lats)
+    assert in_or_near(lons, lats, edges, distance).all()
+    assert in_or_near(far_lons, far_lats, edges, distance * (1.0 + 1e-6)).all()
+    # But not all of the globe is.
+    if distance <= 1.0:
+        middle = np.array([0.5 * (south + north)])
+        assert not in_or_near(np.array([west - 4.0]), middle, edges, 0.01).any()
+        assert not in_or_near(np.array([east + 4.0]), middle, edges, 0.01).any()
+
+
+def _one_plate_model(polygon, pole, angle):
+    """A plate, with one polygon, that rotates about a pole by 100 Ma."""
+    feature = pygplates.Feature()
+    feature.set_geometry(polygon)
+    feature.set_reconstruction_plate_id(1)
+    feature.set_valid_time(200.0, 0.0)
+    samples = [
+        pygplates.GpmlTimeSample(
+            pygplates.GpmlFiniteRotation(
+                pygplates.FiniteRotation(pole, np.radians(angle * time / 100.0))
+            ),
+            time,
+        )
+        for time in (0.0, 100.0)
+    ]
+    rotation = pygplates.Feature.create_total_reconstruction_sequence(
+        0, 1, pygplates.GpmlIrregularSampling(samples)
+    )
+    return gplately.PlateReconstruction(
+        pygplates.RotationModel([rotation]),
+        static_polygons=pygplates.FeatureCollection([feature]),
+    )
+
+
+@pytest.mark.parametrize(
+    "outline, hole, lons, lats",
+    [
+        # The raster starts in a hole of the polygon, and is all within its exterior.
+        (
+            [(-60, 60), (-60, 180), (20, 180), (20, 60)],
+            [[(-30, 110), (-30, 125), (-10, 125), (-10, 110)]],
+            (115, 140),
+            (-25, -15),
+        ),
+        # The raster has a row at the pole, which is just outside the polygon.
+        ([(-60, 70), (-60, 115), (-60, 160), (-89.7, 160), (-89.7, 70)], [], (100, 130), (-90, -70)),
+    ],
+)  # fmt: skip
+def test_reconstruct_a_regional_raster_with_little_of_a_polygons_outline(
+    outline, hole, lons, lats
+):
+    """Such a polygon was taken not to be in the raster."""
+    model = _one_plate_model(pygplates.PolygonOnSphere(outline, hole), (10, 40), 35)
+    raster = _wave_raster(
+        np.arange(lons[0], lons[1] + 1.0), np.arange(lats[0], lats[1] + 1.0), model
+    )
+    whole = _in_a_global_raster(raster, model, 1.0).reconstruct(100)
+    assert np.isfinite(whole.data).sum() > 100
+    _assert_has_all_of(raster.reconstruct(100), whole)
+
+
+@pytest.mark.parametrize("dtype", [float, bool])
+@pytest.mark.parametrize(
+    "lons, lats", [((0, 1, 2), (87, 88, 89)), ((10,), (60,)), ((0, 1, 2, 3), (85,))]
+)
+def test_rotate_reference_frames_of_a_raster_with_few_nodes(lons, lats, dtype):
+    """It was an error if no node of the output was in it, which for a raster with small cells
+    is about half the time."""
+    data = np.ones((len(lats), len(lons)), dtype=dtype)
+    raster = gplately.Raster(data, lons=np.array(lons), lats=np.array(lats))
+    still = _one_plate_model(
+        pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), (90, 0), 0.0
+    )
+    numbers = []
+    for pole in ((0, 0), (20, 50), (-40, 130), (60, 200), (5, 300)):
+        for angle in (20.0, 70.0, 130.0):
+            moved = _one_plate_model(
+                pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), pole, angle
+            )
+            rotated = raster.rotate_reference_frames(
+                100,
+                still.rotation_model,
+                moved.rotation_model,
+                non_reference_plate=1,
+            )
+            assert rotated.data.dtype == dtype
+            has_value = np.nan_to_num(rotated.data.astype(float)) == 1.0
+            numbers.append(int(has_value.sum()))
+            if numbers[-1] == 0:
+                np.testing.assert_array_equal(rotated.lons, raster.lons)
+                np.testing.assert_array_equal(rotated.lats, raster.lats)
+    assert min(numbers) == 0 and max(numbers) > 0
 
 
 def test_reconstructed_regional_raster_keeps_its_longitudes(two_plate_model):

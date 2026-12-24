@@ -39,21 +39,33 @@ from pygplates import (
 )
 from cartopy.crs import PlateCarree as _PlateCarree
 from cartopy.mpl.geoaxes import GeoAxes as _GeoAxes
+from rasterio.features import rasterize as _rasterize
+from rasterio.transform import from_bounds as _from_bounds
 from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, maximum_filter
 
 from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
 from .geometry import pygplates_to_shapely
 from .lib.exceptions import NegativeReconstructionTime
 from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
-from .lib.move_raster import moved_axes, rotate_points, spacing_of, trimmed
+from .lib.move_raster import (
+    fitted,
+    in_or_near,
+    nodes_within,
+    rotate_points,
+    spacing_of,
+    widest_gap,
+)
 
 from .reconstruction import PlateReconstruction
 from .utils.io_utils import load_feature_collection, load_data_array_from_netcdf
 
 logger = logging.getLogger("gplately")
+
+# So many that it is worth working out more finely which of them could have a value.
+_MANY_NODES = 4e6
 
 
 __all__ = [
@@ -1724,57 +1736,20 @@ class Raster(object):
                     f"A grid spacing of {grid_spacing_degrees} degrees does not divide the extent of the raster evenly. Using {spacing} degrees."
                 )
 
-        # The same region as the input grid if it is global, or else the one it moves to. (As
-        # _reconstruct_impl() does, but the whole raster moves with one rotation.)
-        rotations = [reference_frame_conversion_rotation]
-        inverse_rotation = reference_frame_conversion_rotation.get_inverse()
-        lons, lats = raster.lons, raster.lats
-        is_regional = not raster.is_global()
-        if is_regional:
-            moved_segments: list = []
-            for line_lons, line_lats in raster._perimeter(point_spacing=0.05):
-                line_lons, line_lats = rotate_points(
-                    line_lons,
-                    line_lats,
-                    np.zeros(line_lons.shape, dtype=int),
-                    rotations,
-                )
-                moved_segments.append(
-                    (line_lons[:-1], line_lats[:-1], line_lons[1:], line_lats[1:])
-                )
-            lons, lats, all_the_way_round = moved_axes(
-                lons,
-                lats,
-                np.concatenate(moved_segments, axis=1),
-                [
-                    pole.to_lat_lon()[0]
-                    for pole in (pygplates.PointOnSphere.north_pole, pygplates.PointOnSphere.south_pole)  # type: ignore
-                    if raster._covers(inverse_rotation * pole)
-                ],
-            )
-
-        # Each output node has the value of the input node nearest to where it rotates back to.
-        output_lons, output_lats = np.meshgrid(lons, lats)
-        values, _, outside = raster._sample(
-            *rotate_points(
-                output_lons,
-                output_lats,
-                np.zeros(output_lons.shape, dtype=int),
-                [inverse_rotation],
-            ),
-            order=0,
+        # The whole raster moves with one rotation. Each output node has the value of the input
+        # node nearest to where it rotates back to.
+        lons, lats, rows, columns, _, values = raster._move(
+            [reference_frame_conversion_rotation]
         )
-        if is_regional:
-            lons, lats, row_slice, column_slice = trimmed(
-                lons, lats, all_the_way_round, *np.nonzero(~outside), raster.lons
-            )
-            values = values[row_slice, column_slice]
-            outside = outside[row_slice, column_slice]
+        outside = np.ones((len(lats), len(lons)), dtype=bool)
+        outside[rows, columns] = False
+        data = np.zeros(outside.shape + raster.data.shape[2:], dtype=raster.data.dtype)
+        data[rows, columns] = values
         no_value = np.nan
-        if values.ndim == 3 and values.dtype.kind in "iu":
+        if data.dtype.kind == "b" or (data.ndim == 3 and data.dtype.kind in "iu"):
             no_value = self._parse_fill_value(None)
         rotated = Raster(
-            _with_value(values, outside, no_value), time=self.time, lons=lons, lats=lats
+            _with_value(data, outside, no_value), time=self.time, lons=lons, lats=lats
         )
 
         # Write output grid to netCDF if requested.
@@ -2076,31 +2051,35 @@ class Raster(object):
         How it works, with the numbers of a regional raster from 110 to 180 E and 50 to 10 S,
         every degree, reconstructed to 60 Ma with the static polygons of Muller et al. (2019):
 
-        A. **Which polygons have some of this raster in them?** At the raster's current time,
-           `from_time`: 128 of 931. The rest play no further part.
-        B. **Where do those parts go?** Each moves rigidly, with its plate, so nothing in it goes
-           further than its outline. That is the edges of the polygon that are in the raster, and
-           the edges of the raster that are in the polygon: 6949 short segments, which are
-           rotated to `to_time`. They go between 70.8 and 21.0 S, and to all longitudes but one
-           wide gap, from 206.8 eastwards round to 85.7.
-        C. **Which nodes might have values?** Those everywhere but in that gap, and a few cells
-           more, at the spacing of this raster. Longitudes are taken as a circle that is only
-           broken where nothing goes, so 180 is a column like any other in it, and a region
-           across the dateline is not split in two.
-        D. **Fill them, working backwards.** For each node: find the plate that is there at
+        A. **Where can none of it have gone?** The globe is divided into blocks of 2 by 2
+           degrees. For each plate that is in a block at `to_time` (or in one beside it), the
+           middle of the block is rotated back to `from_time` with that plate. If it is further
+           from this raster than the corners of the block are from its middle, that plate brought
+           nothing to the block. Of the 16,200 blocks, 971 are left. They are in a window from 82
+           to 208 E and 74 S to 2 N. Longitudes are taken as a circle, that is only broken at the
+           widest gap: so 180 is a column like any other, and a region across the dateline is not
+           split in two.
+        B. **Which nodes might have values?** Those in that window, at the spacing of this raster:
+           10,191 of them.
+        C. **Fill them, working backwards.** For each node: find the plate that is there at
            `to_time`, from the rotated polygons; rotate the node back to `from_time` with that
            plate; and take the value of the node of this raster nearest to there. It has none
            if it is on no plate, or was outside this raster (even if another plate, that it is on
-           too, brought something there: the last polygon has it, as in a global raster).
+           too, brought something there: the last polygon has it).
            (Moving the values of this raster forwards instead would leave holes and overlaps
            between its cells.)
-        E. **Trim it** to the first and last rows and columns that have something: 87 to 206 E,
-           and 70 to 22 S.
+        D. **Trim it** to the first and last rows and columns that have something: 87 to 206 E,
+           and 70 to 22 S. That is 5,880 nodes, of which 2,604 have values.
 
-        A global raster only needs step D, since the output has the nodes that it has. Steps C
-        and E are in :mod:`gplately.lib.move_raster`.
+        A global raster only needs step C, since the output has the nodes that it has. A and B
+        only save time: with all of the globe as the window, the result is the same. So a
+        regional raster gets what it would have as part of a global one, whatever the polygons.
 
-        With `use_spatial_tree`, step D gives an output node the value of the node of this raster
+        The steps are in :meth:`_move`, which :meth:`rotate_reference_frames` uses too, with all
+        of the raster on one plate. A is :meth:`_window_moved_to`, and what B and D need is in
+        :mod:`gplately.lib.move_raster`.
+
+        With `use_spatial_tree`, step C gives an output node the value of the node of this raster
         that is nearest to it once they have all moved to `to_time`, which can be on another
         plate. (The old implementation, :func:`gplately.grids.reconstruct_grid`, does that too.)
 
@@ -2172,18 +2151,6 @@ class Raster(object):
         # (The nodes of a global raster stay where they are, so they can be anywhere. Those of
         # a regional one move to others at the same spacing.)
         raster = self if self.is_global() else self._evenly_spaced()
-        is_regional = not raster.is_global()
-        if is_regional:
-            # Step A: only the polygons with some of the raster in them. (The others could only
-            # hide it, where polygons overlap at `to_time`.)
-            outlines = raster._outlines_in_polygons(polygons)
-            used = [
-                index for index, outline in enumerate(outlines) if len(outline[0]) > 0
-            ]
-            outlines = [outlines[index] for index in used]
-            polygons = [polygons[index] for index in used]
-            plate_ids = [plate_ids[index] for index in used]
-
         # The parts of the raster that move are its plates.
         plates, plate_of_polygon = np.unique(
             np.array(plate_ids, dtype=int), return_inverse=True
@@ -2196,80 +2163,25 @@ class Raster(object):
             rotations[plate] * polygon
             for plate, polygon in zip(plate_of_polygon, polygons)
         ]
-
-        def plates_at_from_time(lons, lats):
-            return _rasterise_at_nodes(
-                polygons, plate_of_polygon, lons, lats, -1, np.int32
-            )
-
-        def plates_at_to_time(lons, lats):
-            return _rasterise_at_nodes(
-                moved_polygons, plate_of_polygon, lons, lats, -1, np.int32
-            )
-
-        lons, lats = raster.lons, raster.lats
-        all_the_way_round = True
-        if is_regional and len(polygons) > 0:
-            # Steps B and C.
-            segments = np.concatenate(outlines, axis=1)
-            parts = np.repeat(
-                plate_of_polygon, [len(outline[0]) for outline in outlines]
-            )
-            lons, lats, all_the_way_round = moved_axes(
-                raster.lons,
-                raster.lats,
-                (
-                    *rotate_points(segments[0], segments[1], parts, rotations),
-                    *rotate_points(segments[2], segments[3], parts, rotations),
-                ),
-                [
-                    pole.to_lat_lon()[0]
-                    for pole in (pygplates.PointOnSphere.north_pole, pygplates.PointOnSphere.south_pole)  # type: ignore
-                    if any(
-                        polygon.is_point_in_polygon(pole)
-                        and raster._covers(rotations[plate].get_inverse() * pole)
-                        for plate, polygon in zip(plate_of_polygon, moved_polygons)
-                    )
-                ],
-            )
-
-        # Step D: the plate of each output node, and the value where that plate brought it from.
-        output_plates = plates_at_to_time(lons, lats)
-        rows, columns = np.nonzero(output_plates != -1)
-        output_plates = output_plates[rows, columns]
-        values, _, outside = raster._sample(
-            *rotate_points(
-                lons[columns],
-                lats[rows],
-                output_plates,
-                [rotation.get_inverse() for rotation in rotations],
-            ),
-            order=0,
+        lons, lats, rows, columns, _, values = raster._move(
+            rotations, moved_polygons, plate_of_polygon
         )
-        if use_spatial_tree and len(rows) > 0:
-            # Or that of the node that is nearest once they have moved.
+        if len(rows) == 0:
+            logger.warning(
+                f"The reconstructed raster has no values: none of the raster is on a partitioning polygon at both {from_time} and {to_time} Ma (or too little to reach a node)."
+            )
+        elif use_spatial_tree:
+            # Not those of the nodes nearest to where each came from, but of the nodes that are
+            # nearest to it once they have moved.
             values = raster._nearest_moved_values(
-                plates_at_from_time(raster.lons, raster.lats),
+                _rasterise_at_nodes(
+                    polygons, plate_of_polygon, raster.lons, raster.lats, -1, np.int32
+                ),
                 rotations,
                 lons[columns],
                 lats[rows],
                 threads,
             )
-
-        # Only the nodes that were in the raster have values.
-        rows, columns, values = rows[~outside], columns[~outside], values[~outside]
-        if len(rows) == 0:
-            logger.warning(
-                f"None of the raster is on a partitioning polygon at both {from_time} and {to_time} Ma: the reconstructed raster has no values."
-            )
-            lons, lats = raster.lons, raster.lats
-        elif is_regional:
-            # Step E.
-            lons, lats, row_slice, column_slice = trimmed(
-                lons, lats, all_the_way_round, rows, columns, raster.lons
-            )
-            rows = rows - (row_slice.start or 0)
-            columns = columns - (column_slice.start or 0)
 
         # The interpolated values may contain a few old fill value, which is a tiny problem by itself(just a small number near the polgyon boundaries).
         # However, the issue will be amplified when use the method `Raster.fill_gaps()` to fill the gaps in the raster, which will propagate the old fill value to a much larger area.
@@ -2316,94 +2228,171 @@ class Raster(object):
             data, self.plate_reconstruction, time=self.time, lons=lons, lats=lats
         )
 
-    def _are_outside(self, lons, lats) -> np.ndarray:
-        """Whether each point is outside the raster (more than half a cell from its nodes)."""
-        from .grids._grids import _even_coordinates, _grid_sampling_coordinates
+    def _move(self, rotations, moved_polygons=None, part_of_polygon=None):
+        """Move parts of the raster, each with a rotation of its own, and find what is at the
+        nodes of the raster they make. See :meth:`_reconstruct_impl` for how.
 
-        return _grid_sampling_coordinates(
-            _even_coordinates(lons, self.lons, 360.0),
-            _even_coordinates(lats, self.lats),
-            self.extent,
-            *self.shape[:2],
-            order=0,
-        )[2]
+        Parameters
+        ----------
+        rotations : list of pygplates.FiniteRotation
+            That of each part.
+        moved_polygons : list of pygplates.PolygonOnSphere, optional
+            What each part is in once it has moved. (All of the raster is one part, without.)
+        part_of_polygon : sequence of int, optional
+            The index of the part (and so in `rotations`) of each of `moved_polygons`.
 
-    def _covers(self, point) -> bool:
-        """Whether a :class:`pygplates.PointOnSphere` is within the raster."""
-        lat, lon = point.to_lat_lon()
-        return not self._are_outside(np.array([lon]), np.array([lat]))[0]
-
-    def _perimeter(self, point_spacing):
-        """The edges of a regional raster, half a cell out from its nodes, as points no further
-        than `point_spacing` degrees apart: a list of lines, each its longitudes and latitudes.
+        Returns
+        -------
+        lons, lats : 1-D arrays
+            The longitudes and latitudes of the raster they make: those of this one, if it is
+            global, or if nothing is at any node.
+        rows, columns : 1-D arrays
+            Of the nodes that something is at.
+        parts : 1-D array
+            The part that is at each.
+        values : array
+            The value at each: of the node of this raster nearest to where it came from.
         """
+        from .grids._grids import _rasterise_at_nodes
 
-        def edges(coords):
-            half_a_cell = 0.5 * spacing_of(coords)
-            return np.min(coords) - half_a_cell, np.max(coords) + half_a_cell
+        lons, lats = self.lons, self.lats
+        is_regional = not self.is_global()
+        if is_regional:
+            window = self._window_moved_to(rotations, moved_polygons, part_of_polygon)
+            if window is None:
+                nowhere = np.empty(0, dtype=int)
+                return lons, lats, nowhere, nowhere, nowhere, self.data[:0, 0]
+            lons, lats = nodes_within(lons, lats, window)
 
-        def line(start, end):
-            size = int(np.ceil(np.max(np.abs(np.subtract(end, start))) / point_spacing))
-            return np.linspace(start, end, size + 1).T
-
-        west, east = edges(self.lons)
-        south, north = edges(self.lats)
-        # (A raster with less than a cell between its last row and a pole goes up to the pole.)
-        south = -90.0 if south - 0.5 * spacing_of(self.lats) < -90.0 else south
-        north = 90.0 if north + 0.5 * spacing_of(self.lats) > 90.0 else north
-        if east - west >= 360.0 - 0.01 * spacing_of(self.lons):
-            # All the way round: it has no edges to the west and east.
-            corners = [((west, lat), (west + 360.0, lat)) for lat in (south, north)]
+        if moved_polygons is None:
+            part_at_node = np.zeros((len(lats), len(lons)), dtype=np.int32)
         else:
-            ring = [(west, south), (east, south), (east, north), (west, north)]
-            corners = list(zip(ring, ring[1:] + ring[:1]))
-        return [line(start, end) for start, end in corners]
-
-    def _outlines_in_polygons(self, polygons):
-        """The outline of the part of a regional raster that is in each of `polygons`: the edges
-        of the polygon that are in the raster, and those of the raster that are in the polygon.
-
-        Each is an array of 4 rows, with a column for each of the short segments it is made of:
-        its start longitude and latitude, and its end longitude and latitude. (They go a segment
-        further than the outline, and none is for a part of less than half a cell or so.) It has
-        no columns if none of the raster is in the polygon.
-        """
-        import shapely
-
-        point_spacing = np.clip(
-            0.5 * min(spacing_of(self.lons), spacing_of(self.lats)), 0.05, 0.5
-        )
-        perimeter = self._perimeter(point_spacing)
-        middle = 0.5 * (np.min(self.lons) + np.max(self.lons))
-        middle -= 360.0 * np.ceil((middle - 180.0) / 360.0)
-
-        def segments(lons, lats, inside):
-            touching = inside[:-1] | inside[1:]
-            return np.stack((lons[:-1], lats[:-1], lons[1:], lats[1:]))[:, touching]
-
-        outlines = []
-        for polygon in polygons:
-            outline = []
-            # (Only its exterior: no hole goes further than that.)
-            ring = _PolygonOnSphere(polygon.get_exterior_ring_points()).to_tessellated(
-                np.radians(point_spacing)
+            part_at_node = _rasterise_at_nodes(
+                moved_polygons, part_of_polygon, lons, lats, -1, np.int32
             )
-            lats, lons = ring.to_lat_lon_array().T
-            lats, lons = np.append(lats, lats[0]), np.append(lons, lons[0])
-            outline.append(segments(lons, lats, ~self._are_outside(lons, lats)))
-            if outline[0].size > 0 or polygon.is_point_in_polygon(
-                (perimeter[0][1][0], perimeter[0][0][0])
+        rows, columns = np.nonzero(part_at_node != -1)
+        parts = part_at_node[rows, columns]
+        values, _, outside = self._sample(
+            *rotate_points(
+                lons[columns],
+                lats[rows],
+                parts,
+                [rotation.get_inverse() for rotation in rotations],
+            ),
+            order=0,
+        )
+        # Only what came from inside this raster.
+        rows, columns, parts, values = (
+            of_node[~outside] for of_node in (rows, columns, parts, values)
+        )
+        if len(rows) == 0:
+            return self.lons, self.lats, rows, columns, parts, values
+        if is_regional:
+            lons, lats, rows, columns = fitted(lons, lats, rows, columns, self.lons)
+        return lons, lats, rows, columns, parts, values
+
+    def _window_moved_to(self, rotations, moved_polygons, part_of_polygon):
+        """The west, east, south and north edges of a window that has everywhere that `_move`
+        (whose arguments these are) moves something of this regional raster to.
+
+        It has more than that, but never less: it is what is left of the globe after ruling out
+        blocks of it that nothing can have moved to. None if that is all of them.
+        """
+        half_lon, half_lat = 0.5 * spacing_of(self.lons), 0.5 * spacing_of(self.lats)
+        # Where a point has to be to be in this raster, and a little more. (Up to a pole, if there
+        # is less than a cell between it and the last row.)
+        edges = (
+            np.min(self.lons) - 1.1 * half_lon,
+            np.max(self.lons) + 1.1 * half_lon,
+            np.min(self.lats) - 2.1 * half_lat,
+            np.max(self.lats) + 2.1 * half_lat,
+        )
+        inverse_rotations = [rotation.get_inverse() for rotation in rotations]
+        num_rows, num_columns = 90, 180
+        window = (-180.0, 180.0, -90.0, 90.0)
+        while True:
+            west, east, south, north = window
+            width, height = (east - west) / num_columns, (north - south) / num_rows
+            block_lons = west + width * (np.arange(num_columns) + 0.5)
+            block_lats = south + height * (np.arange(num_rows) + 0.5)
+            is_possible = np.zeros((num_rows, num_columns), dtype=bool)
+            for part, has_part in self._blocks_with_parts(
+                window, len(rotations), moved_polygons, part_of_polygon
             ):
-                shape = pygplates_to_shapely(
-                    polygon, central_meridian=middle, tessellate_degrees=0.1
+                # A block can have something if its middle came from no further from this raster
+                # than the corners of the block are from the middle.
+                rows, columns = np.nonzero(has_part & ~is_possible)
+                is_possible[rows, columns] = in_or_near(
+                    *rotate_points(
+                        block_lons[columns],
+                        block_lats[rows],
+                        np.zeros(len(rows), dtype=int),
+                        [inverse_rotations[part]],
+                    ),
+                    edges,
+                    1.01 * np.hypot(0.5 * width, 0.5 * height),
                 )
-                for lons, lats in perimeter:
-                    x = np.mod(lons - middle + 180.0, 360.0) + middle - 180.0
-                    outline.append(
-                        segments(lons, lats, shapely.contains_xy(shape, x, lats))
-                    )
-            outlines.append(np.concatenate(outline, axis=1))
-        return outlines
+            if not is_possible.any():
+                return None
+
+            used_rows = np.flatnonzero(is_possible.any(axis=1))
+            used_columns = is_possible.any(axis=0)
+            if east - west >= 360.0 - 1e-6:
+                first, gap = widest_gap(used_columns)
+                last = first + num_columns - gap - 1
+            else:
+                first, last = np.flatnonzero(used_columns)[[0, -1]]
+            window = (
+                west + width * first,
+                west + width * (last + 1),
+                max(south + height * used_rows[0], -90.0),
+                min(south + height * (used_rows[-1] + 1), 90.0),
+            )
+            # Again with the blocks of that, if it has a lot of nodes and is getting smaller.
+            size = (window[1] - window[0]) * (window[3] - window[2])
+            num_nodes = size / (4.0 * half_lon * half_lat)
+            if num_nodes < _MANY_NODES or size > 0.5 * (east - west) * (north - south):
+                return window
+
+    @staticmethod
+    def _blocks_with_parts(window, num_parts, moved_polygons, part_of_polygon):
+        """Yield each part (its index) with which of the 90 rows and 180 columns of blocks of a
+        window have some of it in them, or in a block beside them."""
+        num_rows, num_columns = 90, 180
+        if moved_polygons is None:
+            for part in range(num_parts):
+                yield part, np.ones((num_rows, num_columns), dtype=bool)
+            return
+
+        west, east, south, north = window
+        middle = 0.5 * (west + east)
+        turns = 360.0 * np.ceil((middle - 180.0) / 360.0)
+        shapes = pygplates_to_shapely(
+            list(moved_polygons),
+            central_meridian=middle - turns,
+            tessellate_degrees=0.5,
+        )
+        transform = _from_bounds(
+            west - turns, south, east - turns, north, num_columns, num_rows
+        )
+        goes_round = east - west >= 360.0 - 1e-6
+        for part in range(num_parts):
+            has_part = np.flipud(
+                _rasterize(
+                    [
+                        shape
+                        for shape, its_part in zip(shapes, part_of_polygon)
+                        if its_part == part
+                    ],
+                    out_shape=(num_rows, num_columns),
+                    transform=transform,
+                    all_touched=True,
+                    dtype=np.uint8,
+                )
+            )
+            yield part, maximum_filter(
+                has_part, size=3, mode=("nearest", "wrap" if goes_round else "nearest")
+            ).astype(bool)
 
     def _get_partitioning_polygons(
         self, partitioning_features, from_time: float, to_time: float
