@@ -264,6 +264,8 @@ def _resampled_axis(coords, span, spacing=None, size=None, exact_spacing=False):
     wider than the new spacing: it would not be global.
     """
     first, last = float(coords[0]), float(coords[-1])
+    if len(coords) == 1:
+        return np.array([first])  # there is nothing to go to
     old_spacing = (last - first) / (len(coords) - 1)  # negative if they decrease
     direction = 1.0 if old_spacing >= 0 else -1.0
     rounding = _SAMPLING_ROUNDING * abs(old_spacing)
@@ -399,6 +401,8 @@ def _is_missing_value(data, attributes):
                 number("missing_value"), np.asarray(data).dtype, attributes
             )
     is_missing = np.zeros(np.shape(data), dtype=bool)
+    if "scale_factor" in attributes or "add_offset" in attributes:
+        return is_missing  # they are of the packed data, not of this
     for value in missing_values:
         if value is not None:
             tolerance = 0.1 if abs(value) > 1e30 else 1e-6
@@ -1243,8 +1247,11 @@ def _grid_sampling_coordinates(lon, lat, extent, num_rows, num_columns, order):
     Rows never wrap. In coordinates of nodes, the way round a grid is stored (north or south
     first, west or east first) makes no difference.
     """
-    column_spacing = (extent[1] - extent[0]) / (num_columns - 1)  # degrees, signed
-    row_spacing = (extent[3] - extent[2]) / (num_rows - 1)
+    # Degrees, signed. (A single column or row is a degree wide.)
+    column_spacing = (
+        (extent[1] - extent[0]) / (num_columns - 1) if num_columns > 1 else 1.0
+    )
+    row_spacing = (extent[3] - extent[2]) / (num_rows - 1) if num_rows > 1 else 1.0
     point_i = (lat - extent[2]) / row_spacing
     point_j = (lon - extent[0]) / column_spacing
     last_row, last_column = num_rows - 1, num_columns - 1

@@ -17,6 +17,7 @@
 import logging, os
 from pathlib import Path
 from typing import Any
+import numpy as np
 import xarray as xr
 
 from geopandas.geodataframe import GeoDataFrame
@@ -56,6 +57,60 @@ def _ensure_pygmt():
     except Exception:
         logger.error("Failed to import PyGMT. PyGMT requires Python>=3.11.")
     return pygmt
+
+
+def _columns_either_side_of_the_map_edge(fig, data):
+    """How to draw a grid on a PyGMT figure: a list of functions, each of which takes the grid (or
+    its shading) and returns the part of it to draw.
+
+    There is one, that returns all of it, unless the grid is regional and goes across the west and
+    east edges of the map (such as the dateline). GMT draws such a grid all over the globe in some
+    projections (cylindrical equidistant ones), so there is one for each side.
+    """
+
+    def all_columns(grid):
+        return grid
+
+    lons = np.asarray(data.coords["lon"].values, dtype=float)
+    try:
+        west, east = (float(edge) for edge in fig.region[:2])
+    except Exception:
+        return [all_columns]  # there is no map yet
+    if lons.size < 2 or east - west < 360.0 - 1e-6:
+        return [all_columns]
+    spacing = (lons[-1] - lons[0]) / (lons.size - 1)
+    if lons[-1] - lons[0] >= 360.0 - 1.01 * spacing:
+        return [all_columns]
+
+    # The turn of the map that the first column is in, and where that ends.
+    shift = -360.0 * np.floor((lons[0] - west) / 360.0 + 1e-9)
+    edge = west + 360.0 - shift
+    if lons[-1] <= edge + 1e-6 * spacing:
+        return [all_columns]
+
+    # Each side goes exactly to the edge, or GMT takes it to go across it. So if no column is
+    # there, take narrower ones that have one there: half as wide, for a pixel-registered grid.
+    beyond = np.mod((edge - lons[0]) / spacing, 1.0)
+    if min(beyond, 1.0 - beyond) < 1e-3:
+        step, margin = spacing, 0.0
+    else:
+        step, margin = spacing / (2 if abs(beyond - 0.5) < 1e-3 else 4), 0.5 * spacing
+    before = max(int(np.floor((edge - lons[0] + margin) / step + 1e-6)), 1)
+    after = max(int(np.floor((lons[-1] + margin - edge) / step + 1e-6)), 1)
+
+    def side(columns, shift):
+        def select(grid):
+            part = grid.sel(lon=columns, method="nearest")
+            part = part.assign_coords(lon=columns + shift)
+            part.gmt.gtype = 1  # geographic
+            return part
+
+        return select
+
+    return [
+        side(edge + step * np.arange(-before, 1), shift),
+        side(edge + step * np.arange(after + 1), shift - 360.0),
+    ]
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -386,7 +441,12 @@ class PygmtPlotEngine(PlotEngine):
                     )
             grdimage_kwargs["shading"] = shading
 
-        ax_or_fig.grdimage(**grdimage_kwargs)
+        for columns in _columns_either_side_of_the_map_edge(ax_or_fig, data):
+            part: dict[str, Any] = dict(grdimage_kwargs)
+            for name in ("grid", "shading"):
+                if isinstance(part.get(name), xr.DataArray):
+                    part[name] = columns(part[name])
+            ax_or_fig.grdimage(**part)
 
     def plot_plate_motion_vectors(
         self,

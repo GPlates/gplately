@@ -2745,3 +2745,120 @@ def test_reconstructed_regional_raster_keeps_its_longitudes(two_plate_model):
     raster = _wave_raster(np.arange(0.0, 41.0), np.arange(-9.0, 10), two_plate_model)
     reconstructed = raster.reconstruct(1)
     assert (reconstructed.lons[0], reconstructed.lons[-1]) == (0, 40)
+
+
+def test_reconstruct_booleans(two_plate_model):
+    """There is no value for none, and NaN is True: so it is False, unless given."""
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    raster = gplately.Raster(
+        np.ones((37, 73), dtype=bool), two_plate_model, lons=lons, lats=lats
+    )
+    on_plate = np.isfinite(_where_it_was(two_plate_model, lons, lats, 20)[0])
+    for fill_value, expected in ((None, on_plate), (False, on_plate), (True, True)):
+        reconstructed = raster.reconstruct(20, fill_value=fill_value)
+        assert reconstructed.data.dtype == bool
+        np.testing.assert_array_equal(reconstructed.data, expected)
+
+
+@pytest.mark.parametrize("shape", [(1, 10), (10, 1), (1, 1)])
+def test_raster_with_one_row_or_column(two_plate_model, shape):
+    """A single one is a degree wide."""
+    lons, lats = 120.0 + np.arange(shape[1]), -20.0 + np.arange(shape[0])
+    data = np.arange(1.0, np.prod(shape) + 1.0).reshape(shape)
+    raster = gplately.Raster(data, two_plate_model, lons=lons, lats=lats)
+    points = np.array([lons[-1] + 0.4, lons[-1] + 0.6]), np.array([lats[-1]] * 2)
+    for values in (
+        raster.query(*points),
+        raster.interpolate(*points),
+        raster.interp(lons=points[0], lats=points[1]),
+    ):
+        np.testing.assert_array_equal(values, [data[-1, -1], np.nan])
+    reconstructed = raster.reconstruct(10)  # 5 degrees east
+    np.testing.assert_array_equal(
+        reconstructed.query(lons + 5.0, np.full(lons.size, lats[0])), data[0]
+    )
+
+
+def test_raster_takes_arguments_by_position_as_in_gplately_2_0():
+    data = np.zeros((19, 37))
+    raster = gplately.Raster(data, None, "global", None, None, None, 10.0, "upper")
+    assert (raster.time, raster.origin) == (10.0, "upper")
+    with pytest.warns(DeprecationWarning, match="realign"):
+        gplately.Raster(data, None, "global", False)
+    with pytest.raises(ValueError, match="cannot be negative"):
+        gplately.Raster(data, time=-1)
+
+
+def test_raster_checks_its_coordinates():
+    data = np.zeros((3, 4))
+    with pytest.raises(ValueError, match="both"):
+        gplately.Raster(data, lons=[1, 2, 3, 4])
+    with pytest.raises(ValueError, match="longitudes .* in order"):
+        gplately.Raster(data, lons=[1, 3, 2, 4], lats=[1, 2, 3])
+    with pytest.raises(ValueError, match="latitudes .* in order"):
+        gplately.Raster(data, lons=[1, 2, 3, 4], lats=[1, 2, 2])
+
+
+def test_setting_data_of_another_shape_keeps_the_origin():
+    """A raster stored north first was taken to be south first."""
+    raster = gplately.Raster(np.zeros((3, 4)), extent=(0, 30, 20, 0))
+    raster.data = np.ones((5, 7))
+    assert raster.shape == (5, 7) and raster.extent == (0, 30, 20, 0)
+
+
+def test_missing_values_of_packed_data_are_not_those_of_the_unpacked(tmp_path):
+    """The file's missing value is in the units it is packed in."""
+    import netCDF4
+
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in (("lon", 3), ("lat", 2)):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable("z", "i2", ("lat", "lon"), fill_value=-100)
+        z.scale_factor = 0.1
+        z[:] = np.ma.masked_equal([[-100.0, 20.0, 30.0], [40.0, 50.0, -999.0]], -999.0)
+    expected = [[-100, 20, 30], [40, 50, np.nan]]
+    np.testing.assert_allclose(
+        np.asarray(gplately.read_netcdf_grid(filename)), expected
+    )
+    np.testing.assert_allclose(gplately.Raster(filename).data, expected)
+
+
+@pytest.mark.parametrize("region", [(-180, 180), (0, 360)])
+@pytest.mark.parametrize(
+    "lons", [(140, 220, 2), (141, 219, 2), (-230, -160, 2), (330, 400, 5), (20, 90, 5)]
+)
+def test_pygmt_draws_each_side_of_the_map_edge(region, lons):
+    """GMT draws a grid that goes across it all over the globe, in some projections."""
+    pytest.importorskip("pygmt")
+    import xarray as xr
+    from types import SimpleNamespace
+    from gplately.plot.pygmt_plot import _columns_either_side_of_the_map_edge
+
+    lons = np.arange(lons[0], lons[1] + 1.0, lons[2])
+    lats = np.array([0.0, 1.0])
+    grid = xr.DataArray(
+        np.tile(np.mod(lons, 360.0), (2, 1)),
+        coords={"lat": lats, "lon": lons},
+        dims=("lat", "lon"),
+    )
+    figure = SimpleNamespace(region=np.array([*region, -90, 90]))
+    parts = [
+        columns(grid) for columns in _columns_either_side_of_the_map_edge(figure, grid)
+    ]
+    # In how many turns of the map are its nodes?
+    turns = np.unique(np.floor((lons - region[0]) / 360.0))
+    assert len(parts) == len(turns)
+    if len(parts) == 1:
+        assert parts[0] is grid
+        return
+    for part in parts:
+        assert region[0] <= part.lon.min() and part.lon.max() <= region[1]
+        assert part.gmt.gtype == 1
+        # Every column has the value of the nearest.
+        off = np.mod(part[0] - part.lon + 180.0, 360.0) - 180.0
+        assert np.abs(off).max() <= 0.5 * (lons[1] - lons[0])
+    assert parts[0].lon[-1] == region[1] and parts[1].lon[0] == region[0]
+    # A figure with no map yet, or a global grid.
+    assert len(_columns_either_side_of_the_map_edge(SimpleNamespace(), grid)) == 1

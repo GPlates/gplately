@@ -34,8 +34,8 @@ class UnableToGetModelList(Exception):
         )
 
 
-class NegativeReconstructionTime(Exception):
+class NegativeReconstructionTime(ValueError):
     """raise this exception when the reconstruction time is negative."""
 
     def __init__(self, time):
-        super().__init__(f"The reconstruction time ({time}) must be a positive number.")
+        super().__init__(f"The reconstruction time ({time}) cannot be negative.")
