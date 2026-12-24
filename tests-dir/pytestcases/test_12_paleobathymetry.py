@@ -2481,9 +2481,8 @@ def latitude_ordered_age_grids(tmp_path_factory):
 def test_descending_latitude_age_grid_stays_descending(latitude_ordered_age_grids):
     """The fixture must really give us two different storage orders.
 
-    ``read_netcdf_grid()`` re-sorts latitude only when it also has to realign longitudes
-    from 0-360, which these grids do not need, so the descending file comes back
-    descending. Without this the tests below could pass vacuously.
+    ``read_netcdf_grid()`` re-sorts latitude only with ``realign=True``, so the descending
+    file comes back descending. Without this the tests below could pass vacuously.
     """
     ascending, descending = latitude_ordered_age_grids
 
