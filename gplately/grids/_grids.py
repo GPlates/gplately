@@ -383,7 +383,7 @@ def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
 def read_netcdf_grid(
     filename,
     return_grids: bool = False,
-    realign: Union[bool, None] = None,
+    realign: bool = False,
     resample=None,
     resize=None,
     x_dimension_name: str = "",
@@ -398,9 +398,19 @@ def read_netcdf_grid(
         Full path to the ``netCDF`` raster file.
     return_grids : bool, optional, default=False
         If set to ``True``, returns lon, lat arrays associated with the grid data.
-    realign : bool, optional
-        Deprecated: it has no effect. A grid with longitudes beyond 180 is always realigned
-        (see the returned longitudes).
+    realign : bool, optional, default=False
+        If set to ``True``, a grid with longitudes beyond 180 degrees is realigned to longitudes
+        between -180 and 180, and the grid is returned with its longitudes and latitudes in
+        increasing order (so the south first):
+
+        * A global grid's columns are moved round, without changing their spacing. If it has
+          a column at 180 degrees (0 to 360 degrees, gridline-registered) that column is at
+          both -180 and 180; if not (0.5 to 359.5, pixel-registered) the grid has the same
+          columns as before (-179.5 to 179.5).
+        * A regional grid beyond 180 degrees (200 to 300) is moved as it is (-160 to -60),
+          and one across Greenwich (0 to 50, and 310 to 359) is put in one piece (-50 to 50).
+        * A regional grid across the dateline (100 to 200) keeps its longitudes, since it
+          would be in two pieces between -180 and 180.
     resample : tuple, optional, default=None
         If provided as ``resample = (spacingX, spacingY)``, the grid data will be resampled with these x and y resolutions.
         A global pixel-registered grid (-179.5 to 179.5) is resampled to another (-179.75 to 179.75).
@@ -428,34 +438,15 @@ def read_netcdf_grid(
     lon, lat : `MaskedArray`_
         When ``return_grids`` is ``True``, return two additional arrays containing the longitudes and latitudes of the grid data.
 
-        They are those in the file, unless it has longitudes beyond 180 degrees. Then the
-        grid is realigned to longitudes between -180 and 180 degrees, and its latitudes are
-        in increasing order:
-
-        * A global grid's columns are moved round, without changing their spacing. If it has
-          a column at 180 degrees (0 to 360 degrees, gridline-registered) that column is at
-          both -180 and 180; if not (0.5 to 359.5, pixel-registered) the grid has the same
-          columns as before (-179.5 to 179.5).
-        * A regional grid beyond 180 degrees (200 to 300) is moved as it is (-160 to -60),
-          and one across Greenwich (0 to 50, and 310 to 359) is put in one piece (-50 to 50).
-        * A regional grid across the dateline (100 to 200) keeps its longitudes, since it
-          would be in two pieces between -180 and 180. :func:`gplately.grids.sample_grid`
-          finds a point in it whichever way its longitude is given (190 or -170).
-
+        They are those in the file, unless ``realign`` or ``resample`` or ``resize`` changes them.
         So take the grid's extent from them (``lon[0], lon[-1], lat[0], lat[-1]``), rather
-        than assume it is -180 to 180.
+        than assume it is -180 to 180 with the south first. :func:`gplately.grids.sample_grid`
+        needs no realigning: given that extent, it finds a point whichever way its longitude is
+        written (190 or -170).
 
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
 
-    if realign is not None:
-        warnings.warn(
-            "The `realign` argument of read_netcdf_grid() is deprecated and has no effect: a grid with longitudes beyond 180 is always realigned.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-
-    # open netCDF file and re-align from -180, 180 degrees
     with netCDF4.Dataset(filename, "r") as cdf:
         keys = cdf.variables.keys()
 
@@ -513,8 +504,7 @@ def read_netcdf_grid(
                 if (unique_grid == [0, 1]).all():
                     cdf_grid = cdf_grid.astype(bool)
 
-    # Longitudes from 0 to 360, say, are realigned to -180 to 180.
-    if np.max(cdf_lon) > 180:
+    if realign:
         cdf_grid_z, cdf_lon, cdf_lat = _realign_grid(cdf_grid, cdf_lon, cdf_lat)
     else:
         cdf_grid_z = cdf_grid

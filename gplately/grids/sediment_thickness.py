@@ -187,7 +187,7 @@ def _distance_grid(given, time, grid_spacing=None):
     the grid Step 2 produces (see `_check_distance_grid_is_on_step_2s_grid`).
     """
     if isinstance(given, (str, os.PathLike)):
-        distance_km, lon, lat = read_netcdf_grid(given, return_grids=True)
+        distance_km, lon, lat = read_netcdf_grid(given, return_grids=True, realign=True)
     else:
         lon, lat, distance_km = given
     lon = np.asarray(lon)
