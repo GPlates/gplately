@@ -1523,6 +1523,41 @@ def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits)
         )
 
 
+@pytest.mark.parametrize("dtype", ["f4", "f8"])
+@pytest.mark.parametrize("digits", [2, 5])
+def test_missing_values_lost_by_gplately_2_0(tmp_path, dtype, digits):
+    """It wrote NaN as the missing value of lossy grids, which netCDF made -0.0: continents of
+    the age grids that it made were 0 Ma."""
+    import netCDF4
+
+    data = np.array([[0.0, np.nan, 1e-30], [np.nan, -1e-30, 100.0]])
+    filename = str(tmp_path / "grid.nc")
+    for is_lossy in (True, False):
+        with netCDF4.Dataset(filename, "w") as cdf:
+            for name, size in (("lon", 3), ("lat", 2)):
+                cdf.createDimension(name, size)
+                cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+            lossy = dict(significant_digits=digits, quantize_mode="GranularBitRound")
+            z = cdf.createVariable(
+                "z", dtype, ("lat", "lon"), **(lossy if is_lossy else {})
+            )
+            z.missing_value = np.array(np.nan, dtype=dtype)
+            # (As this version of netCDF stores it, or another might.)
+            z[:] = np.where(np.isnan(data), -0.0, data) if is_lossy else data
+        for saved in (
+            gplately.read_netcdf_grid(filename),
+            gplately.Raster(filename).data,
+        ):
+            np.testing.assert_array_equal(np.isnan(np.asarray(saved)), np.isnan(data))
+
+    # A zero with a minus sign is a value in a grid that is not one of those.
+    gplately.write_netcdf_grid(filename, np.array([[-0.0, 1.0], [0.0, np.nan]]))
+    np.testing.assert_array_equal(
+        np.isnan(np.asarray(gplately.read_netcdf_grid(filename))),
+        [[False, False], [False, True]],
+    )
+
+
 @pytest.mark.parametrize("digits", [2, 3])
 def test_values_near_the_fill_value_survive_lossy_compression(tmp_path, digits):
     """netCDF rounds the data but not the cells that are the fill value, so nothing near it is
