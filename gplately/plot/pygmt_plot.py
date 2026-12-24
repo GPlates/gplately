@@ -118,15 +118,22 @@ def _columns_either_side_of_the_map_edge(fig, data):
 def _colours_of_all(data, cmap):
     """A colour map to draw a grid a part at a time with. Given the name of one, GMT stretches it
     over the values of what it draws, and so differently for each part: this is a (temporary)
-    file with it stretched over those of all of the grid."""
+    file with it stretched over those of all of the grid.
+
+    Those that GMT does not stretch are as they were: files, lists of colours, and those for
+    categories."""
     values = data.values[np.isfinite(data.values)]
-    if cmap.endswith(".cpt") or values.size == 0 or values.min() == values.max():
+    is_stretched = not (cmap.endswith(".cpt") or "," in cmap or os.path.isfile(cmap))
+    if not is_stretched or values.size == 0 or values.min() == values.max():
         yield cmap
         return
     assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
     with tempfile.TemporaryDirectory() as folder:
         cpt = Path(folder) / "all.cpt"
         pygmt.makecpt(cmap=cmap, series=[values.min(), values.max()], output=str(cpt))
+        if not cpt.exists():
+            yield cmap
+            return
         # What GMT starts those that it stretches with: a colour bar then has a label every so
         # often, and not one at each of the colours.
         cpt.write_text("# ENABLE_B_OPTION\n" + cpt.read_text())

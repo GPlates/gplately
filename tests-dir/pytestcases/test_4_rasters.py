@@ -3175,3 +3175,49 @@ def test_pygmt_draws_both_sides_of_the_map_edge_in_the_same_colours(tmp_path):
         colours.append(image[image.shape[0] // 2, columns])
     # The same whether the map is cut there or not.
     np.testing.assert_allclose(colours[0], colours[1], atol=0.05)
+
+
+def test_pygmt_colour_maps_that_are_not_stretched(tmp_path):
+    """One for categories was an error, and files and lists of colours lost their values."""
+    pygmt = pytest.importorskip("pygmt")
+    import xarray as xr
+    from gplately.plot.pygmt_plot import _colours_of_all, _ensure_pygmt
+
+    _ensure_pygmt()
+    grid = xr.DataArray(np.arange(6.0).reshape(2, 3))
+    own = tmp_path / "colours.txt"
+    pygmt.makecpt(cmap="turbo", series=[-10, 10], output=str(own))
+    for name in (str(own), "some.cpt", "white,blue,red", "categorical"):
+        with _colours_of_all(grid, name) as colours:
+            assert colours == name
+    with _colours_of_all(grid, "turbo") as colours:
+        assert colours != "turbo"
+        lines = [line.split() for line in open(colours) if line[0] in "-0123456789"]
+    assert (float(lines[0][0]), float(lines[-1][2])) == (0.0, 5.0)
+    # (Nor one of a grid with nothing to stretch it over.)
+    with _colours_of_all(grid * np.nan, "turbo") as colours:
+        assert colours == "turbo"
+
+
+@pytest.mark.parametrize("clockwise", [True, False])
+def test_cartopy_does_not_fill_the_hole_of_a_feature(clockwise):
+    """`plot_pygplates_features()` did, if it went the same way round as the exterior."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    def box(size):
+        return [(-size, -size), (-size, size), (size, size), (size, -size)]
+
+    feature = pygplates.Feature()
+    exterior = box(60)[::-1] if clockwise else box(60)
+    feature.set_geometry(pygplates.PolygonOnSphere(exterior, [box(30)]))
+    figure = plt.figure(figsize=(4, 2), dpi=50)
+    ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+    ax.set_global()
+    CartopyPlotEngine().plot_pygplates_features(ax, feature, facecolor="red")
+    figure.canvas.draw()
+    image = np.asarray(figure.canvas.buffer_rgba())[..., :3]
+    plt.close(figure)
+    assert tuple(image[50, 100]) == (255, 255, 255)  # in the hole, at 0, 0
+    assert tuple(image[50, 125]) == (255, 0, 0)  # at 45 E

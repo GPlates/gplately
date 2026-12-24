@@ -113,7 +113,8 @@ class CartopyPlotEngine(PlotEngine):
                 continue
 
             for geometry in geometries:
-                shapely_geometry = pygplates_to_shapely(geometry)  # type: ignore
+                # (So that holes are not filled.)
+                shapely_geometry = pygplates_to_shapely(geometry, force_ccw=True)  # type: ignore
                 if shapely_geometry is None:
                     continue
 
