@@ -3454,6 +3454,33 @@ def test_pygmt_draws_grids_of_any_type(tmp_path, dtype):
     assert is_yellow.mean() > 0.01 and is_purple.mean() > 0.9
 
 
+@pytest.mark.parametrize(
+    "lons, lats, shape",
+    [((-180, 181), (-90, 91), 2.0), ((20, 61), (-30, 31), 2 / 3), ((150, 211), (0, 31), 2.0)],
+)  # fmt: skip
+def test_pygmt_draws_a_grid_first(tmp_path, capfd, lons, lats, shape):
+    """With no map yet, it has the region of the grid. GMT took that of an earlier command."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    lons, lats = np.arange(*lons, 1.0), np.arange(*lats, 1.0)
+    figure, other = pygmt.Figure(), pygmt.Figure()
+    other.basemap(region="d", projection="X5c/3c", frame="+gred")
+    points = np.arange(5.0)
+    pygmt.blockmean(x=points, y=points, z=points, region=[0, 10, 0, 10], spacing=1)
+    raster = gplately.Raster(np.add.outer(lats, lons), lons=lons, lats=lats)
+    PygmtPlotEngine().plot_grid(figure, raster, cmap="turbo")
+    np.testing.assert_allclose(figure.region, (lons[0], lons[-1], lats[0], lats[-1]))
+    filename = str(tmp_path / "map.png")
+    figure.savefig(filename, dpi=50, crop=True)
+    height, width, _ = matplotlib.image.imread(filename).shape
+    assert width / height == pytest.approx(shape, rel=0.03)
+    assert max(width, height) == pytest.approx(15.0 / 2.54 * 50, abs=4)
+    # (GMT's error that there is no map.)
+    assert "ERROR" not in "".join(capfd.readouterr())
+
+
 def test_pygmt_draws_a_grid_with_a_temporary_folder_not_in_ascii(tmp_path, monkeypatch):
     """GMT has grids as temporary files, but netCDF can't write one there on Windows."""
     import tempfile

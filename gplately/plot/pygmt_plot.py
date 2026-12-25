@@ -15,6 +15,7 @@
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 import logging, os, tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -59,17 +60,28 @@ def _ensure_pygmt():
     return pygmt
 
 
-def _is_across_the_map_edge(fig, lons):
-    """Whether a grid with these longitudes is on both sides of a PyGMT map of the whole globe,
-    such as one from 170 to 200 on a map from -180 to 180.
+def _region_of_map(fig):
+    """The west, east, south and north of the map on a PyGMT figure, or None if there is none."""
+    # GMT says that there is none, as an error. Have it not, but only for this figure: settings
+    # are those of the active one, so it has to be that first.
+    quiet: Any = nullcontext()
+    if pygmt is not None and hasattr(fig, "_activate_figure"):
+        fig._activate_figure()
+        quiet = pygmt.config(GMT_VERBOSE="quiet")
+    with quiet:
+        try:
+            return tuple(float(edge) for edge in fig.region)
+        except Exception:
+            return None
+
+
+def _is_across_the_edge(lons, west, east):
+    """Whether a grid with these longitudes is on both sides of a map of the whole globe, such as
+    one from 170 to 200 on a map from -180 to 180.
 
     Not a grid that goes all the way round, if that is a whole number of its columns: the edge of
     the map is then nowhere special in it."""
-    try:
-        west, east = (float(edge) for edge in fig.region[:2])
-    except Exception:
-        return False  # there is no map yet
-    if len(lons) < 2 or east - west < 360.0 - 1e-6:
+    if east - west < 360.0 - 1e-6:
         return False
     spacing = (lons[-1] - lons[0]) / (len(lons) - 1)
     columns = 360.0 / spacing
@@ -404,7 +416,16 @@ class PygmtPlotEngine(PlotEngine):
                     shading = data.copy(data=resampled)
             grdimage_kwargs["shading"] = shading
 
-        if _is_across_the_map_edge(ax_or_fig, data.coords["lon"].values):
+        lons, lats = (data.coords[name].values.astype(float) for name in ("lon", "lat"))
+        region = _region_of_map(ax_or_fig)
+        if region is None:
+            # The map that GMT makes for a grid if there is none, which is no more than 15 cm
+            # either way. (It can take the region of another command for that of the grid.)
+            region = (lons[0], lons[-1], np.min(lats), np.max(lats))
+            shape = (region[1] - region[0]) / (region[3] - region[2])
+            grdimage_kwargs["region"] = region
+            grdimage_kwargs["projection"] = f"Q{15.0 * min(shape, 1.0)}c"
+        if _is_across_the_edge(lons, *region[:2]):
             # Have GMT project the grid, which puts it on both sides. It does so anyway, but in
             # cylindrical equidistant projections: there, it stretches such a grid over the map.
             grdimage_kwargs["dpi"] = 300
