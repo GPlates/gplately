@@ -80,8 +80,11 @@ def _columns_either_side_of_the_map_edge(fig, data):
     if lons.size < 2 or east - west < 360.0 - 1e-6:
         return [all_columns]
     spacing = (lons[-1] - lons[0]) / (lons.size - 1)
-    if lons[-1] - lons[0] >= 360.0 - 1.01 * spacing:
-        return [all_columns]
+    goes_round = lons[-1] - lons[0] >= 360.0 - 1.01 * spacing
+    if goes_round and abs(360.0 / spacing - round(360.0 / spacing)) < 1e-3:
+        return [
+            all_columns
+        ]  # (GMT only takes it to, with a whole number of columns in 360)
 
     # The turn of the map that the first column is in, and where that ends.
     shift = -360.0 * np.floor((lons[0] - west) / 360.0 + 1e-9)
@@ -130,7 +133,12 @@ def _colours_of_all(data, cmap):
     assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
     with tempfile.TemporaryDirectory() as folder:
         cpt = Path(folder) / "all.cpt"
-        pygmt.makecpt(cmap=cmap, series=[values.min(), values.max()], output=str(cpt))
+        pygmt.makecpt(
+            cmap=cmap,
+            series=[values.min(), values.max()],
+            output=str(cpt),
+            verbose="quiet",
+        )
         if not cpt.exists():
             yield cmap
             return
