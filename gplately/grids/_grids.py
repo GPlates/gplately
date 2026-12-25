@@ -442,6 +442,8 @@ def _rounded_by_netcdf(value, dtype, attributes):
     prefix, suffix = "_Quantize", "NumberOfSignificantDigits"
     for name, digits in attributes.items():
         if name.startswith(prefix) and name.endswith(suffix):
+            if not _is_rounded_by_netcdf(dtype, digits):
+                return []  # (or by too little to matter)
             try:
                 # (In memory: nothing is written to disk.)
                 with netCDF4.Dataset("rounded.nc", "w", diskless=True) as cdf:
@@ -731,7 +733,8 @@ def write_netcdf_grid(
 
         If ``None`` is specified then a default fill value is used, as follows:
 
-        * If ``significant_digits`` is NOT specified and the grid data type is floating-point then the default is `np.nan`.
+        * If ``significant_digits`` is NOT specified (or is more than the grid data type has) and the grid data type is
+          floating-point then the default is `np.nan`.
           This essentially means that `np.nan` is only used (as the default) when *losslessly* compressing *floating-point* data.
           This is because *lossy* compression with a NaN fill value appears to *not* always mask out NaN regions.
         * In all other cases the default is determined by `netCDF` based on the grid type.
@@ -861,13 +864,7 @@ def write_netcdf_grid(
         crso.spatial_ref = """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]"""
 
         # add more keyword arguments for quantizing data
-        # (netCDF only does so for floating-point data: integers keep all of theirs. And it is an
-        # error to ask for more digits than there are.)
-        is_lossy = (
-            bool(significant_digits)
-            and np.issubdtype(grid.dtype, np.floating)
-            and int(significant_digits) <= np.finfo(grid.dtype).precision
-        )
+        is_lossy = _is_rounded_by_netcdf(grid.dtype, significant_digits)
         if is_lossy:
             data_kwds["significant_digits"] = int(significant_digits)
             data_kwds["quantize_mode"] = "GranularBitRound"
@@ -887,9 +884,7 @@ def write_netcdf_grid(
 
         if fill_value is None:
             # The fill value was not specified, so we'll set it to the default.
-            fill_value = default_netcdf_fill_value(
-                grid, significant_digits if is_lossy else None
-            )
+            fill_value = default_netcdf_fill_value(grid, significant_digits)
             if fill_value is None:
                 raise ValueError(
                     "Grid type does not have a default fill value (according to netCDF4)"
@@ -965,6 +960,18 @@ def write_netcdf_grid(
         cdf_data[:, :] = grid
 
 
+def _is_rounded_by_netcdf(dtype, significant_digits):
+    """Whether netCDF rounds data of this type that is written with ``significant_digits``.
+
+    It only does so for floating-point data: integers keep all of their digits. And it is an error
+    to ask for more than there are, so such data is written as it is."""
+    return (
+        bool(significant_digits)
+        and np.issubdtype(dtype, np.floating)
+        and int(significant_digits) <= np.finfo(dtype).precision
+    )
+
+
 def default_netcdf_fill_value(grid, significant_digits=None):
     """Return the default fill value that would be used when calling ``write_netcdf_grid`` with ``fill_value=None``.
 
@@ -973,7 +980,8 @@ def default_netcdf_fill_value(grid, significant_digits=None):
     This is useful when you need to set some values in ``grid`` to a fill value (eg, masking out continents from a seafloor age grid)
     before writing out the grid with ``write_netcdf_grid``.
 
-    If ``significant_digits`` is NOT specified (ie, None) and the grid data type is floating-point then the default is `np.nan`.
+    If ``significant_digits`` is NOT specified (ie, None), or is more than the grid data type has (6 for 32-bit, 15 for 64-bit),
+    and the grid data type is floating-point then the default is `np.nan`.
     This essentially means that `np.nan` is only used (as the default) when *losslessly* compressing *floating-point* data.
     This is because *lossy* compression with a NaN fill value appears to *not* always mask out NaN regions.
 
@@ -997,7 +1005,9 @@ def default_netcdf_fill_value(grid, significant_digits=None):
     """
     # If we're NOT using *lossy* compression and the grid type is floating-point
     # then set the fill value to np.nan.
-    if significant_digits is None and np.issubdtype(grid.dtype, np.floating):
+    if np.issubdtype(grid.dtype, np.floating) and not _is_rounded_by_netcdf(
+        grid.dtype, significant_digits
+    ):
         return np.nan
 
     # When using *lossy* compression, we can't seem to use NaN as a fill value
