@@ -717,7 +717,8 @@ def write_netcdf_grid(
     significant_digits : int, optional
         Optionally applies lossy data compression up to a specified number of significant digits.
         This significantly reduces file size, but make sure the required precision is preserved in the
-        saved netcdf file. It has no effect on a grid of integers.
+        saved netcdf file. It has no effect on a grid of integers, or if it is more than the digits
+        that the grid has: 6 for 32-bit floating-point, and 15 for 64-bit.
 
     fill_value : scalar or False or None, default=None
         Value used to fill in missing data.
@@ -860,8 +861,13 @@ def write_netcdf_grid(
         crso.spatial_ref = """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]"""
 
         # add more keyword arguments for quantizing data
-        # (netCDF only does so for floating-point data: integers keep all of theirs.)
-        is_lossy = bool(significant_digits) and np.issubdtype(grid.dtype, np.floating)
+        # (netCDF only does so for floating-point data: integers keep all of theirs. And it is an
+        # error to ask for more digits than there are.)
+        is_lossy = (
+            bool(significant_digits)
+            and np.issubdtype(grid.dtype, np.floating)
+            and int(significant_digits) <= np.finfo(grid.dtype).precision
+        )
         if is_lossy:
             data_kwds["significant_digits"] = int(significant_digits)
             data_kwds["quantize_mode"] = "GranularBitRound"
@@ -881,7 +887,9 @@ def write_netcdf_grid(
 
         if fill_value is None:
             # The fill value was not specified, so we'll set it to the default.
-            fill_value = default_netcdf_fill_value(grid, significant_digits)
+            fill_value = default_netcdf_fill_value(
+                grid, significant_digits if is_lossy else None
+            )
             if fill_value is None:
                 raise ValueError(
                     "Grid type does not have a default fill value (according to netCDF4)"

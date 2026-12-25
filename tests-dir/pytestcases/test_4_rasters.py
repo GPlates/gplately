@@ -1496,7 +1496,7 @@ def test_missing_values_survive_lossy_compression(tmp_path, fill_value, dtype, m
 
 
 @pytest.mark.parametrize("missing_value", [-9999.0, 1e35, 1e20, -1e30, -11000.0])
-@pytest.mark.parametrize("digits", [2, 3, 7])
+@pytest.mark.parametrize("digits", [2, 3, 6])
 def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits):
     """It wrote only a ``missing_value`` attribute, so lossy compression rounded the missing
     values with the rest."""
@@ -1521,6 +1521,18 @@ def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits)
         np.testing.assert_array_equal(
             np.isnan(np.asarray(saved)), data == missing_value
         )
+
+
+@pytest.mark.parametrize("dtype, digits", [("f4", 7), ("f4", 20), ("f8", 16)])
+def test_more_significant_digits_than_a_grid_has(tmp_path, dtype, digits):
+    """It was an error of netCDF. (For the first, only of recent versions.)"""
+    grid = np.random.default_rng(0).normal(size=(19, 37)).astype(dtype)
+    grid[3, 4] = np.nan
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(filename, grid, significant_digits=digits)
+    saved = gplately.read_netcdf_grid(filename)
+    assert saved.dtype == grid.dtype
+    np.testing.assert_array_equal(saved, grid)
 
 
 def _write_as_gplately_2_0(filename, stored, actual_range, mode="GranularBitRound"):
@@ -1640,9 +1652,10 @@ def test_grids_resampled_as_they_are_read_keep_their_data_type(tmp_path, dtype):
 
     lons, lats = np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0)
     values = np.random.default_rng(0).integers(0, 2 if dtype == "i1" else 100, (19, 37))
+    fill_value = -127 if dtype == "i1" else None  # (bytes have no default one)
     for missing in (False, values == 1):
         filename = _write_grid_with_fill_value(
-            tmp_path / "grid.nc", lons, lats, values, missing, None, dtype=dtype
+            tmp_path / "grid.nc", lons, lats, values, missing, fill_value, dtype=dtype
         )
         expected = gplately.read_netcdf_grid(filename).dtype
         if missing is not False and not np.issubdtype(expected, np.floating):
