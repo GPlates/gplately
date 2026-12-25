@@ -25,9 +25,9 @@ import numpy as np
 
 
 def _rotation_matrix(rotation):
-    lat, lon, angle = rotation.get_lat_lon_euler_pole_and_angle_degrees()
     from scipy.spatial.transform import Rotation
 
+    lat, lon, angle = rotation.get_lat_lon_euler_pole_and_angle_degrees()
     lat, lon = np.radians(lat), np.radians(lon)
     axis = np.array([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     return Rotation.from_rotvec(np.radians(angle) * axis).as_matrix()
@@ -94,9 +94,9 @@ def widest_gap(is_used):
 
 def nodes_within(lons, lats, window):
     """The nodes that continue those of a raster with these `lons` and `lats` (they are a whole
-    number of its cells away, and in the same order), and are in a window: its west, east, south
-    and north edges. All longitudes, if the window or the raster goes all the way round.
-    """
+    number of its cells away, on the turn of its longitudes that is nearest, and in the same
+    order), and are in a window: its west, east, south and north edges. All longitudes, if the
+    window or the raster goes all the way round."""
     west, east, south, north = window
     new_lats = _between(lats, max(south, -90.0), min(north, 90.0))
     if east - west < 360.0 - 1e-6 and not goes_all_the_way_round(lons):

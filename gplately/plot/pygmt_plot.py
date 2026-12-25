@@ -15,7 +15,6 @@
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 import logging, os, tempfile
-from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -60,92 +59,25 @@ def _ensure_pygmt():
     return pygmt
 
 
-def _columns_either_side_of_the_map_edge(fig, data):
-    """How to draw a grid on a PyGMT figure: a list of functions, each of which takes the grid (or
-    its shading) and returns the part of it to draw.
+def _is_across_the_map_edge(fig, lons):
+    """Whether a grid with these longitudes is on both sides of a PyGMT map of the whole globe,
+    such as one from 170 to 200 on a map from -180 to 180.
 
-    There is one, that returns all of it, unless the grid is regional and goes across the west and
-    east edges of the map (such as the dateline). GMT draws such a grid all over the globe in some
-    projections (cylindrical equidistant ones), so there is one for each side.
-    """
-
-    def all_columns(grid):
-        return grid
-
-    lons = np.asarray(data.coords["lon"].values, dtype=float)
+    Not a grid that goes all the way round, if that is a whole number of its columns: the edge of
+    the map is then nowhere special in it."""
     try:
         west, east = (float(edge) for edge in fig.region[:2])
     except Exception:
-        return [all_columns]  # there is no map yet
-    if lons.size < 2 or east - west < 360.0 - 1e-6:
-        return [all_columns]
-    spacing = (lons[-1] - lons[0]) / (lons.size - 1)
-    goes_round = lons[-1] - lons[0] >= 360.0 - 1.01 * spacing
-    if goes_round and abs(360.0 / spacing - round(360.0 / spacing)) < 1e-3:
-        return [
-            all_columns
-        ]  # (GMT only takes it to, with a whole number of columns in 360)
-
-    # The turn of the map that the first column is in, and where that ends.
-    shift = -360.0 * np.floor((lons[0] - west) / 360.0 + 1e-9)
-    edge = west + 360.0 - shift
-    if lons[-1] <= edge + 1e-6 * spacing:
-        return [all_columns]
-
-    # Each side goes exactly to the edge, or GMT takes it to go across it. So if no column is
-    # there, take narrower ones that have one there: half as wide, for a pixel-registered grid.
-    beyond = np.mod((edge - lons[0]) / spacing, 1.0)
-    if min(beyond, 1.0 - beyond) < 1e-3:
-        step, margin = spacing, 0.0
-    else:
-        step, margin = spacing / (2 if abs(beyond - 0.5) < 1e-3 else 4), 0.5 * spacing
-    before = max(int(np.floor((edge - lons[0] + margin) / step + 1e-6)), 1)
-    after = max(int(np.floor((lons[-1] + margin - edge) / step + 1e-6)), 1)
-
-    def side(columns, shift):
-        def select(grid):
-            part = grid.sel(lon=columns, method="nearest")
-            part = part.assign_coords(lon=columns + shift)
-            part.gmt.gtype = 1  # geographic
-            return part
-
-        return select
-
-    return [
-        side(edge + step * np.arange(-before, 1), shift),
-        side(edge + step * np.arange(after + 1), shift - 360.0),
-    ]
-
-
-@contextmanager
-def _colours_of_all(data, cmap):
-    """A colour map to draw a grid a part at a time with. Given the name of one, GMT stretches it
-    over the values of what it draws, and so differently for each part: this is a (temporary)
-    file with it stretched over those of all of the grid.
-
-    Those that GMT does not stretch are as they were: files, lists of colours, and those for
-    categories."""
-    values = data.values[np.isfinite(data.values)]
-    is_stretched = not (cmap.endswith(".cpt") or "," in cmap or os.path.isfile(cmap))
-    if not is_stretched or values.size == 0 or values.min() == values.max():
-        yield cmap
-        return
-    assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
-    with tempfile.TemporaryDirectory() as folder:
-        cpt = Path(folder) / "all.cpt"
-        pygmt.makecpt(
-            cmap=cmap,
-            series=[values.min(), values.max()],
-            output=str(cpt),
-            verbose="quiet",
-        )
-        if not cpt.exists():
-            yield cmap
-            return
-        # What GMT starts those that it stretches with: a colour bar then has a label every so
-        # often, and not one at each of the colours.
-        cpt.write_text("# ENABLE_B_OPTION\n" + cpt.read_text())
-        yield str(cpt)
+        return False  # there is no map yet
+    if len(lons) < 2 or east - west < 360.0 - 1e-6:
+        return False
+    spacing = (lons[-1] - lons[0]) / (len(lons) - 1)
+    columns = 360.0 / spacing
+    if len(lons) > columns - 1e-3 and abs(columns - round(columns)) < 1e-3:
+        return False
+    # Out to the edges of its cells, from where the turn of the map that it starts in does.
+    from_west = np.mod(lons[0] - 0.5 * spacing - west + 1e-6, 360.0)
+    return bool(from_west + len(lons) * spacing > 360.0 + 2e-6)
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -395,7 +327,9 @@ class PygmtPlotEngine(PlotEngine):
         cmap : str
             A built-in GMT colormaps name or a CPT file path.
         nan_transparent : bool
-            If True, NaN values in the grid will be plotted as transparent.
+            If True, NaN values in the grid will be plotted as transparent. Otherwise they have the
+            colour that the colour map has for them, and so can the parts of the map beside a
+            regional grid that is across its edge (or, in most projections, any regional grid).
         shading : bool, str, or grid-like, optional
             Apply illumination/hillshading to the grid image. Accepted values are:
 
@@ -428,6 +362,8 @@ class PygmtPlotEngine(PlotEngine):
                 raise FileNotFoundError(f"The CPT file '{cmap}' does not exist.")
 
         data = to_geographic_data_array(data)
+        if min(data.shape) < 2:
+            raise ValueError("PyGMT cannot draw a grid of a single row or column.")
         grdimage_kwargs: dict[str, Any] = dict(
             grid=data,
             cmap=cmap,
@@ -465,27 +401,26 @@ class PygmtPlotEngine(PlotEngine):
                             for end in (0, -1)
                         ),
                     )
-                    shading = xr.DataArray(
-                        data=resampled,
-                        dims=("lat", "lon"),
-                        coords={
-                            "lat": data.coords["lat"].values,
-                            "lon": data.coords["lon"].values,
-                        },
-                        name="z",
-                    )
+                    shading = data.copy(data=resampled)
             grdimage_kwargs["shading"] = shading
 
-        sides = _columns_either_side_of_the_map_edge(ax_or_fig, data)
-        with (
-            _colours_of_all(data, cmap) if len(sides) > 1 else nullcontext(cmap)
-        ) as cpt:
-            for columns in sides:
-                part: dict[str, Any] = dict(grdimage_kwargs, cmap=cpt)
-                for name in ("grid", "shading"):
-                    if isinstance(part.get(name), xr.DataArray):
-                        part[name] = columns(part[name])
-                ax_or_fig.grdimage(**part)
+        if _is_across_the_map_edge(ax_or_fig, data.coords["lon"].values):
+            # Have GMT project the grid, which puts it on both sides. It does so anyway, but in
+            # cylindrical equidistant projections: there, it stretches such a grid over the map.
+            grdimage_kwargs["dpi"] = 300
+
+        # As files, since GMT 6.5 misplaces some grids that it has from memory: the west of a
+        # global one on 0 to 360, unless its first column is there again at the end.
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("grid", "shading"):
+                grid_or_shading = grdimage_kwargs.get(name)
+                # (On Windows, neither netCDF nor GMT takes a path that is not in ASCII.)
+                if isinstance(grid_or_shading, xr.DataArray) and folder.isascii():
+                    filename = str(Path(folder) / f"{name}.nc")
+                    # (GMT has all grids in 32 bits. It can't read integers of 64 bits.)
+                    grid_or_shading.rename("z").astype("float32").to_netcdf(filename)
+                    grdimage_kwargs[name] = filename
+            ax_or_fig.grdimage(**grdimage_kwargs)
 
     def plot_plate_motion_vectors(
         self,
