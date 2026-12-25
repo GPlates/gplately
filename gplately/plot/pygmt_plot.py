@@ -70,26 +70,68 @@ def _region_of_map(fig):
         quiet = pygmt.config(GMT_VERBOSE="quiet")
     with quiet:
         try:
-            return tuple(float(edge) for edge in fig.region)
+            region = fig.region
         except Exception:
             return None
+        # In a subplot or an inset, that is not the region of its map. GMT knows it.
+        try:
+            assert pygmt is not None
+            with pygmt.clib.Session() as session, pygmt.helpers.GMTTempFile() as file:
+                session.call_module("mapproject", ["-WR", f"->{file.name}"])
+                edges = file.read().strip().removeprefix("-R").split("/")
+            if len(edges) == 4:
+                region = [float(edge) for edge in edges]
+        except Exception:
+            pass
+    return tuple(float(edge) for edge in region)
 
 
 def _is_across_the_edge(lons, west, east):
-    """Whether a grid with these longitudes is on both sides of a map of the whole globe, such as
-    one from 170 to 200 on a map from -180 to 180.
+    """Whether a grid with these longitudes has nodes on both sides of a map of the whole globe,
+    such as one from 170 to 200 on a map from -180 to 180.
 
     Not a grid that goes all the way round, if that is a whole number of its columns: the edge of
     the map is then nowhere special in it."""
     if east - west < 360.0 - 1e-6:
         return False
-    spacing = (lons[-1] - lons[0]) / (len(lons) - 1)
+    width = lons[-1] - lons[0]
+    spacing = width / (len(lons) - 1)
     columns = 360.0 / spacing
     if len(lons) > columns - 1e-3 and abs(columns - round(columns)) < 1e-3:
         return False
-    # Out to the edges of its cells, from where the turn of the map that it starts in does.
-    from_west = np.mod(lons[0] - 0.5 * spacing - west + 1e-6, 360.0)
-    return bool(from_west + len(lons) * spacing > 360.0 + 2e-6)
+    rounding = 1e-3 * spacing
+    # (From where the turn of the map that it starts in does.)
+    return bool(
+        np.mod(lons[0] - west + rounding, 360.0) + width > 360.0 + 2.0 * rounding
+    )
+
+
+def _write_for_gmt(grid, filename):
+    """Write a grid as a file that GMT takes as it is.
+
+    That is only its values and its two coordinates. GMT believes the attributes that they might
+    have from another file, such as the range of a grid that this is a part of.
+
+    And without a range, it takes a grid to be pixel-registered, so a cell wider than it is, if
+    its first step is any more than the average. Rounding is enough for that (at a spacing of 5
+    minutes, say). So if the coordinates are evenly spaced, they are made exactly so, but for the
+    first step: that is less by a billionth."""
+    coords = {}
+    for name, units in (("lat", "degrees_north"), ("lon", "degrees_east")):
+        nodes = grid.coords[name].values.astype(float)
+        even = np.linspace(nodes[0], nodes[-1], len(nodes))
+        spacing = even[1] - even[0]
+        if np.abs(nodes - even).max() < 1e-2 * abs(spacing):
+            nodes = even
+            if len(nodes) > 2:
+                nodes[1] -= 1e-9 * spacing
+        coords[name] = (name, nodes, {"units": units})
+    xr.DataArray(
+        grid.transpose("lat", "lon").values,
+        coords=coords,
+        dims=("lat", "lon"),
+        name="z",
+    ).to_netcdf(filename)
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -433,14 +475,20 @@ class PygmtPlotEngine(PlotEngine):
         # As files, since GMT 6.5 misplaces some grids that it has from memory: the west of a
         # global one on 0 to 360, unless its first column is there again at the end.
         with tempfile.TemporaryDirectory() as folder:
+            # (On Windows, neither netCDF nor GMT takes a path that is not in ASCII. And these
+            # mean something in the names that GMT is given.)
+            is_path_for_gmt = folder.isascii() and not set("+=?'") & set(folder)
             for name in ("grid", "shading"):
                 grid_or_shading = grdimage_kwargs.get(name)
-                # (On Windows, neither netCDF nor GMT takes a path that is not in ASCII.)
-                if isinstance(grid_or_shading, xr.DataArray) and folder.isascii():
-                    filename = str(Path(folder) / f"{name}.nc")
-                    # (GMT has all grids in 32 bits. It can't read integers of 64 bits.)
-                    grid_or_shading.rename("z").astype("float32").to_netcdf(filename)
-                    grdimage_kwargs[name] = filename
+                if isinstance(grid_or_shading, xr.DataArray):
+                    # (GMT has all grids in 32 bits.)
+                    grid_or_shading = grid_or_shading.astype("float32")
+                    grid_or_shading.gmt.gtype = 1  # geographic
+                    if is_path_for_gmt:
+                        filename = str(Path(folder) / f"{name}.nc")
+                        _write_for_gmt(grid_or_shading, filename)
+                        grid_or_shading = filename
+                    grdimage_kwargs[name] = grid_or_shading
             ax_or_fig.grdimage(**grdimage_kwargs)
 
     def plot_plate_motion_vectors(

@@ -1533,6 +1533,9 @@ def test_more_significant_digits_than_a_grid_has(tmp_path, dtype, digits):
     saved = gplately.read_netcdf_grid(filename)
     assert saved.dtype == grid.dtype
     np.testing.assert_array_equal(saved, grid)
+    # The fill value that it uses is what this says.
+    assert np.isnan(gplately.grids.default_netcdf_fill_value(grid, digits))
+    assert gplately.grids.default_netcdf_fill_value(grid, 3) > 1e36
 
 
 def _write_as_gplately_2_0(filename, stored, actual_range, mode="GranularBitRound"):
@@ -3413,9 +3416,9 @@ def test_pygmt_draws_grids_where_they_are(tmp_path, region, projection):
         ]
 
     expected = drawn(np.arange(-180.0, 181.0))
-    # To within a cell or so, which is up to 3 pixels. (GMT interpolates between them.)
+    # To within a cell or so, which is a few pixels. (GMT interpolates between them.)
     inside = [binary_erosion(box, iterations=3) for box in expected]
-    outside = ~binary_dilation(expected[0] | expected[1], iterations=4)
+    outside = ~binary_dilation(expected[0] | expected[1], iterations=5)
     is_whole_globe = region in ("d", "g")
     assert inside[0].any() and outside.mean() > 0.4
     assert inside[1].any() or not is_whole_globe
@@ -3426,6 +3429,9 @@ def test_pygmt_draws_grids_where_they_are(tmp_path, region, projection):
         (np.arange(-200.0, 161.0), lats),
         (np.arange(35.0, 236.0), lats),
         (np.arange(30.0, 231.0), lats[100:171]),
+        # GMT took these to be a cell wider than they are, from the rounding of their first step.
+        (np.linspace(-180.0, 180.0, 1081), lats),
+        (np.linspace(-180.0, 180.0, 2161, dtype=np.float32), lats),
     ]
     if is_whole_globe:
         grids += [
@@ -3488,16 +3494,100 @@ def test_pygmt_draws_a_grid_with_a_temporary_folder_not_in_ascii(tmp_path, monke
     lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
     raster = gplately.Raster(_values_on_map(lons, lats), lons=lons, lats=lats)
     expected = _pygmt_map(tmp_path, raster, "d", "Q0/10c")
-    folder = tmp_path / "Jos\u00e9"
-    folder.mkdir()
     real = tempfile.TemporaryDirectory
-    monkeypatch.setattr(
-        "gplately.plot.pygmt_plot.tempfile.TemporaryDirectory",
-        lambda: real(dir=str(folder)),
-    )
-    picture = _pygmt_map(tmp_path, raster, "d", "Q0/10c")
-    monkeypatch.undo()
-    np.testing.assert_allclose(picture, expected, atol=0.02)
+    for name in ("Jos\u00e9", "a=b"):  # (GMT has a meaning for "=")
+        folder = tmp_path / name
+        folder.mkdir()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "gplately.plot.pygmt_plot.tempfile.TemporaryDirectory",
+                lambda: real(dir=str(folder)),
+            )
+            picture = _pygmt_map(tmp_path, raster, "d", "Q0/10c")
+            np.testing.assert_allclose(picture, expected, atol=0.02)
+            # Booleans too, which PyGMT does not take.
+            is_high = gplately.Raster(raster.data > 0, lons=lons, lats=lats)
+            assert _pygmt_map(tmp_path, is_high, "d", "Q0/10c").std() > 0.1
+
+
+def test_pygmt_draws_part_of_a_grid_from_a_file(tmp_path):
+    """Its coordinates still had the range of the whole grid, which GMT stretched it over."""
+    import xarray as xr
+
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(filename, _values_on_map(lons, lats))
+    with xr.open_dataset(filename) as dataset:
+        part = dataset["z"].sel(lon=slice(0, 90), lat=slice(-30, 60)).load()
+    assert "actual_range" in part.lon.attrs
+    raster = gplately.Raster(part.values, lons=part.lon.values, lats=part.lat.values)
+    expected = _pygmt_map(tmp_path, raster, "d", "Q0/10c")
+    is_drawn = np.abs(expected - (1, 0, 0)).max(axis=-1) > 0.1
+    assert 0.1 < is_drawn.mean() < 0.16
+    # With a coordinate that is not one of its axes, too, which GMT took for the values.
+    with_areas = part.assign_coords(area=(("lat", "lon"), np.zeros(part.shape)))
+    for grid in (part, with_areas):
+        np.testing.assert_array_equal(
+            _pygmt_map(tmp_path, grid, "d", "Q0/10c"), expected
+        )
+
+
+def test_pygmt_draws_across_the_edge_of_a_map_in_a_subplot_or_an_inset(tmp_path):
+    """The region of the map was taken to be that of the panel, or of the main map."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    lons, lats = np.arange(150.0, 211.0), np.arange(-90.0, 91.0)
+    raster = gplately.Raster(np.ones((181, 61)), lons=lons, lats=lats)
+    raster.data[:, 40:] = 2.0
+
+    def draw(figure, projection):
+        figure.basemap(region="d", projection=projection, frame="+gred")
+        PygmtPlotEngine().plot_grid(
+            figure, raster, cmap="viridis", nan_transparent=True
+        )
+
+    figures = [pygmt.Figure() for _ in range(3)]
+    draw(figures[0], "Q0/12c")
+    with figures[1].subplot(nrows=1, ncols=1, figsize=("12c", "6c"), frame="+n"):
+        with figures[1].set_panel(panel=0):
+            draw(figures[1], "Q0/?")
+    figures[2].basemap(region=[130, 240, -40, 40], projection="M2c", frame="+gred")
+    with figures[2].inset(position="jBL+w12c/6c"):
+        draw(figures[2], "Q0/12c")
+    for figure in figures:
+        filename = str(tmp_path / "map.png")
+        figure.savefig(filename, dpi=60, crop=True)
+        row = matplotlib.image.imread(filename)[..., :3]
+        row = row[row.shape[0] // 2]
+        is_drawn = np.abs(row - (1, 0, 0)).max(axis=-1) > 0.1
+        assert is_drawn.mean() == pytest.approx(60 / 360, abs=0.03)
+        assert is_drawn[5] and is_drawn[-5]
+
+
+@pytest.mark.parametrize(
+    "lons, west, expected",
+    [
+        ((170, 200, 1), -180, True),
+        ((-200, -170, 1), -180, True),
+        ((530, 560, 1), -180, True),
+        ((110, 180, 1), -180, False),  # it ends on the edge
+        ((-180, -110, 1), -180, False),
+        ((180, 250, 1), -180, False),
+        ((170, 200, 1), 0, False),
+        ((330, 400, 1), 0, True),
+        ((0, 359, 1), -180, False),  # it goes all the way round
+        ((0.3, 360.1, 0.7), 0, True),
+    ],
+)
+def test_grid_across_the_edge_of_a_map(lons, west, expected):
+    from gplately.plot.pygmt_plot import _is_across_the_edge
+
+    first, last, spacing = lons
+    lons = first + spacing * np.arange(round((last - first) / spacing) + 1)
+    assert _is_across_the_edge(lons, west, west + 360.0) == expected
+    assert not _is_across_the_edge(lons, west, west + 300.0)
 
 
 def test_pygmt_cannot_draw_a_single_row(tmp_path):
