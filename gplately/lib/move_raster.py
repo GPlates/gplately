@@ -100,7 +100,11 @@ def nodes_within(lons, lats, window):
     west, east, south, north = window
     new_lats = _between(lats, max(south, -90.0), min(north, 90.0))
     if east - west < 360.0 - 1e-6 and not goes_all_the_way_round(lons):
-        new_lons = _between(lons, west, east)
+        # (From the turn of `lons` that is nearest to the window: those of another are not a whole
+        # number of cells away, if the spacing does not divide 360 degrees.)
+        middle = 0.5 * (np.min(lons) + np.max(lons))
+        turns = np.round((0.5 * (west + east) - middle) / 360.0)
+        new_lons = _between(lons + 360.0 * turns, west, east)
         if len(new_lons) == 0 or not goes_all_the_way_round(new_lons, spacing_of(lons)):
             return new_lons, new_lats
     new_lons = _all_longitudes(lons, spacing_of(lons))

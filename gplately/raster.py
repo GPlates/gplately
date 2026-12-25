@@ -29,7 +29,6 @@ from typing import List, Tuple, Union, cast, overload, Literal
 import matplotlib.pyplot as plt
 import pandas as pd
 import numpy as np
-import shapely
 import xarray as xr
 import pygplates
 from pygplates import (
@@ -42,6 +41,8 @@ from cartopy.crs import PlateCarree as _PlateCarree
 from cartopy.mpl.geoaxes import GeoAxes as _GeoAxes
 from rasterio.features import rasterize as _rasterize
 from rasterio.transform import from_bounds as _from_bounds
+from shapely.geometry import box as _box
+from shapely.prepared import prep as _prepared
 from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
@@ -2397,11 +2398,12 @@ class Raster(object):
         shapes = pygplates_to_shapely(
             list(polygons), central_meridian=middle - turns, tessellate_degrees=0.1
         )
-        rectangle = shapely.box(
-            west - turns - 0.1, south - 0.1, east - turns + 0.1, north + 0.1
+        rectangle = _prepared(
+            _box(west - turns - 0.1, south - 0.1, east - turns + 0.1, north + 0.1)
         )
-        shapely.prepare(rectangle)
-        return np.flatnonzero(shapely.intersects(rectangle, shapes))
+        return [
+            index for index, shape in enumerate(shapes) if rectangle.intersects(shape)
+        ]
 
     @staticmethod
     def _blocks_with_parts(window, num_parts, moved_polygons, part_of_polygon):

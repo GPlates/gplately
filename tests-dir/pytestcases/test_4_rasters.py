@@ -3060,6 +3060,37 @@ def test_regional_raster_with_a_spacing_that_does_not_divide_360(
             assert area == pytest.approx(expected, rel=0.05)
 
 
+@pytest.mark.parametrize("spacing", [0.7, 0.5])
+@pytest.mark.parametrize("west", [200.0, -160.0, 10.0])
+def test_regional_raster_that_does_not_move_keeps_its_nodes(west, spacing):
+    """They were up to half a cell out, on 0 to 360 and at a spacing that does not divide it."""
+    lons = west + spacing * np.arange(60)
+    model = _one_plate_model(
+        pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), (90, 0), 0.0
+    )
+    raster = _wave_raster(lons, np.arange(-10.0, 11.0), model)
+    models = (model.rotation_model, model.rotation_model)
+    still = raster.rotate_reference_frames(50, *models, non_reference_plate=1)
+    np.testing.assert_allclose(still.lons, lons, atol=1e-9)
+    np.testing.assert_array_equal(still.lats, raster.lats)
+    np.testing.assert_array_equal(still.data, raster.data)
+
+
+def test_reconstruct_a_regional_raster_that_goes_between_two_nodes(
+    gplately_plate_reconstruction_object,
+):
+    """There is no node at all where it might have gone."""
+    raster = _wave_raster(
+        np.array([-110.0, -90.0]),
+        np.array([-38.0, -18.0]),
+        gplately_plate_reconstruction_object,
+    )
+    moved = raster.reconstruct(100)
+    assert np.isnan(moved.data).all()
+    np.testing.assert_array_equal(moved.lons, raster.lons)
+    np.testing.assert_array_equal(moved.lats, raster.lats)
+
+
 def test_polygons_with_none_of_a_regional_raster_do_not_hide_it():
     """Where polygons overlap once they have moved, the last one has the node."""
     polygons = []
@@ -3368,6 +3399,41 @@ def test_pygmt_draws_both_sides_of_the_map_edge_in_the_same_colours(tmp_path):
         colours.append(image[image.shape[0] // 2, columns])
     # The same whether the map is cut there or not.
     np.testing.assert_allclose(colours[0], colours[1], atol=0.05)
+
+
+@pytest.mark.parametrize("region", [(-180, 180), (0, 360)])
+@pytest.mark.parametrize("west", [-180.0, 0.0, -30.0])
+def test_pygmt_draws_a_grid_that_nearly_goes_round_where_it_is(tmp_path, west, region):
+    """It was half way round the globe, at a spacing that does not divide 360 degrees."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    import xarray as xr
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    # Only from 85 to 115 E are the values high.
+    lons, lats = west + 3.7 * np.arange(98), np.arange(-90.0, 91.0, 5.0)
+    is_high = np.abs(np.mod(lons, 360.0) - 100.0) < 15.0
+    grid = xr.DataArray(
+        np.tile(np.where(is_high, 1.0, 0.0), (lats.size, 1)),
+        coords={"lat": lats, "lon": lons},
+        dims=("lat", "lon"),
+    )
+    figure = pygmt.Figure()
+    figure.basemap(
+        region=[*region, -90, 90], projection=f"Q{sum(region) / 2}/18c", frame="+ggray"
+    )
+    # (Not in black and white: GMT adds a few white pixels to such an image.)
+    PygmtPlotEngine().plot_grid(figure, grid, cmap="viridis")
+    filename = str(tmp_path / "map.png")
+    figure.savefig(filename, dpi=100, crop=True)
+    image = matplotlib.image.imread(filename)[..., :3]
+    row = image[image.shape[0] // 2]
+    lons = np.arange(len(row)) / len(row) * 360.0 + region[0]
+    # Yellow where they are, and purple everywhere else.
+    is_yellow = np.abs(row - (0.99, 0.91, 0.15)).max(axis=1) < 0.05
+    is_purple = np.abs(row - (0.27, 0.0, 0.33)).max(axis=1) < 0.05
+    assert 80.0 < lons[is_yellow].min() < 90.0 < 110.0 < lons[is_yellow].max() < 120.0
+    assert is_purple[(lons < 80.0) | (lons > 120.0)].mean() > 0.98
 
 
 def test_pygmt_colour_maps_that_are_not_stretched(tmp_path):
