@@ -2110,8 +2110,8 @@ class Raster(object):
         fill_value : Union[float, int, str, tuple]
             The value to be used for regions outside of the static polygons at ``to_time``.
             The fill value must have been parsed, see :meth:`_parse_fill_value`.
-        threads : int, default 1
-            Number of threads to use for certain computationally heavy routines.
+        threads : int, optional
+            Number of threads to use with `use_spatial_tree` (all cores but two, by default).
         use_spatial_tree : bool, default False
             How an output node gets its value. By default it is rotated back to the raster's
             current time with its plate, and takes the value of the node nearest to there. If
