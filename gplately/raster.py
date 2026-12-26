@@ -1647,10 +1647,10 @@ class Raster(object):
 
     def rotate_reference_frames(
         self,
+        grid_spacing_degrees=None,
         reconstruction_time=None,
         from_rotation_features_or_model=None,
         to_rotation_features_or_model=None,
-        grid_spacing_degrees=None,
         from_rotation_reference_plate=0,
         to_rotation_reference_plate=0,
         non_reference_plate=701,
@@ -1661,6 +1661,9 @@ class Raster(object):
 
         Parameters
         ----------
+        grid_spacing_degrees : float, optional
+            The spacing (in degrees) for the output rotated grid.
+            If not specified, the output grid keeps that of the input raster.
         reconstruction_time : float
             The time at which to rotate the input grid.
         from_rotation_features_or_model : str, list of str, instance of pygplates.RotationModel, filename(s), or pyGPlates feature(s)/collection(s)
@@ -1671,9 +1674,6 @@ class Raster(object):
             A filename, or a list of filenames, or a pyGPlates
             RotationModel object that defines the rotation model
             that the input grid shall be rotated with.
-        grid_spacing_degrees : float, optional
-            The spacing (in degrees) for the output rotated grid.
-            If not specified, the output grid keeps that of the input raster.
         from_rotation_reference_plate : int, default = 0
             The current reference plate for the plate model the grid
             is defined in. Defaults to the anchor plate 0.
