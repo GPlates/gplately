@@ -2369,6 +2369,24 @@ def test_reconstruct_grid_takes_the_coordinates_of_a_file(tmp_path, two_plate_mo
     )
 
 
+def test_rotate_reference_frames_arguments_by_position(two_plate_model):
+    """In the order of GPlately 2.0, with the spacing first."""
+    model = two_plate_model.rotation_model
+    raster = _wave_raster(np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0))
+    by_position = raster.rotate_reference_frames(5.0, 40, model, model, 1, 0, 2)
+    by_name = raster.rotate_reference_frames(
+        grid_spacing_degrees=5.0,
+        reconstruction_time=40,
+        from_rotation_features_or_model=model,
+        to_rotation_features_or_model=model,
+        from_rotation_reference_plate=1,
+        to_rotation_reference_plate=0,
+        non_reference_plate=2,
+    )
+    assert by_position.shape == (37, 73)
+    np.testing.assert_array_equal(by_position.data, by_name.data)
+
+
 @pytest.mark.parametrize(
     "lons, lats",
     [
@@ -2383,6 +2401,7 @@ def test_rotate_reference_frames(two_plate_model, lons, lats, tmp_path):
     raster = _wave_raster(lons, lats, time=40)
     model = two_plate_model.rotation_model
     rotated = raster.rotate_reference_frames(
+        None,  # (the spacing: that of the raster)
         40,
         model,
         model,
@@ -2826,13 +2845,15 @@ def test_no_value_is_outside_a_reconstructed_regional_raster(
     # The same for all of it with one rotation: the frame of plate 1 to that of plate 2.
     options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
     model = six_plate_model.rotation_model
-    frames = (70, model, model)
-    rotated = raster.rotate_reference_frames(*frames, **options)
+    options.update(
+        reconstruction_time=70,
+        from_rotation_features_or_model=model,
+        to_rotation_features_or_model=model,
+    )
+    rotated = raster.rotate_reference_frames(**options)
     _assert_has_all_of(
         rotated,
-        _in_a_global_raster(raster, None, spacing).rotate_reference_frames(
-            *frames, **options
-        ),
+        _in_a_global_raster(raster, None, spacing).rotate_reference_frames(**options),
     )
 
     # Working out where it could go only saves time. The result is the same with more steps of
@@ -2845,7 +2866,7 @@ def test_no_value_is_outside_a_reconstructed_regional_raster(
             patch.setattr(f"gplately.raster.{name}", value)
             for result, again in (
                 (reconstructed, raster.reconstruct(100)),
-                (rotated, raster.rotate_reference_frames(*frames, **options)),
+                (rotated, raster.rotate_reference_frames(**options)),
             ):
                 np.testing.assert_allclose(again.lons, result.lons, atol=1e-9)
                 np.testing.assert_allclose(again.lats, result.lats, atol=1e-9)
@@ -2880,7 +2901,7 @@ def test_nowhere_is_ruled_out_that_a_regional_raster_goes_to(
 
     def results():
         yield raster.reconstruct(100)
-        yield raster.rotate_reference_frames(seed + 1.0, model, model, **options)
+        yield raster.rotate_reference_frames(None, seed + 1.0, model, model, **options)
 
     expected = list(results())
     monkeypatch.setattr(
@@ -3063,9 +3084,16 @@ def test_regional_raster_with_a_spacing_that_does_not_divide_360(
     model = six_plate_model.rotation_model
     for index, moved in enumerate(
         (
-            raster.rotate_reference_frames(20, model, model, non_reference_plate=1),
             raster.rotate_reference_frames(
-                20, model, model, to_rotation_reference_plate=2, non_reference_plate=3
+                None, 20, model, model, non_reference_plate=1
+            ),
+            raster.rotate_reference_frames(
+                None,
+                20,
+                model,
+                model,
+                to_rotation_reference_plate=2,
+                non_reference_plate=3,
             ),
             raster.reconstruct(5),
             raster.reconstruct(100),
@@ -3093,7 +3121,7 @@ def test_regional_raster_that_does_not_move_keeps_its_nodes(west, spacing):
     )
     raster = _wave_raster(lons, np.arange(-10.0, 11.0), model)
     models = (model.rotation_model, model.rotation_model)
-    still = raster.rotate_reference_frames(50, *models, non_reference_plate=1)
+    still = raster.rotate_reference_frames(None, 50, *models, non_reference_plate=1)
     np.testing.assert_allclose(still.lons, lons, atol=1e-9)
     np.testing.assert_array_equal(still.lats, raster.lats)
     np.testing.assert_array_equal(still.data, raster.data)
@@ -3109,7 +3137,9 @@ def test_regional_raster_that_moves_a_whole_number_of_cells(west, angle):
     )
     raster = _wave_raster(lons, np.arange(-10.0, 11.0), None)
     # (From the frame of one model to that of the other: the opposite way to the plate.)
-    rotated = raster.rotate_reference_frames(100, moved, still, non_reference_plate=1)
+    rotated = raster.rotate_reference_frames(
+        None, 100, moved, still, non_reference_plate=1
+    )
     np.testing.assert_array_equal(rotated.data, raster.data)
     np.testing.assert_allclose(
         np.mod(rotated.lons - (lons - angle) + 180.0, 360.0), 180.0, atol=1e-6
@@ -3241,6 +3271,7 @@ def test_rotate_reference_frames_of_a_raster_with_few_nodes(lons, lats, dtype):
                 pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), pole, angle
             )
             rotated = raster.rotate_reference_frames(
+                None,
                 100,
                 still.rotation_model,
                 moved.rotation_model,
