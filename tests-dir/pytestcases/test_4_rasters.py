@@ -1051,9 +1051,11 @@ def test_resample_has_no_value_outside_a_regional_raster(inplace):
     # An image stays an image (its colours would be 0 to 1 in one of floating-point numbers).
     for channels in (3, 4):
         image = np.full((3, 4, channels), 200, dtype=np.uint8)
-        resampled = gplately.Raster(image, extent=extent).resample(
-            2.0, 2.0, inplace=inplace
-        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # (NaN can be cast to anything)
+            resampled = gplately.Raster(image, extent=extent).resample(
+                2.0, 2.0, inplace=inplace
+            )
         assert resampled.data.dtype == np.uint8
         np.testing.assert_array_equal(resampled.data[:, :2], 200)
         np.testing.assert_array_equal(resampled.data[:, 2], 0)
@@ -1431,10 +1433,16 @@ def test_regrid_command_with_an_unevenly_spaced_grid(tmp_path):
     np.testing.assert_array_equal(out_lon, lon)
     np.testing.assert_array_equal(out_lat, lat)
     np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=1e-10)
-    # (Resampling takes a grid to be evenly spaced.)
-    with pytest.raises(ValueError, match="not evenly spaced"):
-        _regrid(filename, tmp_path / "resampled.nc", "-r", 5)
-    assert not (tmp_path / "resampled.nc").exists()
+    # Resampled, it is in one piece, with the values of the nearest nodes.
+    _regrid(filename, tmp_path / "resampled.nc", "-r", 5)
+    grid, out_lon, out_lat = gplately.read_netcdf_grid(
+        str(tmp_path / "resampled.nc"), return_grids=True
+    )
+    np.testing.assert_allclose(out_lon, np.arange(100.0, 201.0, 5.0))
+    np.testing.assert_allclose(out_lat, np.arange(-40.0, 1.0, 5.0))
+    np.testing.assert_allclose(
+        grid[[0, 4, 6, 8]], _wave(*np.meshgrid(out_lon, lat)), atol=1e-10
+    )
 
 
 @pytest.mark.parametrize("attribute", ["_FillValue", "missing_value"])
@@ -1959,6 +1967,51 @@ def test_reconstruct_raster_with_no_values_on_a_plate(two_plate_model):
     assert np.isnan(reconstructed.data).all()
 
 
+def test_reconstruct_with_the_spatial_tree(two_plate_model):
+    """An output node has the value of the node that is nearest once they have moved, which can be
+    on the other plate."""
+    raster = _wave_raster(
+        np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0), two_plate_model
+    )
+    default, tree = (
+        raster.reconstruct(100, use_spatial_tree=use) for use in (False, True)
+    )
+    np.testing.assert_array_equal(np.isnan(default.data), np.isnan(tree.data))
+    different = (default.data != tree.data) & np.isfinite(default.data)
+    assert 0 < different.sum() < 0.25 * np.isfinite(default.data).sum()
+    # A plate between the nodes of a raster, that moves onto one: there is none to take from it.
+    model = _one_plate_model(
+        pygplates.PolygonOnSphere([(2, 2), (2, 8), (8, 8), (8, 2)]), (90, 0), 5.0
+    )
+    raster = _wave_raster(
+        np.arange(-20.0, 21.0, 10.0), np.arange(-20.0, 21.0, 10.0), model
+    )
+    default, tree = (
+        raster.reconstruct(100, use_spatial_tree=use) for use in (False, True)
+    )
+    np.testing.assert_array_equal(default.data, tree.data)
+
+
+def test_reconstruct_from_a_past_time_with_another_anchor_plate(two_plate_model):
+    """The raster stays in the frame of the anchor plate that it was in."""
+    model = gplately.PlateReconstruction(
+        two_plate_model.rotation_model,
+        static_polygons=two_plate_model.static_polygons,
+        anchor_plate_id=0,
+    )
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    raster = _wave_raster(lons, lats, model, time=40)
+    moved = raster.reconstruct(60, anchor_plate_id=1)
+    # Relative to plate 1, which is 0.5 degrees east for each million years.
+    in_frame_of_0 = raster.reconstruct(60)
+    np.testing.assert_allclose(
+        moved.interpolate(np.array([140.0, 170.0]), np.array([10.0, -20.0]), "nearest"),
+        in_frame_of_0.interpolate(
+            np.array([170.0, 200.0]), np.array([10.0, -20.0]), "nearest"
+        ),
+    )
+
+
 @pytest.mark.parametrize("dtype", [np.int16, np.uint8])
 def test_reconstruct_integers_and_images(two_plate_model, dtype):
     lons, lats = np.arange(-180.0, 180.0, 5.0), np.arange(-90.0, 91.0, 5.0)
@@ -2004,6 +2057,18 @@ def test_reconstruct_unevenly_spaced_raster(two_plate_model):
     assert np.diff(reconstructed.lats).std() < 1e-10
     _assert_reconstructed(
         reconstructed, two_plate_model, 50, 5.0, (108.75, 161.25, -31.0, 31.0)
+    )
+    # Each has the value of the nearest node of the raster itself. (It was made evenly spaced
+    # before that, so many had that of the next one.) Plate 1 turns about the North Pole.
+    raster.data[:] = raster.lats[:, np.newaxis]
+    moved = raster.reconstruct(50)
+    has_value = np.isfinite(moved.data)
+    assert has_value.sum() > 400
+    distances = np.abs(np.subtract.outer(moved.lats, raster.lats)).min(axis=1)
+    np.testing.assert_allclose(
+        np.abs(moved.data - moved.lats[:, np.newaxis])[has_value],
+        np.broadcast_to(distances[:, np.newaxis], moved.shape)[has_value],
+        atol=1e-9,
     )
 
 
@@ -2087,11 +2152,82 @@ def test_raster_whose_longitudes_wrap_at_the_dateline():
         np.testing.assert_array_equal(values, [6, 8, 8, np.nan])
     raster.lons = lons
     np.testing.assert_array_equal(raster.lons, np.arange(170, 191, 5))
-    # (Two pieces at either end of -180 to 180 cannot be, without moving columns.)
-    lons = [-180, -170, 160, 170, 180]
-    np.testing.assert_array_equal(
-        gplately.Raster(data, lons=lons, lats=lats).lons, lons
+
+
+@pytest.mark.parametrize(
+    "lons, expected",
+    [
+        # At either end of 0 to 360, without and with 360, and of -180 to 180.
+        (np.r_[0.0:51.0:5, 310.0:360.0:5], np.arange(-50.0, 51.0, 5.0)),
+        (np.r_[0.0:51.0:5, 310.0:361.0:5], np.arange(-50.0, 51.0, 5.0)),
+        (np.r_[-180.0:-149.0:5, 160.0:181.0:5], np.arange(160.0, 211.0, 5.0)),
+        (np.r_[2.5:50.0:5, 312.5:360.0:5], np.arange(-47.5, 48.0, 5.0)),
+    ],
+)
+def test_raster_stored_as_two_ends_is_put_in_one_piece(
+    tmp_path, two_plate_model, lons, expected
+):
+    """It was taken to go all the way round, with values in the gap between them."""
+    lats = np.arange(-40.0, 41.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    in_one_piece = _wave_raster(expected, lats, two_plate_model)
+    for raster in (
+        gplately.Raster(filename, two_plate_model),
+        _wave_raster(lons, lats, two_plate_model),
+    ):
+        np.testing.assert_array_equal(raster.lons, expected)
+        np.testing.assert_allclose(raster.data, in_one_piece.data, atol=1e-10)
+        assert not raster.is_global()
+        beside = np.array([expected[0] - 20.0, expected[-1] + 20.0])
+        assert np.isnan(raster.interpolate(beside, np.zeros(2))).all()
+        moved, expected_moved = raster.reconstruct(50), in_one_piece.reconstruct(50)
+        np.testing.assert_allclose(moved.lons, expected_moved.lons)
+        np.testing.assert_allclose(moved.data, expected_moved.data, atol=1e-10)
+    # As it is read, if it is to be resampled. (Else it is as it is in the file.)
+    grid, grid_lons, _ = gplately.read_netcdf_grid(filename, return_grids=True)
+    assert grid.shape == (17, len(lons)) and grid_lons[0] == lons[0]
+    for options in (dict(resample=(2.5, 2.5)), dict(resize=(41, 33))):
+        grid, grid_lons, grid_lats = gplately.read_netcdf_grid(
+            filename, return_grids=True, **options
+        )
+        assert grid_lons[0] == expected[0] and grid_lons[-1] == expected[-1]
+        nearest = _wave(*np.meshgrid(grid_lons, grid_lats))
+        assert np.abs(grid - nearest).max() < 7.0
+
+
+def test_rasters_with_gaps_that_are_not_two_ends():
+    lats = np.arange(-10.0, 11.0, 5.0)
+    for lons in (
+        np.arange(0.0, 360.0, 5.0),
+        np.arange(-180.0, 181.0, 5.0),
+        np.arange(100.0, 201.0, 5.0),
+        np.array([10.0, 11.0, 13.0, 17.0, 25.0]),
+        np.r_[0.0:51.0:5, 200.0:251.0:5],
+        np.arange(360.0, 0.0, -5.0),
+    ):
+        raster = _wave_raster(lons, lats)
+        np.testing.assert_array_equal(raster.lons, lons)
+
+
+def test_read_netcdf_grid_resamples_an_unevenly_spaced_grid(tmp_path):
+    """Its latitudes were taken to be evenly spaced."""
+    lons = np.arange(-20.0, 21.0, 2.0)
+    lats = np.array([-60.0, -30.0, -15.0, -5.0, 0.0, 5.0, 15.0, 30.0, 60.0])
+    values = np.tile(lats[:, np.newaxis], (1, len(lons)))
+    filename = _write_grid_with_fill_value(
+        tmp_path / "grid.nc", lons, lats, values, np.zeros(values.shape, bool), None
     )
+    for options in (dict(resample=(2.0, 15.0)), dict(resize=(21, 17))):
+        grid, _, grid_lats = gplately.read_netcdf_grid(
+            filename, return_grids=True, **options
+        )
+        np.testing.assert_allclose(np.diff(grid_lats), grid_lats[1] - grid_lats[0])
+        assert len(grid_lats) != len(lats) or grid_lats[1] == -45.0
+        # Each has the value of the nearest row, which is its latitude.
+        distances = np.abs(np.subtract.outer(grid_lats, lats))
+        np.testing.assert_allclose(
+            np.abs(grid[:, 0] - grid_lats), distances.min(axis=1)
+        )
 
 
 def test_setting_the_time_reconstructs_the_raster(two_plate_model):
@@ -3447,3 +3583,52 @@ def test_cartopy_does_not_fill_the_hole_of_a_feature(clockwise):
     plt.close(figure)
     assert tuple(image[50, 100]) == (255, 255, 255)  # in the hole, at 0, 0
     assert tuple(image[50, 125]) == (255, 0, 0)  # at 45 E
+
+
+@pytest.mark.parametrize("engine", ["cartopy", "pygmt"])
+@pytest.mark.parametrize(
+    "lons",
+    [
+        np.arange(-180.0, 181.0, 5.0),
+        np.arange(0.0, 361.0, 5.0),
+        np.arange(-177.5, 180.0, 5.0),
+        np.arange(150.0, 211.0, 5.0),
+    ],
+)
+def test_plot_grid_from_netcdf(tmp_path, two_plate_model, lons, engine):
+    """Global grids with their first column again at the end were an error."""
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    filename = _write_wave(tmp_path / "grid.nc", lons, np.arange(-90.0, 91.0, 5.0))
+    if engine == "pygmt":
+        pygmt = pytest.importorskip("pygmt")
+        figure = pygmt.Figure()
+        figure.basemap(region="d", projection="N180/10c", frame=True)
+        plot = gplately.PlotTopologies(two_plate_model, plot_engine=PygmtPlotEngine())
+        plot.plot_grid_from_netCDF(figure, filename, cmap="viridis")
+        return
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.Robinson())
+    plot = gplately.PlotTopologies(two_plate_model, plot_engine=CartopyPlotEngine())
+    plot.plot_grid_from_netCDF(ax, filename)
+    plt.close(figure)
+
+
+def test_cartopy_draws_an_array_where_its_extent_says():
+    """Its nodes, which go from one to the other: the image is half a cell more."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    data = _wave(
+        *np.meshgrid(np.arange(10.0, 51.0, 10.0), np.arange(-20.0, 21.0, 10.0))
+    )
+    image = CartopyPlotEngine().plot_grid(ax, data, extent=(10, 50, -20, 20))
+    np.testing.assert_allclose(image.get_extent(), (5.0, 55.0, -25.0, 25.0))
+    plt.close(figure)

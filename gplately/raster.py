@@ -48,7 +48,11 @@ from scipy.spatial import (
 )
 from scipy.ndimage import distance_transform_edt, maximum_filter
 
-from .utils.longitude_convert import _convert_longitude, upwrap_antimeridian_wraparound
+from .utils.longitude_convert import (
+    _convert_longitude,
+    join_ends_of_region,
+    upwrap_antimeridian_wraparound,
+)
 from .geometry import pygplates_to_shapely
 from .lib.exceptions import NegativeReconstructionTime
 from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
@@ -309,6 +313,10 @@ class Raster(object):
         # (Copies: the caller's own arrays, such as those of another raster, are left alone.)
         self._lons = _in_one_piece(self._lons)
         self._lats = np.array(self._lats).ravel()
+        columns, joined_lons = join_ends_of_region(self._lons)
+        if columns is not None and len(self._lons) == self._data.shape[1]:
+            # (Or it would be taken to go all the way round, with a wide cell in it.)
+            self._data, self._lons = self._data[:, columns], joined_lons
         if realign:
             from .grids._grids import _realign_grid
 
@@ -1723,7 +1731,7 @@ class Raster(object):
         reference_frame_conversion_rotation = to_rotation * from_rotation.get_inverse()
 
         # Resample the input grid to the specified output resolution before rotating.
-        raster = self if self.is_global() else self._evenly_spaced()
+        raster = self
         if grid_spacing_degrees is not None:
             if not np.isfinite(grid_spacing_degrees) or grid_spacing_degrees <= 0:
                 raise ValueError(
@@ -2158,10 +2166,8 @@ class Raster(object):
         )
         # (The nodes of a global raster stay where they are, so they can be anywhere. Those of
         # a regional one move to others at the same spacing.)
-        raster = self
         if not self.is_global():
-            raster = self._evenly_spaced()
-            might_be_in = raster._might_be_in(polygons)
+            might_be_in = self._might_be_in(polygons)
             polygons = [polygons[index] for index in might_be_in]
             plate_ids = [plate_ids[index] for index in might_be_in]
         # The parts of the raster that move are its plates.
@@ -2176,7 +2182,7 @@ class Raster(object):
             rotations[plate] * polygon
             for plate, polygon in zip(plate_of_polygon, polygons)
         ]
-        lons, lats, rows, columns, _, values = raster._move(
+        lons, lats, rows, columns, _, values = self._move(
             rotations, moved_polygons, plate_of_polygon
         )
         if len(rows) == 0:
@@ -2185,16 +2191,17 @@ class Raster(object):
             )
         elif use_spatial_tree:
             # Not those of the nodes nearest to where each came from, but of the nodes that are
-            # nearest to it once they have moved.
-            values = raster._nearest_moved_values(
+            # nearest to it once they have moved. (If any are on the polygons.)
+            nearest_moved = self._nearest_moved_values(
                 _rasterise_at_nodes(
-                    polygons, plate_of_polygon, raster.lons, raster.lats, -1, np.int32
+                    polygons, plate_of_polygon, self.lons, self.lats, -1, np.int32
                 ),
                 rotations,
                 lons[columns],
                 lats[rows],
                 threads,
             )
+            values = values if nearest_moved is None else nearest_moved
 
         # The interpolated values may contain a few old fill value, which is a tiny problem by itself(just a small number near the polgyon boundaries).
         # However, the issue will be amplified when use the method `Raster.fill_gaps()` to fill the gaps in the raster, which will propagate the old fill value to a much larger area.
@@ -2208,9 +2215,9 @@ class Raster(object):
         # Preserve trailing dimensions (eg RGB/RGBA channels) so per-cell assignment
         # accepts vector pixel values from multiband source rasters.
         output_data = np.full(
-            (len(lats), len(lons)) + raster.data.shape[2:],
+            (len(lats), len(lons)) + self.data.shape[2:],
             fill_value,
-            dtype=raster.data.dtype,
+            dtype=self.data.dtype,
         )
         output_data[rows, columns] = values
 
@@ -2220,26 +2227,6 @@ class Raster(object):
             ret_raster_obj.plate_reconstruction.rotation_model = rotation_model
         ret_raster_obj.fill_value = fill_value
         return ret_raster_obj
-
-    def _evenly_spaced(self) -> "Raster":
-        """This raster, or if its longitudes or latitudes are not evenly spaced (Gaussian
-        latitudes, say) one the same size over the same extent that is, with the values of the
-        nearest nodes."""
-        from .grids._grids import _is_evenly_spaced
-
-        if _is_evenly_spaced(self.lons) and _is_evenly_spaced(self.lats):
-            return self
-        logger.info(
-            "The raster is not evenly spaced. Resampling it to evenly spaced longitudes and latitudes."
-        )
-        lons = np.linspace(self.lons[0], self.lons[-1], len(self.lons))
-        lats = np.linspace(self.lats[0], self.lats[-1], len(self.lats))
-        data = self.interp(
-            lons=lons, lats=lats, method=InterpMethod.NEAREST, pointwise=False
-        )
-        return Raster(
-            data, self.plate_reconstruction, time=self.time, lons=lons, lats=lats
-        )
 
     def _move(self, rotations, moved_polygons=None, part_of_polygon=None):
         """Move parts of the raster, each with a rotation of its own, and find what is at the
@@ -2377,9 +2364,13 @@ class Raster(object):
 
     def _outer_edges(self):
         """West, east, south and north edges that a point has to be within to be in this raster:
-        a little more than half a cell from its nodes, or at a pole if there is less than a cell
-        between it and the last row."""
-        half_lon, half_lat = 0.55 * spacing_of(self.lons), 0.55 * spacing_of(self.lats)
+        a little more than half a cell from its nodes (the largest, if they are not evenly
+        spaced), or at a pole if there is less than a cell between it and the last row.
+        """
+        half_lon, half_lat = (
+            0.55 * (np.max(np.abs(np.diff(coords))) if len(coords) > 1 else 1.0)
+            for coords in (self.lons, self.lats)
+        )
         south, north = np.min(self.lats), np.max(self.lats)
         return (
             np.min(self.lons) - half_lon,
@@ -2521,7 +2512,8 @@ class Raster(object):
 
     def _nearest_moved_values(self, parts, rotations, lons, lats, threads):
         """The values at points of the raster's nodes nearest to them, once each node has moved
-        by the rotation of its part (see :mod:`gplately.lib.move_raster`)."""
+        by the rotation of its part (see :mod:`gplately.lib.move_raster`). Or None if none is in
+        a part."""
         if threads is None:
             # leave 2 cores for other tasks
             threads = max(cpu_count() - 2, 1)
@@ -2531,6 +2523,9 @@ class Raster(object):
             threads = cpu_count()
         threads = max(int(threads), 1)
         rows, columns = np.nonzero(parts != -1)
+        if len(rows) == 0:
+            # The parts are smaller than its cells, and between its nodes.
+            return None
         moved_lons, moved_lats = rotate_points(
             self.lons[columns], self.lats[rows], parts[rows, columns], rotations
         )

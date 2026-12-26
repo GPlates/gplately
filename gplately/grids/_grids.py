@@ -47,6 +47,7 @@ from shapely.ops import transform as shapely_transform
 
 from ..geometry import pygplates_to_shapely
 from ..lib.move_raster import rotate_points
+from ..utils.longitude_convert import join_ends_of_region
 
 logger = logging.getLogger("gplately")
 
@@ -608,6 +609,23 @@ def read_netcdf_grid(
     else:
         cdf_grid_z = cdf_grid
 
+    if resample is not None or resize is not None:
+        columns, joined_lon = join_ends_of_region(cdf_lon)
+        if columns is not None:
+            # (Or there would be new columns in the gap between its two ends.)
+            cdf_grid_z, cdf_lon = cdf_grid_z[:, columns], joined_lon
+
+    def sample_nearest(lonq, latq):
+        # At the nodes of the grid, evenly spaced or not.
+        return sample_grid(
+            _even_coordinates(lonq, cdf_lon, 360.0),
+            _even_coordinates(latq, cdf_lat),
+            cdf_grid_z,
+            method="nearest",
+            extent=(cdf_lon[0], cdf_lon[-1], cdf_lat[0], cdf_lat[-1]),
+            return_indices=False,
+        )
+
     # resample
     if resample is not None:
         spacingX, spacingY = resample
@@ -616,24 +634,15 @@ def read_netcdf_grid(
         dX = np.diff(cdf_lon).mean()
         dY = np.diff(cdf_lat).mean()
 
-        if not np.isclose(dX, spacingX) or not np.isclose(dY, spacingY):
+        if not (
+            np.isclose(dX, spacingX)
+            and np.isclose(dY, spacingY)
+            and _is_evenly_spaced(cdf_lon)
+            and _is_evenly_spaced(cdf_lat)
+        ):
             lon_grid = _resampled_axis(np.sort(cdf_lon), 360.0, spacing=spacingX)
             lat_grid = _resampled_axis(np.sort(cdf_lat), 180.0, spacing=spacingY)
-            lonq, latq = np.meshgrid(lon_grid, lat_grid)
-            original_extent = (
-                cdf_lon[0],
-                cdf_lon[-1],
-                cdf_lat[0],
-                cdf_lat[-1],
-            )
-            cdf_grid_z = sample_grid(
-                lonq,
-                latq,
-                cdf_grid_z,
-                method="nearest",
-                extent=original_extent,
-                return_indices=False,
-            )
+            cdf_grid_z = sample_nearest(*np.meshgrid(lon_grid, lat_grid))
             cdf_lon = lon_grid
             cdf_lat = lat_grid
 
@@ -643,24 +652,9 @@ def read_netcdf_grid(
 
         # don't resize if already the same shape
         if resX != cdf_grid_z.shape[1] or resY != cdf_grid_z.shape[0]:  # type: ignore
-            original_extent = (
-                cdf_lon[0],
-                cdf_lon[-1],
-                cdf_lat[0],
-                cdf_lat[-1],
-            )
             lon_grid = _resampled_axis(cdf_lon, 360.0, size=resX)
             lat_grid = _resampled_axis(cdf_lat, 180.0, size=resY)
-            lonq, latq = np.meshgrid(lon_grid, lat_grid)
-
-            cdf_grid_z = sample_grid(
-                lonq,
-                latq,
-                cdf_grid_z,
-                method="nearest",
-                extent=original_extent,
-                return_indices=False,
-            )
+            cdf_grid_z = sample_nearest(*np.meshgrid(lon_grid, lat_grid))
             cdf_lon = lon_grid
             cdf_lat = lat_grid
 
