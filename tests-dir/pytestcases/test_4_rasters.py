@@ -4214,6 +4214,16 @@ def test_transparency_and_shading_of_an_unevenly_spaced_raster():
         nearest = np.abs(np.subtract.outer(lats, _EQUAL_AREAS))
         from_middle = np.abs(180.0 * drawn[:, 0] - 90.0 - lats)
         np.testing.assert_allclose(from_middle, nearest.min(axis=1), atol=1e-6)
+        # And it is drawn: white, on black.
+        image.set(cmap="gray", clim=(-1001.0, -1000.0))
+        ax.set_facecolor("black")
+        ax.spines[:].set_visible(False)
+        figure.canvas.draw()
+        inside = ax.get_window_extent()
+        picture = np.asarray(figure.canvas.buffer_rgba())[::-1, :, 0] / 255.0
+        rows = np.linspace(inside.y0, inside.y1, 9)[1:-1]
+        seen = picture[rows.astype(int), int(0.5 * (inside.x0 + inside.x1))]
+        np.testing.assert_allclose(seen, np.linspace(0, 1, 9)[1:-1], atol=0.03)
         plt.close(figure)
     # One colour, on slopes in the north and on the flat in the south.
     slope = 1000.0 * np.sin(np.radians(6.0 * lons)) * (_EQUAL_AREAS[:, None] > 0.0)

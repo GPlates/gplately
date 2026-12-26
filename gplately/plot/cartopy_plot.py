@@ -346,8 +346,11 @@ class CartopyPlotEngine(PlotEngine):
 
         if take is not None:
             data = take(data)
-            if np.ndim(kwargs.get("alpha")) == 2:
+        if np.ndim(kwargs.get("alpha")) == 2:
+            if take is not None:
                 kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
+            # (Or Matplotlib 3.10.0 leaves it out, unless the image is drawn at 3 times its size.)
+            kwargs.setdefault("interpolation_stage", "data")
 
         return ax_or_fig.imshow(
             data,

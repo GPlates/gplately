@@ -2094,6 +2094,8 @@ class Raster(object):
         data, extent, take = self._image(on_map=isinstance(ax, _GeoAxes))
         if np.ndim(kwargs.get("alpha")) == 2:
             kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
+            # (Or Matplotlib 3.10.0 leaves it out, unless the image is drawn at 3 times its size.)
+            kwargs.setdefault("interpolation_stage", "data")
         im = ax.imshow(take(data), origin=self.origin, extent=extent, **kwargs)
         return im
 
