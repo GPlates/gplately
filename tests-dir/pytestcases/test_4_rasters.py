@@ -4857,6 +4857,60 @@ def test_pygmt_shades_by_the_slopes_on_the_map(tmp_path, region, more, shading):
     np.testing.assert_allclose(pictures[1], pictures[0], atol=0.02)
 
 
+@pytest.mark.parametrize(
+    "region, projection, is_over_a_pole",
+    [
+        # By its corners, or by distances from the pole.
+        ("-30.3/60.2/150.4/70.7+r", "S10/90/8c", True),
+        ("-60/50/120/50+r", "A0/90/8c", True),
+        ("-135/-50/45/-50+r", "S0/-90/8c", True),
+        ("-3000/3000/-2000/2000+uk", "S0/90/8c", True),
+        ("26.9/55.5/77.4/89.9+r", "B52/75/65/85/8c", True),  # with paper past the pole
+        ("100/-40/160/-10+r", "A130/-25/8c", False),
+        # By its region.
+        ([-180, 180, 60, 85], "S0/90/8c", False),
+        ([0, 270, 60, 85], "S0/90/8c", False),
+        ([-170, 170, -60, 60], "J8c", False),
+        ([100, 160, 30, 90], "Q8c", False),
+        ([100, 160, 30, 90], "X8c/-6c", False),  # with south at the top
+        ([100, 160, -50, 10], "T130/8c", False),
+        ([100, 160, 50, 89.5], "T130/8c", False),
+        ([100, 160, 30, 89.5], "L130/60/40/80/8c", False),
+        ([91.9, 93.9, -90, 1.4], "L92.9/-44/-67/-21/8c", False),
+        ([-110, -90, 83.1, 90], "G-100/90/8c", False),
+        ([105, 140, 86.7, 90], "N122.6/8c", False),
+    ],
+)
+def test_pygmt_draws_around_a_pole_inside_a_map(
+    tmp_path, region, projection, is_over_a_pole
+):
+    """GMT only says what latitudes the edges of a map have, and the rest of it was bare."""
+    pygmt = pytest.importorskip("pygmt")
+    from gplately.plot.pygmt_plot import PygmtPlotEngine, _region_of_map
+
+    figure = pygmt.Figure()
+    figure.basemap(region=region, projection=projection, frame="+gred")
+    engine = PygmtPlotEngine()
+    found = _region_of_map(figure, (-180.0, 180.0, -90.0, 90.0))
+    assert (found == "unknown") == is_over_a_pole
+    if isinstance(region, list):
+        np.testing.assert_allclose(found, region)
+    # The values are the latitudes.
+    lons, lats = np.arange(-180.0, 181.0), np.arange(-90.0, 91.0)
+    raster = gplately.Raster(np.tile(lats[:, None], 361), lons=lons, lats=lats)
+    palette = str(tmp_path / "gray.cpt")
+    with pygmt.config(COLOR_NAN="red"):
+        pygmt.makecpt(cmap="gray", series=(-90, 90, 1), output=palette, continuous=True)
+    engine.plot_grid(figure, raster, cmap=palette)
+    picture = _picture(figure, tmp_path)[3:-3, 3:-3]
+    is_red = np.ptp(picture, axis=-1) > 0.3
+    assert is_red.mean() < 0.002
+    if is_over_a_pole:
+        drawn = 180.0 * picture[..., 0] - 90.0
+        assert np.abs(drawn).max() == pytest.approx(90.0, abs=1.5)
+        assert np.abs(drawn).min() > 48.0
+
+
 def test_pygmt_shades_a_map_in_a_cell_and_missing_columns(tmp_path):
     pygmt = pytest.importorskip("pygmt")
     palette = str(tmp_path / "gray.cpt")

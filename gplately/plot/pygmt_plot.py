@@ -62,7 +62,8 @@ def _ensure_pygmt():
 
 def _region_of_map(fig, region_of_grid):
     """The west, east, south and north of the map that is being drawn on in a PyGMT figure (the
-    last of several, or that of this panel or inset), or None if there is no map yet.
+    last of several, or that of this panel or inset), or None if there is no map yet. Or "unknown", if
+    there is a pole inside a map that is not given by its region.
 
     PyGMT only has the region of the first map, and GMT has one always: without a map, it is that
     of the last command that had one but drew nothing. So such a command is given a region that no
@@ -94,7 +95,48 @@ def _region_of_map(fig, region_of_grid):
     )
     if np.allclose((west, east, south, north), no_map, rtol=0.0, atol=2e-8):
         return None
+    is_globe = east - west >= 360.0 and north - south >= 180.0
+    if not is_globe and _is_over_a_pole(west, east, south, north):
+        return "unknown"
     return west, east, south, north
+
+
+def _is_over_a_pole(west, east, south, north):
+    """Whether the map that is being drawn on is given by its corners, rather than by its region, and
+    has a pole inside it or next to it: one of the Arctic, say. GMT has only its edges between these
+    longitudes and latitudes then, and draws all of a grid rightly there, but not a part of it.
+    """
+    assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
+    with (
+        pygmt.config(GMT_HISTORY="readonly", GMT_VERBOSE="quiet"),
+        pygmt.clib.Session() as session,
+    ):
+        with session.virtualfile_out(kind="dataset") as answer:
+            session.call_module("mapproject", ["-W", f"->{answer}"])
+            size = session.virtualfile_to_dataset(answer, output_type="numpy")
+        # Where some points are, from corner to corner of the rectangle that the map is in.
+        x, y = np.meshgrid(*(np.linspace(0.0, side, 41) for side in np.ravel(size)[:2]))
+        with (
+            session.virtualfile_in(data=np.column_stack((x.ravel(), y.ravel()))) as xy,
+            session.virtualfile_out(kind="dataset") as answer,
+        ):
+            session.call_module("mapproject", [xy, "-I", f"->{answer}"])
+            points = session.virtualfile_to_dataset(answer, output_type="numpy")
+    lats = points[:, 1]
+    # The corners of the rectangle are on the edges of a map that is given by them. At least one is
+    # outside any other, unless its edges are straight, and they are those of its region.
+    corner_lons, corner_lats = points[[0, 40, -41, -1]].T
+    past_west = np.mod(corner_lons - west + 1e-6, 360.0) - 1e-6
+    is_inside = (corner_lats > south - 1e-6) & (corner_lats < north + 1e-6)
+    if not (is_inside & (past_west < east - west + 1e-6)).all():
+        return False
+    # The latitudes in a map are between those of its edges, unless there is a pole in it.
+    if (lats < south - 1e-2).any() or (lats > north + 1e-2).any():
+        return True
+    is_region = np.allclose(
+        np.sort(corner_lats), (south, south, north, north), rtol=0.0, atol=1e-2
+    )
+    return not is_region and (south < -89.0 or north > 89.0)
 
 
 def _spacing(coords):
