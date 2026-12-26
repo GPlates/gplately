@@ -56,6 +56,13 @@
 
 ---
 
+### Breaking Changes
+
+Code written for GPlately 2.0 may need these changes:
+
+* `Raster` is imported from `gplately`: `gplately.grids.Raster` is an error that says so. `gplately.grids.RegularGridInterpolator` is gone.
+* Some arguments of `Raster` have to be named: in `Raster.reconstruct()`, all after `time` (`raster.reconstruct(50, fill_value=np.nan)`); in `Raster.query()`, `region_of_interest`; in `Raster.interpolate()`, `return_indices`; in `Raster.resize()`, `return_array`; and in `Raster()`, `x_dimension_name`, `y_dimension_name` and `data_variable_name`.
+
 ### New Features (draft — to be expanded)
 
 * Raster reconstruction performance improvements.
