@@ -190,3 +190,41 @@ def upwrap_antimeridian_wraparound(lons):
             "Please check the input values."
         )
     return lons
+
+
+def join_ends_of_region(lons):
+    """How to put a region in one piece that is stored as the two ends of a range of longitudes: 0
+    to 50 and 310 to 359, say, for 50 W to 50 E.
+
+    Parameters
+    ----------
+    lons : array-like
+        1D array of longitudes, in increasing order.
+
+    Returns
+    -------
+    columns, joined_lons : np.ndarray
+        The order to put the columns in, and their longitudes then (-50 to 50): in increasing
+        order, starting after the gap between the two ends. Or None and None if `lons` are not
+        like that.
+    """
+    lons = np.asarray(lons, dtype=float)
+    if lons.size < 3 or not np.all(np.diff(lons) > 0):
+        return None, None
+    # The gaps between columns, all the way round: the last is from the last to the first.
+    gaps = np.diff(lons, append=lons[0] + 360.0)
+    spacing = np.median(gaps)
+    before_gap = int(np.argmax(gaps))
+    if (
+        before_gap == lons.size - 1
+        or gaps[before_gap] < 1.5 * spacing
+        or gaps[-1] > 1.5 * spacing
+    ):
+        return None, None
+    # (Without the last column if it is the first again, as 0 and 360 are.)
+    end = lons.size - 1 if gaps[-1] < 0.5 * spacing else lons.size
+    columns = np.r_[before_gap + 1 : end, 0 : before_gap + 1]
+    joined_lons = np.where(columns > before_gap, lons[columns], lons[columns] + 360.0)
+    if joined_lons[-1] > 360.0:
+        joined_lons -= 360.0
+    return columns, joined_lons
