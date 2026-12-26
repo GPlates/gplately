@@ -61,8 +61,9 @@ def _ensure_pygmt():
 
 
 def _region_of_map(fig):
-    """The west, east, south and north of the map on a PyGMT figure, or None if there is none."""
-    # GMT says that there is none, as an error. Have it not, but only for this figure: settings
+    """The west, east, south and north of the map on a PyGMT figure, or None if nothing is on it.
+    (In a subplot, those of the panel, in inches.)"""
+    # GMT says that there is nothing, as an error. Have it not, but only for this figure: settings
     # are those of the active one, so it has to be that first.
     quiet: Any = nullcontext()
     if pygmt is not None and hasattr(fig, "_activate_figure"):
@@ -70,68 +71,84 @@ def _region_of_map(fig):
         quiet = pygmt.config(GMT_VERBOSE="quiet")
     with quiet:
         try:
-            region = fig.region
+            region = tuple(float(edge) for edge in fig.region)
         except Exception:
             return None
-        # In a subplot or an inset, that is not the region of its map. GMT knows it.
+        if region[0] == 0.0 and region[2] == 0.0:
+            # It can be a page with no map yet, or a panel. If GMT is asked for the region of
+            # that, it makes a map up, and draws on it next.
+            return region
+        # That was the first map on the page. GMT knows which is the last, or if it is an inset.
         try:
             assert pygmt is not None
             with pygmt.clib.Session() as session, pygmt.helpers.GMTTempFile() as file:
                 session.call_module("mapproject", ["-WR", f"->{file.name}"])
                 edges = file.read().strip().removeprefix("-R").split("/")
-            if len(edges) == 4:
-                region = [float(edge) for edge in edges]
+            west, east, south, north = (float(edge) for edge in edges)
+            return west, east, south, north
         except Exception:
-            pass
-    return tuple(float(edge) for edge in region)
+            return region
 
 
-def _is_across_the_edge(lons, west, east):
-    """Whether a grid with these longitudes has nodes on both sides of a map of the whole globe,
-    such as one from 170 to 200 on a map from -180 to 180.
+def _spacing(coords):
+    return (coords[-1] - coords[0]) / (len(coords) - 1)
 
-    Not a grid that goes all the way round, if that is a whole number of its columns: the edge of
-    the map is then nowhere special in it."""
-    if east - west < 360.0 - 1e-6:
-        return False
-    width = lons[-1] - lons[0]
-    spacing = width / (len(lons) - 1)
-    columns = 360.0 / spacing
-    if len(lons) > columns - 1e-3 and abs(columns - round(columns)) < 1e-3:
-        return False
-    rounding = 1e-3 * spacing
-    # (From where the turn of the map that it starts in does.)
-    return bool(
-        np.mod(lons[0] - west + rounding, 360.0) + width > 360.0 + 2.0 * rounding
+
+def _is_pixel_registered(lons, lats):
+    """Whether the nodes of a grid are the centres of cells: half a cell off a multiple of the
+    spacing (0.5 to 359.5 by -89.5 to 89.5, say). GMT has the grid out to the edges of the cells
+    then."""
+    return all(
+        abs(np.mod(coords[0] / _spacing(coords), 1.0) - 0.5) < 1e-2
+        for coords in (lons, lats)
     )
 
 
-def _write_for_gmt(grid, filename):
-    """Write a grid as a file that GMT takes as it is.
+def _place_on_globe(lons, west, half_a_cell):
+    """How to draw a grid with these longitudes on a map of the whole globe that starts at
+    `west`: the longitude to add to them (some turns), and whether the grid is then across the
+    east edge of the map, such as one from 170 to 200 on a map from -180 to 180.
 
-    That is only its values and its two coordinates. GMT believes the attributes that they might
-    have from another file, such as the range of a grid that this is a part of.
+    GMT does not put a grid on the turn that the map is on in all projections, if it is beside
+    the map: one from 180 to 250 on that map, which is on it from -180 to -110."""
+    spacing = _spacing(lons)
+    columns = 360.0 / spacing
+    if len(lons) > columns - 1e-3 and abs(columns - round(columns)) < 1e-3:
+        return (
+            0.0,
+            False,
+        )  # it goes all the way round, so the edge is nowhere special in it
+    rounding = 1e-3 * spacing
+    turns = -360.0 * np.floor((lons[0] - half_a_cell - west + rounding) / 360.0)
+    return turns, bool(lons[-1] + half_a_cell + turns > west + 360.0 + rounding)
 
-    And without a range, it takes a grid to be pixel-registered, so a cell wider than it is, if
-    its first step is any more than the average. Rounding is enough for that (at a spacing of 5
-    minutes, say). So if the coordinates are evenly spaced, they are made exactly so, but for the
-    first step: that is less by a billionth."""
+
+def _grid_for_gmt(grid, turns, is_pixel_registered):
+    """A grid with only what GMT needs: its values, in 32 bits as GMT has all grids, and its two
+    coordinates, exactly evenly spaced if they are but for rounding. (GMT believes attributes that
+    they have from a file, such as the range of a grid that this is a part of.)
+
+    One that goes all the way round has its first column again at the end, unless it is
+    pixel-registered. Without it, some maps have a gap there."""
     coords = {}
-    for name, units in (("lat", "degrees_north"), ("lon", "degrees_east")):
-        nodes = grid.coords[name].values.astype(float)
+    for name, offset in (("lat", 0.0), ("lon", turns)):
+        nodes = grid.coords[name].values.astype(float) + offset
         even = np.linspace(nodes[0], nodes[-1], len(nodes))
-        spacing = even[1] - even[0]
-        if np.abs(nodes - even).max() < 1e-2 * abs(spacing):
-            nodes = even
-            if len(nodes) > 2:
-                nodes[1] -= 1e-9 * spacing
-        coords[name] = (name, nodes, {"units": units})
-    xr.DataArray(
-        grid.transpose("lat", "lon").values,
-        coords=coords,
-        dims=("lat", "lon"),
-        name="z",
-    ).to_netcdf(filename)
+        is_even = np.abs(nodes - even).max() < 1e-2 * abs(_spacing(nodes))
+        units = {"units": "degrees_north" if name == "lat" else "degrees_east"}
+        coords[name] = (name, even if is_even else nodes, units)
+    values = grid.transpose("lat", "lon").values.astype("float32")
+    lons, units = coords["lon"][1:]
+    spacing = _spacing(lons)
+    if not is_pixel_registered and abs(lons[-1] + spacing - lons[0] - 360.0) < (
+        1e-3 * spacing
+    ):
+        coords["lon"] = ("lon", np.append(lons, lons[0] + 360.0), units)
+        values = np.append(values, values[:, :1], axis=1)
+    grid = xr.DataArray(values, coords=coords, dims=("lat", "lon"), name="z")
+    grid.gmt.gtype = 1  # geographic
+    grid.gmt.registration = int(is_pixel_registered)
+    return grid
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -367,6 +384,12 @@ class PygmtPlotEngine(PlotEngine):
     ):
         """Use PyGMT to plot a grid onto a map.
 
+        Without a map on the figure yet, it gets one of the region of the grid.
+
+        In a subplot, GMT stretches a regional grid that is across the edge of a map of the whole
+        globe over that map, if the map is cylindrical equidistant. Give such a map another west
+        edge, or another projection.
+
         Parameters
         ----------
         ax_or_fig : pygmt.Figure()
@@ -459,36 +482,57 @@ class PygmtPlotEngine(PlotEngine):
             grdimage_kwargs["shading"] = shading
 
         lons, lats = (data.coords[name].values.astype(float) for name in ("lon", "lat"))
+        is_pixel_registered = _is_pixel_registered(lons, lats)
+        half_cells = [
+            0.5 * abs(_spacing(coords)) if is_pixel_registered else 0.0
+            for coords in (lons, lats)
+        ]
+        turns = 0.0
         region = _region_of_map(ax_or_fig)
         if region is None:
             # The map that GMT makes for a grid if there is none, which is no more than 15 cm
             # either way. (It can take the region of another command for that of the grid.)
-            region = (lons[0], lons[-1], np.min(lats), np.max(lats))
+            region = tuple(
+                edge
+                for coords, half_a_cell in zip((lons, lats), half_cells)
+                for edge in (np.min(coords) - half_a_cell, np.max(coords) + half_a_cell)
+            )
             shape = (region[1] - region[0]) / (region[3] - region[2])
             grdimage_kwargs["region"] = region
             grdimage_kwargs["projection"] = f"Q{15.0 * min(shape, 1.0)}c"
-        if _is_across_the_edge(lons, *region[:2]):
-            # Have GMT project the grid, which puts it on both sides. It does so anyway, but in
-            # cylindrical equidistant projections: there, it stretches such a grid over the map.
-            grdimage_kwargs["dpi"] = 300
+        elif region[1] - region[0] >= 360.0 - 1e-6:
+            turns, is_across_the_edge = _place_on_globe(lons, region[0], half_cells[0])
+            if is_across_the_edge:
+                # Have GMT project the grid, which puts it on both sides. It does so anyway, but
+                # in cylindrical equidistant projections: there, it stretches such a grid over
+                # the map.
+                grdimage_kwargs["dpi"] = 300
 
-        # As files, since GMT 6.5 misplaces some grids that it has from memory: the west of a
-        # global one on 0 to 360, unless its first column is there again at the end.
+        # As files, since GMT 6.5 misplaces some global grids that it has from memory, on a map of
+        # a region above all, and can crash.
         with tempfile.TemporaryDirectory() as folder:
             # (On Windows, neither netCDF nor GMT takes a path that is not in ASCII. And these
             # mean something in the names that GMT is given.)
-            is_path_for_gmt = folder.isascii() and not set("+=?'") & set(folder)
+            is_path_for_gmt = folder.isascii() and not set("+=?*[]'`") & set(folder)
             for name in ("grid", "shading"):
-                grid_or_shading = grdimage_kwargs.get(name)
-                if isinstance(grid_or_shading, xr.DataArray):
-                    # (GMT has all grids in 32 bits.)
-                    grid_or_shading = grid_or_shading.astype("float32")
-                    grid_or_shading.gmt.gtype = 1  # geographic
+                if isinstance(grdimage_kwargs.get(name), xr.DataArray):
+                    grid_for_gmt = _grid_for_gmt(
+                        grdimage_kwargs[name], turns, is_pixel_registered
+                    )
                     if is_path_for_gmt:
                         filename = str(Path(folder) / f"{name}.nc")
-                        _write_for_gmt(grid_or_shading, filename)
-                        grid_or_shading = filename
-                    grdimage_kwargs[name] = grid_or_shading
+                        # (GMT guesses the registration of a file without these, from whether its
+                        # first node is a multiple of its first step, and so from rounding.)
+                        for coords in (grid_for_gmt.lon, grid_for_gmt.lat):
+                            coords.attrs["actual_range"] = [
+                                float(coords.min()),
+                                float(coords.max()),
+                            ]
+                        grid_for_gmt.to_dataset().assign_attrs(
+                            node_offset=np.int32(is_pixel_registered)
+                        ).to_netcdf(filename)
+                        grid_for_gmt = filename
+                    grdimage_kwargs[name] = grid_for_gmt
             ax_or_fig.grdimage(**grdimage_kwargs)
 
     def plot_plate_motion_vectors(

@@ -442,8 +442,6 @@ def _rounded_by_netcdf(value, dtype, attributes):
     prefix, suffix = "_Quantize", "NumberOfSignificantDigits"
     for name, digits in attributes.items():
         if name.startswith(prefix) and name.endswith(suffix):
-            if not _is_rounded_by_netcdf(dtype, digits):
-                return []  # (or by too little to matter)
             try:
                 # (In memory: nothing is written to disk.)
                 with netCDF4.Dataset("rounded.nc", "w", diskless=True) as cdf:
@@ -458,9 +456,11 @@ def _rounded_by_netcdf(value, dtype, attributes):
                     variable[:] = [value, value]
                     return np.unique(np.ma.getdata(variable[:])).tolist()
             except Exception as error:
-                logger.warning(
-                    f"Could not find what netCDF rounded the missing value {value} to: {error}"
-                )
+                # (Not of 7 digits in 32 bits: netCDF 4.9 rounded to those, but later ones can't.)
+                if _is_rounded_by_netcdf(dtype, digits):
+                    logger.warning(
+                        f"Could not find what netCDF rounded the missing value {value} to: {error}"
+                    )
     return []
 
 
