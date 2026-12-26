@@ -108,6 +108,25 @@ def _image_extent_of_nodes(extent, shape, on_map=True):
     return (west, east, *edges(extent[2], extent[3], shape[0]))
 
 
+def _centred_on_image(ax, transform, extent):
+    """The projection and extent of an image to give a map of Cartopy: those that it has, or if it
+    is of a region that goes past 180 degrees, those on a `PlateCarree` centred on it. Cartopy wraps
+    each cell of it otherwise, which takes minutes for an image of many."""
+    west, east = extent[:2]
+    if (
+        transform != _PlateCarree()
+        or not -180.0 <= west < 180.0 < east
+        # (That is drawn as it is.)
+        or (ax.projection == transform and east <= 180.0 + transform.threshold)
+    ):
+        return transform, extent
+    middle = 0.5 * (west + east)
+    if ax.projection == _PlateCarree(central_longitude=middle):
+        middle -= 1.0  # (or the map would zoom in on it)
+    extent = (west - middle, east - middle, *extent[2:])
+    return _PlateCarree(central_longitude=middle), extent
+
+
 def _columns_from_180_west(lons):
     """The columns of a raster with these longitudes, and their longitudes, to draw it with on a map
     of Cartopy from 180 W to 180 E, if it goes all the way round: on 0 to 360, say. The first of
@@ -2092,11 +2111,20 @@ class Raster(object):
         if isinstance(ax, _GeoAxes) and "transform" not in kwargs.keys():
             kwargs["transform"] = _PlateCarree()
         data, extent, take = self._image(on_map=isinstance(ax, _GeoAxes))
+        data, origin = take(data), self.origin
         if np.ndim(kwargs.get("alpha")) == 2:
             kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
+            if origin == "upper":
+                # (Cartopy turns over the image, but not this.)
+                data, origin = data[::-1], "lower"
+                kwargs["alpha"] = kwargs["alpha"][::-1]
             # (Or Matplotlib 3.10.0 leaves it out, unless the image is drawn at 3 times its size.)
             kwargs.setdefault("interpolation_stage", "data")
-        im = ax.imshow(take(data), origin=self.origin, extent=extent, **kwargs)
+        if isinstance(ax, _GeoAxes):
+            kwargs["transform"], extent = _centred_on_image(
+                ax, kwargs["transform"], extent
+            )
+        im = ax.imshow(data, origin=origin, extent=extent, **kwargs)
         return im
 
     def _image(self, on_map=True):

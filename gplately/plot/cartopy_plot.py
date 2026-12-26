@@ -27,7 +27,7 @@ from geopandas.geodataframe import GeoDataFrame
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
-from ..raster import Raster, _image_extent_of_nodes
+from ..raster import Raster, _centred_on_image, _image_extent_of_nodes
 
 from ..tools import EARTH_RADIUS
 from .utils import plot_subduction_teeth
@@ -349,13 +349,18 @@ class CartopyPlotEngine(PlotEngine):
         if np.ndim(kwargs.get("alpha")) == 2:
             if take is not None:
                 kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
+            if origin == "upper":
+                # (Cartopy turns over the image, but not this.)
+                data, origin = data[::-1], "lower"
+                kwargs["alpha"] = np.asarray(kwargs["alpha"])[::-1]
             # (Or Matplotlib 3.10.0 leaves it out, unless the image is drawn at 3 times its size.)
             kwargs.setdefault("interpolation_stage", "data")
 
+        transform, extent = _centred_on_image(ax_or_fig, projection, extent)
         return ax_or_fig.imshow(
             data,
             extent=extent,
-            transform=projection,
+            transform=transform,
             origin=origin,
             **kwargs,
         )

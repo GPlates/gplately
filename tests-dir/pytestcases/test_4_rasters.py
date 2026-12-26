@@ -1756,6 +1756,31 @@ def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
             assert is_drawn.mean() * 360.0 == pytest.approx(65.0, abs=2.0)
 
 
+@pytest.mark.parametrize("in_a_file", [False, True])
+def test_raster_from_a_data_array_with_other_longitudes_than_of_its_columns(
+    tmp_path, in_a_file
+):
+    """Those of each cell, or of a single place."""
+    import xarray as xr
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    of_each_cell = [(("y", "x"), array) for array in np.meshgrid(lons, lats)]
+    for filename, others in (("a.nc", of_each_cell), ("b.nc", (3.0, 4.0))):
+        data_array = xr.DataArray(
+            values,
+            coords={"y": lats, "x": lons, **dict(zip(("lon", "lat"), others))},
+            dims=("y", "x"),
+            name="z",
+        )
+        if in_a_file:
+            data_array.to_netcdf(tmp_path / filename)
+            data_array = str(tmp_path / filename)
+        raster = gplately.Raster(data_array)
+        assert raster.extent == (100.0, 160.0, -40.0, 40.0)
+        np.testing.assert_allclose(raster.data, values)
+
+
 def test_square_grid_whose_coordinates_share_a_dimension(tmp_path):
     """Which of its dimensions is which cannot be told: it was taken to have a row for each
     longitude."""
@@ -4146,15 +4171,104 @@ def test_unevenly_spaced_rasters_are_drawn_where_they_are(tmp_path, lons, lats, 
     )
     is_in = np.full(expected.shape, True)
     if np.ptp(lons) < 300.0:
-        is_in = np.logical_and.outer(
-            (lat > lats.min()) & (lat < lats.max()),
-            (lon > lons.min()) & (lon < lons.max()),
+        # (Out to the edges of its cells, but for a pixel.)
+        south, west = (
+            coords.min() - 0.5 * np.abs(np.diff(np.sort(coords)))[0] + 0.6
+            for coords in (lats, lons)
         )
+        north, east = (
+            coords.max() + 0.5 * np.abs(np.diff(np.sort(coords)))[-1] - 0.6
+            for coords in (lats, lons)
+        )
+        lon = west + np.mod(lon - west, 360.0)
+        is_in = np.logical_and.outer((lat > south) & (lat < north), lon < east)
     is_red = image[..., 0] - image[..., 1] > 0.3
     assert not is_red[is_in].any()
     different = np.abs(240.0 * image[..., 1] - 120.0 - expected)
     assert (is_clear & is_in).mean() > (0.01 if np.ptp(lons) < 300.0 else 0.3)
     assert (different[is_clear & is_in] < 3.0).all()
+
+
+@pytest.mark.parametrize("how", ["plot", "plot_grid", "array"])
+def test_transparency_of_a_raster_with_north_first(how):
+    """Cartopy turns over such an image if it resamples it, but not its transparency."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    alpha = np.broadcast_to((90.0 + lats[:, None]) / 180.0, (len(lats), len(lons)))
+    for projection in (ccrs.PlateCarree(), ccrs.Robinson()):
+        pictures = []
+        for step in (1, -1):
+            raster = _wave_raster(lons, lats[::step])
+            figure = plt.figure()
+            ax = figure.add_subplot(projection=projection)
+            ax.set_global()
+            if how == "plot":
+                raster.plot(ax, alpha=alpha[::step])
+            else:
+                options = dict(projection=ccrs.PlateCarree(), alpha=alpha[::step])
+                if how == "array":
+                    options["origin"] = raster.origin
+                    raster = raster.data
+                CartopyPlotEngine().plot_grid(ax, raster, **options)
+            figure.canvas.draw()
+            pictures.append(np.asarray(figure.canvas.buffer_rgba()) / 255.0)
+            plt.close(figure)
+        # (But for pixels between two rows.)
+        differs = np.abs(pictures[0] - pictures[1]).max(axis=-1) > 0.02
+        assert differs.mean() < 0.02
+
+
+def test_images_across_180_degrees_are_centred_for_cartopy():
+    """It wraps each cell of them otherwise, and takes minutes for many. The map does not zoom in."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.raster import _centred_on_image
+
+    extent = (150.0, 210.0, -40.0, 20.0)
+    raster = _wave_raster(np.arange(151.0, 210.0, 2.0), np.arange(-39.0, 20.0, 2.0))
+    for projection in (
+        ccrs.PlateCarree(),
+        ccrs.PlateCarree(central_longitude=180),
+        ccrs.Robinson(),
+        ccrs.SouthPolarStereo(),
+    ):
+        figure = plt.figure()
+        ax = figure.add_subplot(projection=projection)
+        ax.set_global()
+        limits = ax.get_extent()
+        # As Cartopy draws it itself.
+        as_it_is = ax.imshow(
+            raster.data, extent=extent, origin="lower", transform=ccrs.PlateCarree()
+        ).get_array()
+        transform, new_extent = _centred_on_image(ax, ccrs.PlateCarree(), extent)
+        assert -180.0 <= new_extent[0] < new_extent[1] <= 180.0
+        assert transform != ccrs.PlateCarree() and transform != projection
+        for image in (
+            raster.plot(ax),
+            CartopyPlotEngine().plot_grid(ax, raster, projection=ccrs.PlateCarree()),
+            CartopyPlotEngine().plot_grid(
+                ax, raster.data, ccrs.PlateCarree(), extent=(151, 209, -39, 19)
+            ),
+        ):
+            is_there = ~np.ma.getmaskarray(as_it_is)
+            differs = np.ma.getmaskarray(image.get_array()) == is_there
+            assert is_there.any() and differs.mean() < 1e-3
+            differs |= is_there & (image.get_array().filled(0) != as_it_is.filled(0))
+            assert differs.mean() < 0.01 * is_there.mean()
+            assert ax.get_extent() == limits
+        plt.close(figure)
+        # One that does not go past 180 is left as it is, and one that goes past on both sides
+        # (since it goes all the way round), and one of another projection.
+        for args in (
+            (ccrs.PlateCarree(), (100.0, 180.0, -40.0, 20.0)),
+            (ccrs.PlateCarree(), (-182.5, 182.5, -40.0, 20.0)),
+            (ccrs.Mercator(), extent),
+        ):
+            assert _centred_on_image(ax, *args) == args
 
 
 def test_evenly_spaced_nodes():
