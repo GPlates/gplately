@@ -184,11 +184,9 @@ def _get_geometries_cartopy(filename, buffer=None):
     return buffer_func(geoms, buffer)
 
 
-# The common names of longitudes and latitudes, in lower case.
-_COORDINATE_NAMES = (
-    *("lon", "lons", "longitude", "x", "east", "easting", "eastings"),
-    *("lat", "lats", "latitude", "y", "north", "northing", "northings"),
-)
+# The common names of longitudes and latitudes, in lower case. The first of them that there is.
+LONGITUDE_NAMES = ("lon", "lons", "longitude", "x", "east", "easting", "eastings")
+LATITUDE_NAMES = ("lat", "lats", "latitude", "y", "north", "northing", "northings")
 
 
 def load_data_array_from_netcdf(filename, var_name=None, coordinate_names=()):
@@ -216,27 +214,36 @@ def load_data_array_from_netcdf(filename, var_name=None, coordinate_names=()):
         # Fallback for NetCDF files with multiple variables.
         dataset = xr.open_dataset(filename, decode_times=False)
         # Those that are not named after their dimensions, lon(nx) and lat(ny), are data to xarray.
+        names = (*LONGITUDE_NAMES, *LATITUDE_NAMES, *coordinate_names)
         dataset = dataset.set_coords(
             [
                 name
                 for name, variable in dataset.data_vars.items()
-                if (name in coordinate_names or name.lower() in _COORDINATE_NAMES)
-                and variable.ndim == 1
-                and variable.dims[0] not in dataset.coords
+                if variable.ndim == 1 and (name in names or name.lower() in names)
             ]
         )
+
+        def has_its_own(data_array):
+            # Two dimensions, and longitudes and latitudes for them.
+            has = {name.lower() for name in data_array.coords} | set(data_array.coords)
+            return data_array.ndim == 2 and (
+                len(data_array.coords) == 2
+                or (has & set(LONGITUDE_NAMES) and has & set(LATITUDE_NAMES))
+                or (any(coordinate_names) and has.issuperset(coordinate_names))
+            )
+
         if var_name and var_name in dataset.data_vars:
             raster_xr = dataset[var_name]
         else:
             for name in ["z", "data", "values"]:
                 if name in dataset.data_vars:
                     raster_xr = dataset[name]
-                    if raster_xr.ndim == 2 and len(raster_xr.coords) == 2:
+                    if has_its_own(raster_xr):
                         return raster_xr
 
             for name in dataset.data_vars:
                 raster_xr = dataset[name]
-                if raster_xr.ndim == 2 and len(raster_xr.coords) == 2:
+                if has_its_own(raster_xr):
                     return raster_xr
     assert (
         raster_xr is not None

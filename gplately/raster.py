@@ -58,6 +58,7 @@ from .geometry import pygplates_to_shapely
 from .lib.exceptions import NegativeReconstructionTime
 from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
 from .lib.move_raster import (
+    evenly_spaced_nodes,
     fitted,
     goes_all_the_way_round,
     in_or_near,
@@ -68,7 +69,12 @@ from .lib.move_raster import (
 )
 
 from .reconstruction import PlateReconstruction
-from .utils.io_utils import load_feature_collection, load_data_array_from_netcdf
+from .utils.io_utils import (
+    LATITUDE_NAMES,
+    LONGITUDE_NAMES,
+    load_data_array_from_netcdf,
+    load_feature_collection,
+)
 
 logger = logging.getLogger("gplately")
 
@@ -2085,27 +2091,50 @@ class Raster(object):
 
         if isinstance(ax, _GeoAxes) and "transform" not in kwargs.keys():
             kwargs["transform"] = _PlateCarree()
-        columns, extent = self._columns_of_image(on_map=isinstance(ax, _GeoAxes))
-        data = self.data
-        if columns is not None:
-            data = data[:, columns]
-            if np.ndim(kwargs.get("alpha")) == 2:
-                kwargs["alpha"] = np.asarray(kwargs["alpha"])[:, columns]
-        im = ax.imshow(data, origin=self.origin, extent=extent, **kwargs)
+        data, extent, take = self._image(on_map=isinstance(ax, _GeoAxes))
+        if np.ndim(kwargs.get("alpha")) == 2:
+            kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
+        im = ax.imshow(take(data), origin=self.origin, extent=extent, **kwargs)
         return im
 
-    def _columns_of_image(self, on_map=True):
-        """How to draw the raster with ``imshow()``: the columns of its data to draw, or None for all
-        of them as they are, and the extent of the image. On a map of Cartopy, those are from 180 W
-        to 180 E if it goes all the way round (see `_columns_from_180_west`)."""
-        columns, lons = (
-            _columns_from_180_west(self.lons) if on_map else (None, self.lons)
+    def _image(self, on_map=True):
+        """How to draw the raster with ``imshow()``, which has all rows and columns the same
+        distance apart: its data, the extent of the image, and a function that takes the rows and
+        columns to draw from the data, or from another array for them (of transparency, say).
+
+        Those are its own, if they are evenly spaced (see `evenly_spaced_nodes`). On a map of
+        Cartopy, they are from 180 W to 180 E if it goes all the way round (see
+        `_columns_from_180_west`)."""
+        rows, lats = evenly_spaced_nodes(self.lats, is_longitude=False)
+        columns, lons = evenly_spaced_nodes(self.lons, is_longitude=True)
+        moved = None
+        if on_map:
+            moved, lons = _columns_from_180_west(lons)
+
+        def take(values):
+            values = values if rows is None else values[rows]
+            for some_columns in (columns, moved):
+                values = values if some_columns is None else values[:, some_columns]
+            return values
+
+        extent = _image_extent_of_nodes(
+            (lons[0], lons[-1], np.min(lats), np.max(lats)),
+            (len(lats), len(lons)),
+            # (From 180 W, it is where Cartopy draws all of it.)
+            on_map=on_map and moved is None,
         )
-        extent = (lons[0], lons[-1], np.min(self.lats), np.max(self.lats))
-        shape = (len(self.lats), len(lons))
-        # (From 180 W, it is where Cartopy draws all of it.)
-        on_another_turn = on_map and columns is None
-        return columns, _image_extent_of_nodes(extent, shape, on_another_turn)
+        return self.data, extent, take
+
+    def _evenly_spaced(self) -> "Raster":
+        """This raster, or one with its values at evenly spaced nodes if its own are not (see
+        `evenly_spaced_nodes`), to draw with PyGMT."""
+        rows, lats = evenly_spaced_nodes(self.lats, is_longitude=False)
+        columns, lons = evenly_spaced_nodes(self.lons, is_longitude=True)
+        if rows is None and columns is None:
+            return self
+        data = self.data if rows is None else self.data[rows]
+        data = data if columns is None else data[:, columns]
+        return self.__class__(data, lons=lons, lats=lats)
 
     def _reconstruct_impl(
         self,
@@ -3048,12 +3077,18 @@ class Raster(object):
 
     def _names_of_coordinates(self, x_data_array: xr.DataArray):
         """The names of the longitudes and latitudes of a DataArray: None for one it has not got."""
-        lon_name = lat_name = None
-        for name in x_data_array.coords:
-            if lon_name is None and self._is_a_common_name_for_longitude(str(name)):
-                lon_name = name
-            if lat_name is None and self._is_a_common_name_for_latitude(str(name)):
-                lat_name = name
+
+        def first_of(common_names):
+            # (Not those of a single value, or of each cell.)
+            names = {
+                str(name).lower(): name
+                for name, coord in x_data_array.coords.items()
+                if coord.ndim == 1
+            }
+            return next((names[name] for name in common_names if name in names), None)
+
+        lon_name = first_of(LONGITUDE_NAMES)
+        lat_name = first_of(LATITUDE_NAMES)
         if self._lon_name in x_data_array.coords:
             lon_name = self._lon_name
         if self._lat_name in x_data_array.coords:
@@ -3159,27 +3194,11 @@ class Raster(object):
 
     def _is_a_common_name_for_longitude(self, name: str) -> bool:
         """Return True if the `name` parameter is a possible common name for longitude."""
-        return name.lower() in [
-            "lon",
-            "lons",
-            "longitude",
-            "x",
-            "east",
-            "easting",
-            "eastings",
-        ]
+        return name.lower() in LONGITUDE_NAMES
 
     def _is_a_common_name_for_latitude(self, name: str) -> bool:
         """Return True if the `name` parameter is a possible common name for latitude."""
-        return name.lower() in [
-            "lat",
-            "lats",
-            "latitude",
-            "y",
-            "north",
-            "northing",
-            "northings",
-        ]
+        return name.lower() in LATITUDE_NAMES
 
     def _parse_fill_value(self, fill_value):
         """Normalize ``fill_value`` to match raster dimensionality and dtype.

@@ -1719,15 +1719,25 @@ def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
 
     lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
     values = _wave(*np.meshgrid(lons, lats))
-    for dimensions in (("ny", "nx"), ("nx", "ny")):
-        filename = str(tmp_path / f"{dimensions[0]}.nc")
+    for dimensions, others in (
+        (("ny", "nx"), ()),
+        (("nx", "ny"), ()),
+        # With other variables for the dimensions: their numbers, say.
+        (("ny", "nx"), ("ny", "nx")),
+        (("y", "x"), ("y", "x")),
+    ):
+        filename = str(tmp_path / f"{dimensions[0]}{len(others)}.nc")
+        row, column = sorted(dimensions, key=lambda name: "x" in name)
         with netCDF4.Dataset(filename, "w") as cdf:
-            cdf.createDimension("nx", len(lons))
-            cdf.createDimension("ny", len(lats))
+            cdf.createDimension(column, len(lons))
+            cdf.createDimension(row, len(lats))
+            for name in others:
+                size = len(cdf.dimensions[name])
+                cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
             variables = [
-                (names[0], ("nx",), lons),
-                (names[1], ("ny",), lats),
-                ("z", dimensions, values if dimensions[0] == "ny" else values.T),
+                (names[0], (column,), lons),
+                (names[1], (row,), lats),
+                ("z", dimensions, values if dimensions[0] == row else values.T),
             ]
             for index in order:
                 name, its_dimensions, data = variables[index]
@@ -1744,6 +1754,23 @@ def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
             )
             is_drawn = np.isfinite(picture[len(picture) // 2])
             assert is_drawn.mean() * 360.0 == pytest.approx(65.0, abs=2.0)
+
+
+def test_square_grid_whose_coordinates_share_a_dimension(tmp_path):
+    """Which of its dimensions is which cannot be told: it was taken to have a row for each
+    longitude."""
+    import netCDF4
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 21.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    filename = str(tmp_path / "square.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        cdf.createDimension("n", len(lons))
+        cdf.createVariable("lon", "f8", ("n",))[:] = lons
+        cdf.createVariable("lat", "f8", ("n",))[:] = lats
+        cdf.createVariable("z", "f8", ("n", "n"))[:] = values
+    np.testing.assert_allclose(gplately.read_netcdf_grid(filename), values)
+    np.testing.assert_allclose(gplately.Raster(filename).data, values)
 
 
 def test_raster_from_a_file_that_cannot_be_read(tmp_path):
@@ -4038,6 +4065,193 @@ def test_cartopy_shades_with_a_data_array(lons):
             plt.close(figure)
     for picture in pictures[1:]:
         np.testing.assert_allclose(picture, pictures[0], atol=1e-6)
+
+
+_EQUAL_AREAS = np.degrees(np.arcsin(np.linspace(-1.0, 1.0, 61)))
+_FINER_AT_GREENWICH = np.r_[0.0:20.0:0.5, 20.0:340.0:5, 340.0:360.0:0.5]
+
+
+@pytest.mark.parametrize("how", ["plot_grid", "plot", "pygmt"])
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.arange(0.0, 360.0, 5.0), _EQUAL_AREAS),
+        (np.arange(-180.0, 180.0, 5.0), _EQUAL_AREAS[::-1]),
+        (_FINER_AT_GREENWICH, np.arange(-90.0, 91.0, 5.0)),
+        (_FINER_AT_GREENWICH, _EQUAL_AREAS),
+        # Gaussian: as good as evenly spaced, but for a strip at the poles that was left out.
+        (
+            np.arange(0.0, 360.0, 3.75),
+            np.degrees(np.arcsin(np.polynomial.legendre.leggauss(48)[0])),
+        ),
+        # A region.
+        (
+            100.0 + 50.0 * np.linspace(0.0, 1.0, 30) ** 1.5,
+            -40.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5,
+        ),
+        (
+            100.0 + 50.0 * np.linspace(1.0, 0.0, 30) ** 1.5,
+            -40.0 + 60.0 * np.linspace(1.0, 0.0, 25) ** 1.5,
+        ),
+    ],
+)
+def test_unevenly_spaced_rasters_are_drawn_where_they_are(tmp_path, lons, lats, how):
+    """They were drawn as if evenly spaced."""
+    import cartopy.crs as ccrs
+    import matplotlib.image
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    raster = _wave_raster(lons, lats)
+    if how == "pygmt":
+        pygmt = pytest.importorskip("pygmt")
+        palette, picture = str(tmp_path / "gray.cpt"), str(tmp_path / "map.png")
+        with pygmt.config(COLOR_NAN="red"):
+            pygmt.makecpt(cmap="gray", series=(-120, 120), output=palette)
+        figure = pygmt.Figure()
+        figure.basemap(region="d", projection="Q0/18c", frame="+gred")
+        PygmtPlotEngine().plot_grid(figure, raster, cmap=palette)
+        figure.savefig(picture, dpi=100, crop=True)
+        image = matplotlib.image.imread(picture)[..., :3]
+    else:
+        figure = plt.figure(figsize=(7.2, 3.6), dpi=100)
+        ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+        ax.set_global()
+        ax.set_facecolor("red")
+        options = dict(cmap="gray", vmin=-120, vmax=120, interpolation="nearest")
+        if how == "plot":
+            raster.plot(ax, **options)
+        else:
+            CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), **options
+            )
+        figure.canvas.draw()
+        image = np.asarray(figure.canvas.buffer_rgba())[..., :3] / 255.0
+        plt.close(figure)
+    height, width = image.shape[:2]
+    lon = (np.arange(width) + 0.5) * 360.0 / width - 180.0
+    lat = 90.0 - (np.arange(height) + 0.5) * 180.0 / height
+    # (Not at the edge of the map, where its frame is.)
+    image, lon, lat = image[4:-4, 4:-4], lon[4:-4], lat[4:-4]
+    to_lons = np.abs(np.mod(np.subtract.outer(lon, lons) + 180.0, 360.0) - 180.0)
+    to_lats = np.abs(np.subtract.outer(lat, lats))
+    # Each pixel is that of the nearest node (unless it is as good as half way between two).
+    expected = raster.data[np.ix_(to_lats.argmin(axis=1), to_lons.argmin(axis=1))]
+    is_clear = np.logical_and.outer(
+        *(
+            np.subtract(*np.sort(distances, axis=1)[:, 1::-1].T) > 1.0
+            for distances in (to_lats, to_lons)
+        )
+    )
+    is_in = np.full(expected.shape, True)
+    if np.ptp(lons) < 300.0:
+        is_in = np.logical_and.outer(
+            (lat > lats.min()) & (lat < lats.max()),
+            (lon > lons.min()) & (lon < lons.max()),
+        )
+    is_red = image[..., 0] - image[..., 1] > 0.3
+    assert not is_red[is_in].any()
+    different = np.abs(240.0 * image[..., 1] - 120.0 - expected)
+    assert (is_clear & is_in).mean() > (0.01 if np.ptp(lons) < 300.0 else 0.3)
+    assert (different[is_clear & is_in] < 3.0).all()
+
+
+def test_evenly_spaced_nodes():
+    from gplately.lib.move_raster import evenly_spaced_nodes
+
+    for coords, is_longitude in (
+        (np.arange(-180.0, 181.0, 5.0), True),
+        (np.arange(360.0, -1.0, -5.0), True),
+        (np.arange(-87.5, 90.0, 5.0), False),
+        (np.arange(-90.0, 91.0, 5.0), False),
+        (np.arange(20.0, 50.0), False),
+        (np.array([10.0]), False),
+        (np.array([10.0, 20.0]), True),
+    ):
+        index, nodes = evenly_spaced_nodes(coords, is_longitude)
+        assert index is None
+        np.testing.assert_array_equal(nodes, coords)
+    # All the way round, with the first again at the end.
+    index, nodes = evenly_spaced_nodes(_FINER_AT_GREENWICH, True)
+    np.testing.assert_allclose((nodes[0], nodes[-1]), (-0.25, 359.75))
+    assert index[0] == index[-1] == 0
+    np.testing.assert_allclose(np.diff(nodes), nodes[1] - nodes[0])
+    np.testing.assert_array_equal(np.unique(index), np.arange(len(_FINER_AT_GREENWICH)))
+    # Out to the poles, and in the same order.
+    for lats in (_EQUAL_AREAS, _EQUAL_AREAS[::-1]):
+        index, nodes = evenly_spaced_nodes(lats, False)
+        np.testing.assert_allclose((nodes[0], nodes[-1]), lats[[0, -1]])
+        assert np.abs(lats[index] - nodes).max() < 0.51 * np.diff(_EQUAL_AREAS).max()
+    # From edge to edge, but no more than are worth it if some are very narrow.
+    index, nodes = evenly_spaced_nodes(np.array([10.0, 10.0001, 20.0, 40.0]), False)
+    assert len(nodes) == 4001 and nodes[0] == 9.99995 and nodes[-1] == 50.0
+
+
+def test_transparency_and_shading_of_an_unevenly_spaced_raster():
+    """They are arrays of its rows and columns."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lons = np.arange(-180.0, 181.0)  # (Cartopy resamples wider cells)
+    raster = _wave_raster(lons, _EQUAL_AREAS)
+    alpha = np.broadcast_to((90.0 + _EQUAL_AREAS[:, None]) / 180.0, raster.shape)
+    for how in ("plot_grid", "plot"):
+        figure = plt.figure()
+        ax = figure.add_subplot(projection=ccrs.PlateCarree())
+        if how == "plot":
+            image = raster.plot(ax, alpha=alpha)
+        else:
+            image = CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), alpha=alpha
+            )
+        drawn, south, north = image.get_alpha(), *image.get_extent()[2:]
+        assert drawn.shape == image.get_array().shape[:2]
+        half = 0.5 * (north - south) / len(drawn)
+        lats = np.linspace(south + half, north - half, len(drawn))
+        # Each is that of the nearest row.
+        nearest = np.abs(np.subtract.outer(lats, _EQUAL_AREAS))
+        from_middle = np.abs(180.0 * drawn[:, 0] - 90.0 - lats)
+        np.testing.assert_allclose(from_middle, nearest.min(axis=1), atol=1e-6)
+        plt.close(figure)
+    # One colour, on slopes in the north and on the flat in the south.
+    slope = 1000.0 * np.sin(np.radians(6.0 * lons)) * (_EQUAL_AREAS[:, None] > 0.0)
+    raster = gplately.Raster(np.ones(raster.shape), lons=lons, lats=_EQUAL_AREAS)
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    image = CartopyPlotEngine().plot_grid(
+        ax, raster, projection=ccrs.PlateCarree(), shading=slope
+    )
+    differs = np.ptp(np.asarray(image.get_array()), axis=1).max(axis=-1) > 1e-3
+    lats = np.linspace(*image.get_extent()[2:], len(differs))
+    plt.close(figure)
+    # (The slope at the last row on the flat is that from it to the next.)
+    assert differs[lats > 3.0].all() and not differs[lats < -5.0].any()
+
+
+def test_pygmt_shades_an_unevenly_spaced_raster(tmp_path):
+    """With shading on its own rows, which were taken to be evenly spaced too."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    lons = np.arange(0.0, 360.0, 5.0)
+    raster = gplately.Raster(np.ones((61, 72)), lons=lons, lats=_EQUAL_AREAS)
+    raster.data[0] = 2.0
+    # Slopes to the north of 40 degrees, where row 50 of 61 is. (60, if they were evenly spaced.)
+    slope = 1000.0 * np.sin(np.radians(6.0 * lons)) * (_EQUAL_AREAS[:, None] > 40.0)
+    shading = gplately.Raster(slope, lons=lons, lats=_EQUAL_AREAS).to_data_array()
+    figure = pygmt.Figure()
+    figure.basemap(region="d", projection="Q0/12c", frame="+gred")
+    PygmtPlotEngine().plot_grid(figure, raster, cmap="viridis", shading=shading)
+    picture = str(tmp_path / "map.png")
+    figure.savefig(picture, dpi=80, crop=True)
+    image = matplotlib.image.imread(picture)[4:-4, 4:-4, :3]
+    differs = np.ptp(image, axis=1).max(axis=-1) > 0.05
+    lat = np.linspace(87.0, -87.0, len(differs))
+    assert differs[(lat > 45.0) & (lat < 80.0)].mean() > 0.9
+    assert not differs[(lat < 35.0) & (lat > -70.0)].any()
 
 
 def test_cartopy_draws_an_array_where_its_extent_says():

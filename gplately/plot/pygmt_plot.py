@@ -321,6 +321,7 @@ class PygmtPlotEngine(PlotEngine):
 
         # we need to convert the grid data to xarray.DataArray for pygmt.grdimage().
         if isinstance(grid, Raster):
+            grid = grid._evenly_spaced()
             data = xr.DataArray(
                 data=grid.data,
                 dims=["lat", "lon"],
@@ -355,6 +356,13 @@ class PygmtPlotEngine(PlotEngine):
                 assert (
                     pygmt is not None
                 ), "PyGMT must be available to use PygmtPlotEngine."
+                shading_raster = Raster(shading)
+                even_shading = shading_raster._evenly_spaced()
+                if even_shading is not shading_raster:
+                    # (Interpolated, so that its slopes are.)
+                    shading = shading_raster.resize(
+                        *even_shading.shape[::-1], method="linear"
+                    ).to_data_array()
                 shading = pygmt.grdgradient(grid=shading, radiance=[315, 45])
                 shading = to_geographic_data_array(shading)
                 if shading.shape != data.shape or not all(

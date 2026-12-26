@@ -293,11 +293,10 @@ class CartopyPlotEngine(PlotEngine):
         # Override matplotlib default origin ('upper')
         origin = kwargs.pop("origin", "lower")
 
-        columns = None
+        take = None
         if isinstance(grid, Raster):
-            columns, extent = grid._columns_of_image()
+            data, extent, take = grid._image()
             origin = grid.origin
-            data = grid.data
         else:
             data = grid
             extent = _image_extent_of_nodes(extent, np.shape(data))
@@ -345,10 +344,10 @@ class CartopyPlotEngine(PlotEngine):
                 **shading_kwargs,
             )
 
-        if columns is not None:
-            data = data[:, columns]
+        if take is not None:
+            data = take(data)
             if np.ndim(kwargs.get("alpha")) == 2:
-                kwargs["alpha"] = np.asarray(kwargs["alpha"])[:, columns]
+                kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
 
         return ax_or_fig.imshow(
             data,

@@ -577,9 +577,12 @@ def read_netcdf_grid(
         cdf_grid = cdf[key_z][:]
         cdf_lon = cdf[key_lon][:]
         cdf_lat = cdf[key_lat][:]
-        if cdf[key_z].dimensions == (
-            *cdf[key_lon].dimensions,
-            *cdf[key_lat].dimensions,
+        lon_dimensions, lat_dimensions = (
+            cdf[name].dimensions for name in (key_lon, key_lat)
+        )
+        if (
+            cdf[key_z].dimensions == (*lon_dimensions, *lat_dimensions)
+            and lon_dimensions != lat_dimensions
         ):
             # Stored with a row for each longitude: the grid has a row for each latitude.
             cdf_grid = cdf_grid.T
