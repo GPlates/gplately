@@ -4269,6 +4269,10 @@ def test_images_across_180_degrees_are_centred_for_cartopy():
             (ccrs.Mercator(), extent),
         ):
             assert _centred_on_image(ax, *args) == args
+        # Nor one that goes less than half a degree past it, if Cartopy draws it as it is.
+        args = (ccrs.PlateCarree(), (100.0, 180.4, -40.0, 20.0))
+        is_drawn_as_it_is = projection == ccrs.PlateCarree()
+        assert (_centred_on_image(ax, *args) == args) == is_drawn_as_it_is
 
 
 def test_evenly_spaced_nodes():
