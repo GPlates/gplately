@@ -14,7 +14,7 @@
 #    with this program; if not, write to Free Software Foundation, Inc.,
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
-import contextlib, ctypes, io, logging, os, tempfile
+import contextlib, ctypes, io, logging, os, re, tempfile
 from pathlib import Path
 from typing import Any
 import numpy as np
@@ -107,11 +107,30 @@ def _cells_in_360(spacing):
     return cells if abs(360.0 / spacing - cells) < 1e-2 else None
 
 
+def _without_rounding(coords):
+    """These longitudes or latitudes as they would be but for rounding: exactly evenly spaced, by whole
+    arc seconds if they are to 32 bits, and from a multiple of half a cell if nearly from one.
+
+    GMT takes the grid of a file to be so (from 100.3 if it is from 100.30000305, which is 100.3 in
+    32 bits), and `_is_garbled_by_gmt` has to know where GMT has it."""
+    spacing, cells = _spacing(coords), len(coords) - 1
+    even = coords[0] + spacing * np.arange(cells + 1)
+    if np.abs(coords - even).max() >= 1e-2 * abs(spacing):
+        return coords
+    whole = np.round(3600.0 * spacing) / 3600.0
+    if whole != 0.0 and abs(whole - spacing) * cells < 1.2e-7 * np.abs(coords).max():
+        spacing = whole
+    first = np.round(coords[0] / (0.5 * spacing)) * (0.5 * spacing)
+    first = first if abs(first - coords[0]) < 1e-2 * abs(spacing) else coords[0]
+    return first + spacing * np.arange(cells + 1)
+
+
 def _is_pixel_registered(lons, lats):
     """Whether the nodes of a grid are the centres of cells: half a cell off a multiple of the
     spacing (0.5 to 359.5 by -89.5 to 89.5, say). GMT has the grid out to the edges of the cells
     then, so not if those are past a pole, or more than once round. (Nodes on -180 and 180, or
     on both poles, can be half a cell off too: an even number of them is.)"""
+    lons, lats = _without_rounding(lons), _without_rounding(lats)
     for coords in (lons, lats):
         if abs(np.mod(coords[0] / _spacing(coords), 1.0) - 0.5) > 1e-2:
             return False
@@ -149,7 +168,8 @@ def _is_garbled_by_gmt(past_map, size_of_map, spacing, is_pixel_registered):
     of the map for a moment, if it goes a cell or more past it. That gives it another spacing, if
     the map is not a whole number of cells wide, and the spacing is not put back (in GMT's
     `grdimage_reset_grd_minmax()`). From that, GMT then has the number of columns wrong by one,
-    unless the spacing is so little different that it is rounded away."""
+    unless the spacing is so little different that it is rounded away. (Not for nodes in cylindrical
+    equidistant projections, for which GMT reads no more of a grid than it needs.)"""
     # GMT only reads so much of the grid.
     needed = (0.5 if is_pixel_registered else 1.5) * spacing
     past_map = [
@@ -157,33 +177,35 @@ def _is_garbled_by_gmt(past_map, size_of_map, spacing, is_pixel_registered):
         for past in past_map
     ]
     cells = (size_of_map + sum(past_map)) / spacing
+    # (More are garbled if they end there, so they are taken to if they go a cell past but for rounding.)
     cells_then = (
-        size_of_map + sum(past for past in past_map if past < (1.0 - 1e-6) * spacing)
+        size_of_map + sum(past for past in past_map if past < (1.0 - 1e-4) * spacing)
     ) / spacing
     return bool(abs(cells * np.round(cells_then) / cells_then - cells) > 0.49)
 
 
-def _is_on_map(coords, lowest, highest, half_a_cell):
-    """Which cells, or nodes, of these longitudes or latitudes a map from `lowest` to `highest`
-    needs: those that any of is on it, and also the nodes next to it."""
-    reach = half_a_cell or _spacing(coords)
-    reach -= 1e-3 * _spacing(coords)
-    return (coords > lowest - reach) & (coords < highest + reach)
+def _split(places, coords, by_cells, times):
+    """The rows or columns of a grid with each cell in so many, or so many steps from each node to the
+    next: the place that each is at in the grid (0.2 is between the first two nodes), and their
+    coordinates."""
+    step = _spacing(coords) / times
+    if by_cells:
+        steps = np.arange(len(coords) * times)
+        return places[steps // times], coords[0] + step * (steps - 0.5 * (times - 1))
+    steps = np.arange((len(coords) - 1) * times + 1)
+    # (NaN next to one that the grid does not have.)
+    is_there = np.isfinite(places[(steps + times - 1) // times])
+    places = np.where(is_there, places[steps // times] + steps % times / times, np.nan)
+    return places, coords[0] + step * steps
 
 
-def _part_on_map(coords, is_there, lowest, highest, half_a_cell):
-    """The part of a grid to give GMT for a map of a region that goes from `lowest` to `highest`,
-    as the first and last (index) of these longitudes or latitudes. None if nothing of the grid is
-    there, or it only touches the map. `is_there` is False for those that the grid does not have.
-
-    They are those that the map needs, and up to 3 more on each side for GMT to interpolate with:
-    as many as it draws rightly."""
+def _largest_part(
+    places, coords, lowest, highest, by_cells, can_be_garbled=True, pole=np.inf
+):
+    """The first and last (and one more) of the rows or columns that `_part_on_map` gives GMT, if it is
+    to be of these, and whether that is enough."""
     spacing = _spacing(coords)
-    on_map = np.flatnonzero(is_there & _is_on_map(coords, lowest, highest, half_a_cell))
-    if len(on_map) == 0:
-        return None
-    first, last = on_map[0], on_map[-1]
-    size_of_map = highest - lowest
+    half_a_cell = 0.5 * spacing if by_cells else 0.0
 
     def past_map(part):
         return (
@@ -191,35 +213,113 @@ def _part_on_map(coords, is_there, lowest, highest, half_a_cell):
             (coords[part[1]] + half_a_cell) - highest,
         )
 
-    on_it = size_of_map + sum(min(past, 0.0) for past in past_map((first, last)))
-    if on_it < 1e-3 * spacing:
-        return None
+    is_there = np.isfinite(places)
+    to_pole = pole - np.abs(coords) - half_a_cell
+    is_at_pole = to_pole < 1e-3 * spacing
+    is_past_map = np.where(coords > 0.0, highest < pole - 1e-6, lowest > 1e-6 - pole)
+    can_be_given = is_there & ~(is_at_pole & is_past_map)
+    on_map = np.flatnonzero(
+        _is_needed(coords, lowest, highest, by_cells) & can_be_given
+    )
+    if len(on_map) == 0:
+        return 0, 0, False
+    first, last = on_map[0], on_map[-1]
     parts = [
         (first - before, last + after)
         for before in range(min(first, 3) + 1)
         for after in range(min(len(coords) - 1 - last, 3) + 1)
-        if is_there[first - before : first].all()
-        and is_there[last + 1 : last + 1 + after].all()
+        if can_be_given[first - before : first].all()
+        and can_be_given[last + 1 : last + 1 + after].all()
     ]
     # (Without any more, there is less than a cell past the map, and GMT leaves it as it is.)
     parts = [
         part
         for part in parts
         if part == (first, last)
-        or not _is_garbled_by_gmt(
-            past_map(part), size_of_map, spacing, half_a_cell > 0.0
-        )
+        or not can_be_garbled
+        or not _is_garbled_by_gmt(past_map(part), highest - lowest, spacing, by_cells)
     ]
-    return max(parts, key=lambda part: (min(past_map(part)), sum(past_map(part))))
+    first, last = part = max(
+        parts, key=lambda part: (min(past_map(part)), sum(past_map(part)))
+    )
+    is_end_of_grid = (
+        first == 0 or not is_there[first - 1],
+        last == len(coords) - 1 or not is_there[last + 1],
+    )
+    is_enough = last > first and all(
+        past >= 0.499 * spacing or at_pole or (is_end and last - first >= 50)
+        for past, at_pole, is_end in zip(
+            past_map(part), is_at_pole[[first, last]], is_end_of_grid
+        )
+    )
+    return first, last + 1, is_enough
 
 
-def _columns_on_map(lons, west, east, half_a_cell):
+def _is_needed(coords, lowest, highest, by_cells):
+    """Which rows or columns a map from `lowest` to `highest` needs: the cells that any of is on it, or
+    the nodes on it and next to it."""
+    spacing = _spacing(coords)
+    reach = (0.5 if by_cells else 1.0) * spacing
+    reach -= 1e-3 * min(spacing, highest - lowest)
+    return (coords > lowest - reach) & (coords < highest + reach)
+
+
+def _part_on_map(
+    places, coords, lowest, highest, by_cells, can_be_garbled=True, pole=np.inf
+):
+    """The part of a grid to give GMT for a map that goes from `lowest` to `highest`, of these
+    longitudes or latitudes: the place of each of its rows or columns in the grid (of `places`, which
+    has NaN for those that the grid does not have), and their coordinates. None of them, if nothing
+    of the grid is there, or it only touches the map.
+
+    They are those that the map needs, and up to 3 more on each side for GMT to interpolate with:
+    as many as it draws rightly, on a map of a region (`can_be_garbled`). There is none at a pole that
+    the map does not go to: a pole is nowhere in Mercator, and GMT draws nothing then.
+
+    If those are too few, the cells of the grid are split. GMT does not read a grid of a single row or
+    column. And it leaves gaps of up to half a cell at edges that are curved, unless the grid goes
+    that far past them. A grid that ends there, or on the map, can't (but at a pole there are none),
+    so it has at least 50 rows or columns: the gaps are small then. (Or as small as they get with 3
+    times those of the grid, or with 2000: a map can end next to a pole.)"""
+    spacing = _spacing(coords)
+    needed = np.flatnonzero(
+        _is_needed(coords, lowest, highest, by_cells) & np.isfinite(places)
+    )
+    if len(needed) == 0:
+        return places[:0], coords[:0]
+    half_a_cell = 0.5 * spacing if by_cells else 0.0
+    size_on_map = min(coords[needed[-1]] + half_a_cell, highest) - max(
+        coords[needed[0]] - half_a_cell, lowest
+    )
+    if size_on_map < 1e-3 * min(spacing, highest - lowest):
+        return places[:0], coords[:0]
+    # (Only those near the map, which can be a tiny part of a cell.)
+    near = slice(max(needed[0] - 3, 0), needed[-1] + 4)
+    places, coords = places[near], coords[near]
+    times = 1
+    while True:
+        split_places, split_coords = _split(places, coords, by_cells, times)
+        first, end, is_enough = _largest_part(
+            *(split_places, split_coords, lowest, highest),
+            *(by_cells, can_be_garbled, pole),
+        )
+        times = max(times + 1, int(1.5 * times))
+        if not by_cells:
+            times |= (
+                1  # odd: none is half way between a node with a value and one without
+            )
+        if is_enough or times * len(coords) > max(2000, 3 * len(coords)):
+            # (If there is still only one, it is a hair at the edge of the map.)
+            end = end if end - first > 1 else first
+            return split_places[first:end], split_coords[first:end]
+
+
+def _columns_on_map(lons, west, east, by_cells):
     """The part of a grid with these longitudes to give GMT for a map of a region from `west` to
-    `east`: the index of each of its columns, and their longitudes, on the turn of the map. (No
-    columns, if there is nothing of it there.)
+    `east`, as `_part_on_map` has it: on the turn of the map.
 
     If both ends of a grid that goes nearly all the way round are on the map, it is from one to
-    the other, and the index is -1 for the columns between them. GMT would only draw one end. (It
+    the other, and the place is NaN for the columns between them. GMT would only draw one end. (It
     has some other wide grids on the wrong turn, or never returns.) The narrower end is up to half
     a cell out, if the spacing of the grid does not go into 360 degrees."""
     spacing = _spacing(lons)
@@ -231,25 +331,38 @@ def _columns_on_map(lons, west, east, half_a_cell):
     first = lons[0] + turns[np.argmax(on_map)]
     # Counted on from there, past both edges of the map, however often round.
     counts = np.arange(
-        int(np.floor((west - first) / spacing)) - 5,
-        int(np.ceil((east - first) / spacing)) + 6,
+        np.floor((west - first) / spacing) - 5.0,
+        np.ceil((east - first) / spacing) + 6.0,
     )
-    columns = np.mod(counts, round(360.0 / spacing))
-    columns[columns >= len(lons)] = -1
-    on_turn = first + spacing * counts
-    part = _part_on_map(on_turn, columns >= 0, west, east, half_a_cell)
-    if part is None:
-        return columns[:0], on_turn[:0]
-    return columns[part[0] : part[1] + 1], on_turn[part[0] : part[1] + 1]
+    columns = round(360.0 / spacing)
+    is_there = np.mod(counts, columns) < len(lons)
+    places, new_lons = _part_on_map(
+        *(np.where(is_there, counts, np.nan), first + spacing * counts),
+        *(west, east, by_cells),
+    )
+    # (There can be one more than go once round.)
+    is_on_this_turn = (places >= 0.0) & (places <= len(lons) - 1.0)
+    return np.where(is_on_this_turn, places, np.mod(places, columns)), new_lons
 
 
-def _rows_on_map(lats, south, north, half_a_row):
-    """The part of a grid with these latitudes to give GMT for a map of a region from `south` to
-    `north`, as `_part_on_map` has it. That is without a pole beside the map, which is nowhere in
-    Mercator: GMT draws nothing then."""
-    is_pole = np.abs(lats) + half_a_row > 90.0 - 1e-3 * _spacing(lats)
-    is_there = ~is_pole | _is_on_map(lats, south, north, half_a_row)
-    return _part_on_map(lats, is_there, south, north, half_a_row)
+def _values_at(values, places, axis):
+    """The values of a grid at these places along one of its axes (from `_part_on_map`): NaN where the
+    grid has none. Those between two nodes are in between theirs, or that of the nearer one if they
+    are not both numbers. After the last column is the first."""
+    is_there = np.isfinite(places)
+    places = np.where(is_there, places, 0.0)
+
+    def at(whole_places):
+        return values.take(np.mod(whole_places.astype(int), values.shape[axis]), axis)
+
+    found = at(np.rint(places))
+    part = places - np.floor(places)
+    if part.any():
+        part = part if axis == 1 else part[:, np.newaxis]
+        between = (1.0 - part) * at(np.floor(places)) + part * at(np.ceil(places))
+        found = np.where(np.isfinite(between), between, found)
+    is_there = is_there if axis == 1 else is_there[:, np.newaxis]
+    return np.where(is_there, found, np.nan).astype(values.dtype)
 
 
 def _grid_for_gmt(grid, is_pixel_registered):
@@ -264,23 +377,12 @@ def _grid_for_gmt(grid, is_pixel_registered):
     values = grid.transpose("lat", "lon").values.astype("float32")
     if lats[0] > lats[-1]:
         lats, values = lats[::-1], values[::-1]
-    lats, lons = (
-        even if np.abs(coords - even).max() < 1e-2 * _spacing(coords) else coords
-        for coords, even in (
-            (coords, np.linspace(coords[0], coords[-1], len(coords)))
-            for coords in (lats, lons)
-        )
-    )
     columns = _cells_in_360(_spacing(lons))
     if columns is not None and len(lons) >= columns:
-        spacing = 360.0 / columns
-        # (The first is a multiple of half a cell too, if it is but for rounding.)
-        half_cells = np.round(lons[0] / (0.5 * spacing))
-        first = half_cells * 0.5 * spacing
-        first = first if abs(first - lons[0]) < 1e-2 * spacing else lons[0]
         if not is_pixel_registered and len(lons) == columns:
             values = np.append(values, values[:, :1], axis=1)
-        lons = first + spacing * np.arange(values.shape[1])
+        lons = lons[0] + 360.0 / columns * np.arange(values.shape[1])
+    lats, lons = np.clip(_without_rounding(lats), -90.0, 90.0), _without_rounding(lons)
     return _as_geographic(values, lats, lons, is_pixel_registered)
 
 
@@ -294,6 +396,19 @@ def _as_geographic(values, lats, lons, is_pixel_registered):
     grid.gmt.gtype = 1  # geographic
     grid.gmt.registration = int(is_pixel_registered)
     return grid
+
+
+def _intensities(grid, shading):
+    """The shading that `grdimage` works out from a grid, with True or such options as "+a45+nt1"."""
+    assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
+    options = dict(
+        re.findall(r"\+([amn])([^+]*)", shading if shading is not True else "")
+    )
+    return pygmt.grdgradient(
+        grid=grid,
+        azimuth=options.get("a") or "-45",
+        normalize=f"{options.get('n') or 't1'}+a{options.get('m') or 0}",
+    )
 
 
 def _region_of_grid(grid, is_pixel_registered):
@@ -682,11 +797,7 @@ class PygmtPlotEngine(PlotEngine):
             grids["shading"] = _grid_for_gmt(shading, is_pixel_registered)
         lons, lats = (grids["grid"][name].values for name in ("lon", "lat"))
         region_of_grid = _region_of_grid(grids["grid"], is_pixel_registered)
-        half_a_cell, half_a_row = (
-            0.5 * _spacing(coords) if is_pixel_registered else 0.0
-            for coords in (lons, lats)
-        )
-        columns, rows = np.arange(len(lons)), slice(None)
+        columns, rows = np.arange(len(lons)), np.arange(len(lats))
         maps: list = [{}]  # what to give GMT of the map: nothing, if there is one
         try:
             region = _region_of_map(ax_or_fig, region_of_grid)
@@ -706,8 +817,14 @@ class PygmtPlotEngine(PlotEngine):
             ]
         elif region != "unknown":
             west, east, south, north = region
-            on_map = _rows_on_map(lats, south, north, half_a_row)
-            if east - west >= 360.0 - 1e-6:
+            is_round = east - west >= 360.0 - 1e-6
+            rows, lats = _part_on_map(
+                *(rows, lats, south, north, is_pixel_registered),
+                can_be_garbled=not is_round,
+                pole=90.0,
+            )
+            if is_round:
+                half_a_cell = 0.5 * _spacing(lons) if is_pixel_registered else 0.0
                 turns, is_across_the_edge = _place_on_globe(lons, west, half_a_cell)
                 lons = lons + turns
                 if is_across_the_edge:
@@ -716,24 +833,24 @@ class PygmtPlotEngine(PlotEngine):
                     # over the map.
                     grdimage_kwargs["dpi"] = 300
             else:
-                columns, lons = _columns_on_map(lons, west, east, half_a_cell)
-                if on_map is not None:
-                    rows = slice(on_map[0], on_map[1] + 1)
-            if on_map is None or len(columns) == 0:
+                columns, lons = _columns_on_map(lons, west, east, is_pixel_registered)
+            if len(rows) == 0 or len(columns) == 0:
                 # (GMT can leave a figure that can't be saved, if they only touch.)
                 logger.warning("None of the grid is on the map.")
                 return
+            is_split = (np.diff(rows) == 0.0).any() or (np.diff(columns) == 0.0).any()
+            if is_split and (shading is True or str(shading).startswith("+")):
+                # (GMT would have the slopes of the steps between cells that are split.)
+                grids["shading"] = _intensities(grids["grid"], shading)
 
         # As files, since GMT 6.5 misplaces some global grids that it has from memory, on maps that
         # are not of the whole globe (around a pole, or in Mercator), and can crash.
         with tempfile.TemporaryDirectory() as folder:
             path = _path_for_gmt(folder)
             for name, grid_for_gmt in grids.items():
-                values = grid_for_gmt.values[rows][:, columns]
-                values[:, columns == -1] = np.nan
-                grid_for_gmt = _as_geographic(
-                    values, lats[rows], lons, is_pixel_registered
-                )
+                values = _values_at(grid_for_gmt.values, rows, axis=0)
+                values = _values_at(values, columns, axis=1)
+                grid_for_gmt = _as_geographic(values, lats, lons, is_pixel_registered)
                 if path is not None:
                     filename = str(path / f"{name}.nc")
                     _write_for_gmt(grid_for_gmt, is_pixel_registered, filename)
