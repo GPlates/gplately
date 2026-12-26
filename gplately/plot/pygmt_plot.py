@@ -181,6 +181,9 @@ def _is_garbled_by_gmt(past_map, size_of_map, spacing, is_pixel_registered):
     cells_then = (
         size_of_map + sum(past for past in past_map if past < (1.0 - 1e-4) * spacing)
     ) / spacing
+    cells_then = max(
+        cells_then, 1e-9
+    )  # (none is on the map, for a pole that is left out)
     return bool(abs(cells * np.round(cells_then) / cells_then - cells) > 0.49)
 
 
@@ -229,12 +232,18 @@ def _largest_part(places, coords, lowest, highest, by_cells, pole=np.inf):
         if can_be_given[first - before : first].all()
         and can_be_given[last + 1 : last + 1 + after].all()
     ]
+
+    def is_round(part):
+        # (GMT takes one to go all the way round if it does but for a column, and may never return.)
+        return coords[part[1]] - coords[part[0]] > 360.0 - 1.01 * spacing
+
     # (Without any more, there is less than a cell past the map, and GMT leaves it as it is.)
     parts = [
         part
         for part in parts
         if part == (first, last)
-        or not _is_garbled_by_gmt(past_map(part), highest - lowest, spacing, by_cells)
+        or not is_round(part)
+        and not _is_garbled_by_gmt(past_map(part), highest - lowest, spacing, by_cells)
     ]
     first, last = part = max(
         parts, key=lambda part: (min(past_map(part)), sum(past_map(part)))
@@ -243,7 +252,7 @@ def _largest_part(places, coords, lowest, highest, by_cells, pole=np.inf):
         first == 0 or not is_there[first - 1],
         last == len(coords) - 1 or not is_there[last + 1],
     )
-    is_enough = last > first and all(
+    is_enough = (last > first and not is_round(part)) and all(
         past >= 0.499 * spacing or at_pole or (is_end and last - first >= 50)
         for past, at_pole, is_end in zip(
             past_map(part), is_at_pole[[first, last]], is_end_of_grid
@@ -391,17 +400,49 @@ def _as_geographic(values, lats, lons, is_pixel_registered):
     return grid
 
 
-def _intensities(grid, shading):
-    """The shading that `grdimage` works out from a grid, with True or such options as "+a45+nt1"."""
+def _cells_on_map(places, coords, lowest, highest):
+    """Of the rows or columns of a grid whose cells are split (from `_part_on_map`): the places of its
+    cells that are on the map, and the index in those of the cell that each row or column is of (of
+    the nearest, beside the map)."""
+    places = np.nan_to_num(places, nan=-1.0)
+    is_first = np.diff(places, prepend=np.nan) != 0.0
+    cells, index = places[is_first], np.cumsum(is_first) - 1
+    half = 0.499 * _spacing(coords)
+    on_map = index[(coords + half > lowest) & (coords - half < highest)]
+    on_map = on_map if len(on_map) > 0 else index  # (a map between two cells)
+    cells = cells[on_map[0] : on_map[-1] + 1]
+    index = np.clip(index - on_map[0], 0, len(cells) - 1)
+    return np.where(cells < 0.0, np.nan, cells), index
+
+
+def _shading_of_split_cells(grid, rows, lats, columns, lons, region, shading):
+    """The shading that `grdimage` works out from a grid, with True or such options as "+a45+nt1", for
+    the parts of its cells at these places. GMT would have the slopes of the steps between them.
+
+    It is from the cells on the map, as GMT's is: how strong it is depends on their slopes.
+    """
     assert pygmt is not None, "PyGMT must be available to use PygmtPlotEngine."
-    options = dict(
-        re.findall(r"\+([amn])([^+]*)", shading if shading is not True else "")
-    )
-    return pygmt.grdgradient(
-        grid=grid,
+    west, east, south, north = region
+    if east - west >= 360.0 - 1e-6:
+        west, east = -np.inf, np.inf  # they are all on it, whichever turn they are on
+    row_cells, row_index = _cells_on_map(rows, lats, south, north)
+    column_cells, column_index = _cells_on_map(columns, lons, west, east)
+    if min(len(row_cells), len(column_cells)) < 2:
+        return np.zeros((len(rows), len(columns)), dtype="float32")
+    values = _values_at(_values_at(grid.values, row_cells, 0), column_cells, 1)
+    options = dict(re.findall(r"\+([amn])([^+]*)", "" if shading is True else shading))
+    intensities = pygmt.grdgradient(
+        grid=_as_geographic(
+            values,
+            grid.lat.values[row_cells.astype(int)],
+            # (Wherever they are: slopes only depend on the latitude.)
+            _spacing(grid.lon.values) * (np.arange(len(column_cells)) + 0.5),
+            is_pixel_registered=True,
+        ),
         azimuth=options.get("a") or "-45",
         normalize=f"{options.get('n') or 't1'}+a{options.get('m') or 0}",
     )
+    return intensities.values[np.ix_(row_index, column_index)]
 
 
 def _region_of_grid(grid, is_pixel_registered):
@@ -700,6 +741,7 @@ class PygmtPlotEngine(PlotEngine):
             If True, NaN values in the grid will be plotted as transparent. Otherwise they have the
             colour that the colour map has for them, and so can the parts of the map beside a
             regional grid that is across its edge (or, in most projections, any regional grid).
+            Not with `shading`: GMT draws nothing then.
         shading : bool, str, or grid-like, optional
             Apply illumination/hillshading to the grid image. Accepted values are:
 
@@ -833,18 +875,24 @@ class PygmtPlotEngine(PlotEngine):
                 # (GMT can leave a figure that can't be saved, if they only touch.)
                 logger.warning("None of the grid is on the map.")
                 return
-            is_split = (np.diff(rows) == 0.0).any() or (np.diff(columns) == 0.0).any()
-            if is_split and (shading is True or str(shading).startswith("+")):
-                # (GMT would have the slopes of the steps between cells that are split.)
-                grids["shading"] = _intensities(grids["grid"], shading)
+
+        values_for_gmt = {
+            name: _values_at(
+                _values_at(some_grid.values, rows, axis=0), columns, axis=1
+            )
+            for name, some_grid in grids.items()
+        }
+        is_split = (np.diff(rows) == 0.0).any() or (np.diff(columns) == 0.0).any()
+        if is_split and (shading is True or str(shading).startswith("+")):
+            values_for_gmt["shading"] = _shading_of_split_cells(
+                grids["grid"], rows, lats, columns, lons, region, shading
+            )
 
         # As files, since GMT 6.5 misplaces some global grids that it has from memory, on maps that
         # are not of the whole globe (around a pole, or in Mercator), and can crash.
         with tempfile.TemporaryDirectory() as folder:
             path = _path_for_gmt(folder)
-            for name, grid_for_gmt in grids.items():
-                values = _values_at(grid_for_gmt.values, rows, axis=0)
-                values = _values_at(values, columns, axis=1)
+            for name, values in values_for_gmt.items():
                 grid_for_gmt = _as_geographic(values, lats, lons, is_pixel_registered)
                 if path is not None:
                     filename = str(path / f"{name}.nc")

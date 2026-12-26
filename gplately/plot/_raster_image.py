@@ -163,10 +163,11 @@ def evenly_spaced(raster):
     if rows is None and columns is None:
         return raster
     # (GMT draws a grid from its first node to its last along both axes, or out to the edges of
-    # its cells along both. So this goes from edge to edge of the cells of both.)
+    # its cells along both. So this goes from edge to edge of the cells of both, unless it has
+    # no edge.)
     if rows is None:
         rows, lats = evenly_spaced_nodes(raster.lats, False, or_none=False)
-    if columns is None:
+    if columns is None and not goes_all_the_way_round(raster.lons):
         columns, lons = evenly_spaced_nodes(raster.lons, True, or_none=False)
     data = raster.data if rows is None else raster.data[rows]
     data = data if columns is None else data[:, columns]

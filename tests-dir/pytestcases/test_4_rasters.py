@@ -4677,6 +4677,43 @@ def test_part_of_a_grid_on_a_map_of_a_region(lons, map_edges, expected_places, f
         assert out_by.max() <= (0.5 * spacing if spacing == 7 else 1e-9)
 
 
+@pytest.mark.parametrize("by_cells", [False, True])
+@pytest.mark.parametrize("columns", [2, 3, 4, 6, 8, 36, 360])
+def test_part_of_a_grid_does_not_go_all_the_way_round(columns, by_cells):
+    """Or all but a column of it: GMT takes that to go round, and can never return."""
+    from gplately.plot.pygmt_plot import _columns_on_map
+
+    spacing = 360.0 / columns
+    lons = -180.0 + spacing * (np.arange(columns + (not by_cells)) + 0.5 * by_cells)
+    for region in ((121.3, 124.1), (112, 138), (100, 160), (-175.5, 174.0)):
+        places, new_lons = _columns_on_map(lons, *region, by_cells)
+        step = new_lons[1] - new_lons[0]
+        assert len(places) > 1 and len(new_lons) * step < 360.0 - 1e-3 * step
+        # And it is all that the map needs.
+        half = 0.5 * step * by_cells
+        assert new_lons[0] - half <= region[0] and new_lons[-1] + half >= region[1]
+    # (It is not split for that, if it can do with fewer beside the map.)
+    lons = np.arange(-180.0, 181.0)
+    places, _ = _columns_on_map(lons, -177.5, 177.5, by_cells=False)
+    np.testing.assert_array_equal(places, np.arange(1.0, 360.0))
+
+
+def test_part_of_a_grid_next_to_a_pole():
+    from gplately.plot.pygmt_plot import _part_on_map
+
+    # Without a division by zero, where none of a part is on the map but the pole that it leaves out.
+    with np.errstate(all="raise"):
+        for spacing, *edges in ((1.0, -89.5, -89.0), (2.5, 87.5, 89.34), (5.0, 85, 89)):
+            lats = np.arange(-90.0, 90.1, spacing)
+            _part_on_map(np.arange(len(lats)), lats, *edges, by_cells=False, pole=90.0)
+    # No more than 3 times the rows, or 2000, for a map that ends just short of the pole.
+    for size, most in ((1801, 5403), (181, 2000)):
+        lats = np.linspace(-90.0, 90.0, size)
+        args = (np.arange(size), lats, -89.999, 89.999)
+        places, new_lats = _part_on_map(*args, by_cells=False, pole=90.0)
+        assert size < len(places) <= most and np.abs(new_lats).max() < 90.0
+
+
 def test_part_of_a_grid_is_never_a_single_column():
     """GMT does not read a grid of one. (There is none instead, if it is a hair of the map.)"""
     from gplately.plot.pygmt_plot import _columns_on_map
@@ -4787,6 +4824,85 @@ def test_pygmt_shades_a_split_grid(tmp_path, shading):
     figure.basemap(region=region, projection=projection, frame="+gred")
     figure.grdimage(grid, cmap="viridis", shading=shading)
     np.testing.assert_allclose(picture, _picture(figure, tmp_path), atol=0.02)
+
+
+@pytest.mark.parametrize("shading", [True, "+a45+nt1"])
+@pytest.mark.parametrize(
+    # (Where cells are split, only those on the map count. GMT has two more itself.)
+    "region, more",
+    [([100.3, 119.8, -31.3, -19.6], 0.0), ([100, 120, -31, -20], 2.0)],
+)
+def test_pygmt_shades_by_the_slopes_on_the_map(tmp_path, region, more, shading):
+    """As GMT does: slopes elsewhere made no difference, unless the cells were split."""
+    lons, lats = np.arange(-179.5, 180.0), np.arange(-89.5, 90.0)
+    gentle = _wave_raster(lons, lats)
+    is_beside = np.logical_or.outer(
+        np.abs(lats + 25.5) > 6.1 + more, np.abs(lons - 110.0) > 9.6 + more
+    )
+    steep_beside = gplately.Raster(
+        gentle.data + is_beside * 1e4 * np.sin(np.radians(40.0 * lons)),
+        lons=lons,
+        lats=lats,
+    )
+    palette = str(tmp_path / "gray.cpt")
+    pytest.importorskip("pygmt").makecpt(
+        cmap="gray", series=(-1e6, 1e6), output=palette
+    )
+    pictures = [
+        _pygmt_map(tmp_path, raster, region, "M8c", cmap=palette, shading=shading)
+        for raster in (gentle, steep_beside)
+    ]
+    inside = pictures[0][3:-3, 3:-3]
+    assert np.ptp(inside) > 0.1  # there is some shading
+    np.testing.assert_allclose(pictures[1], pictures[0], atol=0.02)
+
+
+def test_pygmt_shades_a_map_in_a_cell_and_missing_columns(tmp_path):
+    pygmt = pytest.importorskip("pygmt")
+    palette = str(tmp_path / "gray.cpt")
+    with pygmt.config(COLOR_NAN="red"):
+        pygmt.makecpt(cmap="gray", series=(-120, 120), output=palette)
+    options = dict(cmap=palette, shading=True)
+
+    def is_red(picture):
+        return np.ptp(picture, axis=-1) > 0.3
+
+    # In one cell, there are no slopes.
+    lons, lats = np.arange(-177.5, 178.0), np.arange(-89.5, 90.0)
+    raster = _wave_raster(lons, lats)
+    picture = _pygmt_map(tmp_path, raster, [100.2, 100.8, 20.1, 20.7], "M6c", **options)
+    picture = picture[3:-3, 3:-3]
+    assert not is_red(picture).any() and np.ptp(picture, axis=(0, 1)).max() < 0.02
+    # The raster ends at 178 E, and starts at 178 W.
+    region = [170.3, 189.6, -10.3, 9.2]
+    picture = _pygmt_map(tmp_path, raster, region, "Q8c", **options)[3:-3, 3:-3]
+    lon = np.linspace(*region[:2], picture.shape[1] + 6)[3:-3]
+    missing = is_red(picture).mean(axis=0)
+    assert (missing[np.abs(lon - 180.0) < 1.7] == 1.0).all()
+    assert (missing[np.abs(lon - 180.0) > 2.3] == 0.0).all()
+
+
+@pytest.mark.parametrize("first", [-179.5, 0.5])
+@pytest.mark.parametrize("region", [[-180, 180, -60.7, 60.8], [0, 360, -60.7, 60.8]])
+def test_pygmt_shades_all_of_a_map_that_goes_all_the_way_round(tmp_path, first, region):
+    """Where only the rows are split, and the longitudes of the grid are on another turn."""
+    lons, lats = first + np.arange(360.0), np.arange(-89.5, 90.0)
+    slopes = np.sin(np.radians(15.0 * lons)) * np.cos(np.radians(9.0 * lats[:, None]))
+    raster = gplately.Raster(1000.0 * slopes, lons=lons, lats=lats)
+    palette = str(tmp_path / "gray.cpt")
+    pytest.importorskip("pygmt").makecpt(
+        cmap="gray", series=(-1e6, 1e6), output=palette
+    )
+    picture = _pygmt_map(tmp_path, raster, region, "M12c", cmap=palette, shading=True)[
+        3:-3, 3:-3, 0
+    ]
+    # The slopes are the same in every quarter of the globe (but for the frame).
+    quarters = [part.std() for part in np.array_split(picture, 4, axis=1)]
+    assert min(quarters) > 0.05 and max(quarters) < 1.1 * min(quarters)
+    along_rows = [
+        np.ptp(part, axis=1).mean() for part in np.array_split(picture, 4, axis=1)
+    ]
+    assert min(along_rows) > 0.8 * max(along_rows)
 
 
 @pytest.mark.parametrize("projection", ["Q12c", "M12c"])
@@ -5702,6 +5818,25 @@ def test_pygmt_draws_all_cells_if_only_the_other_axis_is_uneven(
     is_drawn[:3] = is_drawn[-3:] = False  # (the frame)
     drawn = coords[np.flatnonzero(is_drawn)[[0, -1]]]
     np.testing.assert_allclose(drawn, (first, last), atol=0.6)
+
+
+def test_raster_at_evenly_spaced_nodes():
+    """Along both axes, but not all the way round if those are even: it has no edges there."""
+    from gplately.plot._raster_image import evenly_spaced
+
+    even, uneven = np.arange(0.0, 360.0, 5.0), _FINER_AT_GREENWICH
+    region = np.arange(102.5, 160.0, 5.0)
+    for lons, lats, are_same in (
+        (even, np.arange(-90.0, 91.0, 5.0), (True, True)),
+        (even, _EQUAL_AREAS, (True, False)),
+        (uneven, np.arange(-90.0, 91.0, 5.0), (False, False)),
+        (region, _EQUAL_AREAS, (False, False)),
+    ):
+        raster = _wave_raster(lons, lats)
+        new_raster = evenly_spaced(raster)
+        assert (new_raster is raster) == all(are_same)
+        assert np.array_equal(new_raster.lons, lons) == are_same[0]
+        assert np.array_equal(new_raster.lats, lats) == are_same[1]
 
 
 def test_evenly_spaced_nodes():
