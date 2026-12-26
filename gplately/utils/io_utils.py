@@ -41,7 +41,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 import xarray as xr
 
-from .longitude_convert import upwrap_antimeridian_wraparound
+from .longitude_convert import join_ends_of_region, unwrap_longitudes
 
 logger = logging.getLogger("gplately")
 
@@ -306,19 +306,16 @@ def to_geographic_data_array(data_array):
         raise ValueError("Input data array must contain 'lon' and 'lat' coordinates.")
 
     # GMT takes any range of longitudes, such as 0 to 360 or 170 to 200, but they have to be in
-    # increasing order. Those that wrap at the dateline (170, 180, -170) are unwrapped, rather
-    # than sorted: that would leave a region in two pieces, for GMT to stretch over the globe.
-    lon = np.asarray(ret_da.coords["lon"].values, dtype=float)
-    if lon.size > 1 and np.all(np.diff(lon) < 0):
-        ret_da = ret_da.isel(lon=slice(None, None, -1))
-    elif lon.size > 1 and not np.all(np.diff(lon) > 0):
-        try:
-            unwrapped_lon = upwrap_antimeridian_wraparound(lon)
-        except ValueError:
-            # Not in order, even unwrapped.
-            ret_da = ret_da.sortby("lon")
-        else:
-            ret_da = ret_da.assign_coords(lon=("lon", unwrapped_lon))
+    # increasing order, and in one piece: those that wrap at the dateline (170, 180, -170) are
+    # unwrapped, rather than sorted, or GMT would stretch a region in two pieces over the globe.
+    lon = unwrap_longitudes(ret_da.coords["lon"].values).astype(float)
+    columns, joined_lon = join_ends_of_region(lon)
+    if columns is not None:
+        ret_da, lon = ret_da.isel(lon=columns), joined_lon
+    if not np.array_equal(lon, ret_da.coords["lon"].values):
+        ret_da = ret_da.assign_coords(lon=("lon", lon))
+    if not np.all(np.diff(lon) > 0):
+        ret_da = ret_da.sortby("lon")
 
     ret_da.coords["lon"].attrs.update(
         {
