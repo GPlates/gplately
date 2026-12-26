@@ -83,7 +83,7 @@
 * `Raster.resample()`, `Raster.interp()` and `Raster.query()` give points outside a regional raster of integers no value (NaN, in floating-point data) rather than 0.
 * Polygons with holes are no longer taken to include them, in `rasterise()`, `Raster` and plots: a node in a hole was on the plate of the polygon around it.
 * The plate that each node of a raster is on was looked up as much as half a cell from the node, by `Raster.reconstruct()`, `Raster.clip_by_polygons()`, `rasterise()` and `reconstruct_grid()`. So some nodes along plate boundaries change, and so can the continent masks of `TopologySeafloorGrid`.
-* `Raster.plot()` and `PlotTopologies.plot_grid()` draw each node where it is, rather than up to half a cell away. With Cartopy, `PlotTopologies.plot_grid()` no longer draws a raster stored north first upside down, and with PyGMT it no longer stretches a region across the dateline over the globe, or draws a global raster as much as a column out.
+* `Raster.plot()` and `PlotTopologies.plot_grid()` draw each node where it is, rather than up to half a cell away. With Cartopy, `PlotTopologies.plot_grid()` no longer draws a raster stored north first upside down, and with PyGMT it no longer stretches a region across the dateline over the globe (but on a cylindrical equidistant map that is cut there).
 * `Raster`'s coordinates have to be in order, and `lons` and `lats` given together. A `Raster` of booleans is `False` where a reconstruction has no value.
 * Setting `Raster.time` reconstructs the raster: it only changed the time. Reconstructing in place with another anchor plate no longer changes that of the `PlateReconstruction` it was given.
 * `Raster.clip_by_extent()` returns the right coordinates for rasters that do not start at -180 and -90.
