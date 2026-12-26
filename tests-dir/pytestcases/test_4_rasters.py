@@ -4708,11 +4708,8 @@ def test_rows_of_a_grid_on_a_map(edges, by_cells, expected_places, first):
     from gplately.plot.pygmt_plot import _part_on_map
 
     lats = np.arange(-85.0, 90.0, 10.0) if by_cells else np.arange(-90.0, 91.0, 10.0)
-    is_round = edges[0] in (30.0, 88.0, -84.0, -90.0)
     places, new_lats = _part_on_map(
-        *(np.arange(len(lats)), lats, *edges, by_cells),
-        can_be_garbled=not is_round,
-        pole=90.0,
+        np.arange(len(lats)), lats, *edges, by_cells, pole=90.0
     )
     np.testing.assert_allclose(places, expected_places, atol=1e-9)
     np.testing.assert_allclose(new_lats, np.linspace(first, new_lats[-1], len(places)))
@@ -4724,7 +4721,13 @@ def test_rows_of_a_grid_on_a_map(edges, by_cells, expected_places, first):
 @pytest.mark.parametrize("spacing", [0.1, 1 / 3, 0.025, -0.05])
 @pytest.mark.parametrize("first", [300.0, 0.0, -72.0])
 def test_rounding_of_coordinates(first, spacing):
-    from gplately.plot.pygmt_plot import _is_pixel_registered, _without_rounding
+    pytest.importorskip("pygmt")
+    import xarray as xr
+    from gplately.plot.pygmt_plot import (
+        _grid_for_gmt,
+        _is_pixel_registered,
+        _without_rounding,
+    )
 
     for is_pixel_registered in (False, True):
         coords = first + spacing * (np.arange(9) + 0.5 * is_pixel_registered)
@@ -4738,6 +4741,13 @@ def test_rounding_of_coordinates(first, spacing):
     np.testing.assert_allclose(_without_rounding(coords), coords, rtol=0.0, atol=1e-12)
     uneven = np.array([0.0, 1.0, 2.1, 3.0])
     assert _without_rounding(uneven) is uneven
+    # And none is past a pole.
+    for size in range(2, 200):
+        lats = np.linspace(-90.0, 90.0, size)
+        grid = xr.DataArray(
+            np.ones((size, 2)), {"lat": lats, "lon": [0.0, 1.0]}, ("lat", "lon")
+        )
+        assert np.abs(_grid_for_gmt(grid, False).lat.values).max() <= 90.0
 
 
 def test_values_between_the_nodes_of_a_grid():
@@ -5471,7 +5481,7 @@ _EQUAL_AREAS = np.degrees(np.arcsin(np.linspace(-1.0, 1.0, 61)))
 _FINER_AT_GREENWICH = np.r_[0.0:20.0:0.5, 20.0:340.0:5, 340.0:360.0:0.5]
 
 
-@pytest.mark.parametrize("how", ["plot_grid", "plot", "pygmt"])
+@pytest.mark.parametrize("how", ["plot_grid", "plot", "pygmt", "pygmt_data_array"])
 @pytest.mark.parametrize(
     "lons, lats",
     [
@@ -5493,6 +5503,13 @@ _FINER_AT_GREENWICH = np.r_[0.0:20.0:0.5, 20.0:340.0:5, 340.0:360.0:0.5]
             100.0 + 50.0 * np.linspace(1.0, 0.0, 30) ** 1.5,
             -40.0 + 60.0 * np.linspace(1.0, 0.0, 25) ** 1.5,
         ),
+        # With cells along the other axis.
+        (np.arange(102.5, 160.0, 5.0), -40.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5),
+        # Across 180.
+        (
+            150.0 + 60.0 * np.linspace(0.0, 1.0, 30) ** 1.5,
+            -40.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5,
+        ),
     ],
 )
 def test_unevenly_spaced_rasters_are_drawn_where_they_are(tmp_path, lons, lats, how):
@@ -5504,14 +5521,15 @@ def test_unevenly_spaced_rasters_are_drawn_where_they_are(tmp_path, lons, lats, 
     from gplately.plot.pygmt_plot import PygmtPlotEngine
 
     raster = _wave_raster(lons, lats)
-    if how == "pygmt":
+    if how.startswith("pygmt"):
         pygmt = pytest.importorskip("pygmt")
         palette, picture = str(tmp_path / "gray.cpt"), str(tmp_path / "map.png")
         with pygmt.config(COLOR_NAN="red"):
             pygmt.makecpt(cmap="gray", series=(-120, 120), output=palette)
         figure = pygmt.Figure()
         figure.basemap(region="d", projection="Q0/18c", frame="+gred")
-        PygmtPlotEngine().plot_grid(figure, raster, cmap=palette)
+        grid = raster if how == "pygmt" else raster.to_data_array()
+        PygmtPlotEngine().plot_grid(figure, grid, cmap=palette)
         figure.savefig(picture, dpi=100, crop=True)
         image = matplotlib.image.imread(picture)[..., :3]
     else:
@@ -5650,6 +5668,42 @@ def test_images_across_180_degrees_are_centred_for_cartopy():
         assert (_centred_on_image(ax, *args) == args) == is_drawn_as_it_is
 
 
+@pytest.mark.parametrize("projection", ["Q8c", "M8c"])
+@pytest.mark.parametrize("uneven", ["lats", "lons"])
+def test_pygmt_draws_all_cells_if_only_the_other_axis_is_uneven(
+    tmp_path, projection, uneven
+):
+    """They were drawn from the middle of the first to that of the last."""
+    # Of cells from 100 to 160 E and 30 S to 30 N, but for those that are not even.
+    lons, lats = np.arange(102.5, 160.0, 5.0), np.arange(-27.5, 30.0, 5.0)
+    if uneven == "lats":
+        lats = -30.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5
+    else:
+        lons = 100.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5
+    values = np.where(
+        np.add.outer(np.arange(len(lats)), np.arange(len(lons))) % 2, 1, 2
+    )
+    raster = gplately.Raster(values.astype(float), lons=lons, lats=lats)
+    picture = _pygmt_map(tmp_path, raster, [90, 170, -40, 40], projection)
+    is_drawn = np.abs(picture - (1, 0, 0)).max(axis=-1) > 0.3
+    height, width = is_drawn.shape
+    if uneven == "lats":
+        is_drawn = is_drawn[height // 2]
+        first, last = 100.0, 160.0
+        coords = 90.0 + 80.0 * (np.arange(width) + 0.5) / width
+    else:
+        is_drawn = is_drawn[::-1, width // 2]
+        first, last = -30.0, 30.0
+        y = 2.0 * (np.arange(height) + 0.5) / height - 1.0
+        coords = 40.0 * y
+        if projection == "M8c":
+            y *= np.arctanh(np.sin(np.radians(40.0)))
+            coords = np.degrees(np.arcsin(np.tanh(y)))
+    is_drawn[:3] = is_drawn[-3:] = False  # (the frame)
+    drawn = coords[np.flatnonzero(is_drawn)[[0, -1]]]
+    np.testing.assert_allclose(drawn, (first, last), atol=0.6)
+
+
 def test_evenly_spaced_nodes():
     from gplately.plot._raster_image import evenly_spaced_nodes
 
@@ -5665,6 +5719,17 @@ def test_evenly_spaced_nodes():
         index, nodes = evenly_spaced_nodes(coords, is_longitude)
         assert index is None
         np.testing.assert_array_equal(nodes, coords)
+        if len(coords) == 1:
+            continue
+        # From edge to edge, if they are to be.
+        index, nodes = evenly_spaced_nodes(coords, is_longitude, or_none=False)
+        half = 0.5 * (coords[1] - coords[0])
+        is_round = abs(coords[-1] - coords[0]) == 360.0
+        edges = (coords[0] - half, coords[-1] + half)
+        edges = coords[[0, -1]] if is_round else edges
+        edges = np.clip(edges, -90, 90) if not is_longitude else edges
+        np.testing.assert_allclose((nodes[0], nodes[-1]), edges)
+        assert np.abs(coords[index] - nodes)[1:-1].max() <= abs(half) + 1e-9
     # All the way round, with the first again at the end.
     index, nodes = evenly_spaced_nodes(_FINER_AT_GREENWICH, True)
     np.testing.assert_allclose((nodes[0], nodes[-1]), (-0.25, 359.75))

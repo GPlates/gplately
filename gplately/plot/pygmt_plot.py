@@ -199,9 +199,7 @@ def _split(places, coords, by_cells, times):
     return places, coords[0] + step * steps
 
 
-def _largest_part(
-    places, coords, lowest, highest, by_cells, can_be_garbled=True, pole=np.inf
-):
+def _largest_part(places, coords, lowest, highest, by_cells, pole=np.inf):
     """The first and last (and one more) of the rows or columns that `_part_on_map` gives GMT, if it is
     to be of these, and whether that is enough."""
     spacing = _spacing(coords)
@@ -236,7 +234,6 @@ def _largest_part(
         part
         for part in parts
         if part == (first, last)
-        or not can_be_garbled
         or not _is_garbled_by_gmt(past_map(part), highest - lowest, spacing, by_cells)
     ]
     first, last = part = max(
@@ -264,17 +261,15 @@ def _is_needed(coords, lowest, highest, by_cells):
     return (coords > lowest - reach) & (coords < highest + reach)
 
 
-def _part_on_map(
-    places, coords, lowest, highest, by_cells, can_be_garbled=True, pole=np.inf
-):
+def _part_on_map(places, coords, lowest, highest, by_cells, pole=np.inf):
     """The part of a grid to give GMT for a map that goes from `lowest` to `highest`, of these
     longitudes or latitudes: the place of each of its rows or columns in the grid (of `places`, which
     has NaN for those that the grid does not have), and their coordinates. None of them, if nothing
     of the grid is there, or it only touches the map.
 
     They are those that the map needs, and up to 3 more on each side for GMT to interpolate with:
-    as many as it draws rightly, on a map of a region (`can_be_garbled`). There is none at a pole that
-    the map does not go to: a pole is nowhere in Mercator, and GMT draws nothing then.
+    as many as it draws rightly on a map of a region. There is none at a pole that the map does not go
+    to: a pole is nowhere in Mercator, and GMT draws nothing then.
 
     If those are too few, the cells of the grid are split. GMT does not read a grid of a single row or
     column. And it leaves gaps of up to half a cell at edges that are curved, unless the grid goes
@@ -300,14 +295,12 @@ def _part_on_map(
     while True:
         split_places, split_coords = _split(places, coords, by_cells, times)
         first, end, is_enough = _largest_part(
-            *(split_places, split_coords, lowest, highest),
-            *(by_cells, can_be_garbled, pole),
+            split_places, split_coords, lowest, highest, by_cells, pole
         )
         times = max(times + 1, int(1.5 * times))
         if not by_cells:
-            times |= (
-                1  # odd: none is half way between a node with a value and one without
-            )
+            # (Odd: none is half way then between a node that has a value and one that does not.)
+            times |= 1
         if is_enough or times * len(coords) > max(2000, 3 * len(coords)):
             # (If there is still only one, it is a hair at the edge of the map.)
             end = end if end - first > 1 else first
@@ -732,7 +725,11 @@ class PygmtPlotEngine(PlotEngine):
                 ),
             )
         else:
-            data = xr.DataArray(grid)
+            data = to_geographic_data_array(xr.DataArray(grid))
+            raster = Raster(data)
+            even_raster = evenly_spaced(raster)
+            if even_raster is not raster:
+                data = even_raster.to_data_array()
 
         # check exisence if cmap is a CPT file
         if cmap.endswith(".cpt"):
@@ -819,9 +816,7 @@ class PygmtPlotEngine(PlotEngine):
             west, east, south, north = region
             is_round = east - west >= 360.0 - 1e-6
             rows, lats = _part_on_map(
-                *(rows, lats, south, north, is_pixel_registered),
-                can_be_garbled=not is_round,
-                pole=90.0,
+                rows, lats, south, north, is_pixel_registered, pole=90.0
             )
             if is_round:
                 half_a_cell = 0.5 * _spacing(lons) if is_pixel_registered else 0.0
