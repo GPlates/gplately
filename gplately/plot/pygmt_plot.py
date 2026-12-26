@@ -72,27 +72,26 @@ def _region_of_map(fig, region_of_grid):
         fig._activate_figure()  # (settings, and what GMT remembers, are of the active figure)
     west, east, south, north = region_of_grid
     no_map = (west, east, south + 1.25e-7, north)
-    try:
+    region = "-R" + "/".join(repr(float(edge)) for edge in no_map)
+    size = f"-I{east - west!r}/{north - no_map[2]!r}"
+    # (GMT writes to memory, since it can't to some temporary folders.)
+    with pygmt.config(GMT_VERBOSE="quiet"):
         with (
-            pygmt.config(GMT_VERBOSE="quiet"),
-            pygmt.helpers.GMTTempFile(suffix=".nc") as grid_file,
-            pygmt.helpers.GMTTempFile() as file,
+            pygmt.clib.Session() as session,
+            session.virtualfile_out(kind="grid") as grid,
         ):
-            region = "-R" + "/".join(repr(float(edge)) for edge in no_map)
-            size = f"-I{east - west!r}/{north - no_map[2]!r}"
-            with pygmt.clib.Session() as session:
-                session.call_module("grdmath", [region, size, "0", "=", grid_file.name])
-            # (Read only, or GMT draws next on the map that it makes up to answer this.)
-            with pygmt.config(GMT_HISTORY="readonly"), pygmt.clib.Session() as session:
-                session.call_module("mapproject", ["-WR", f"->{file.name}"])
-            edges = file.read().strip().removeprefix("-R").split("/")
-        west, east, south, north = (float(edge) for edge in edges)
-    except Exception as error:
-        logger.debug(f"GMT did not say what map there is: {error}")
-        try:
-            return tuple(float(edge) for edge in fig.region)
-        except Exception:
-            return None
+            session.call_module("grdmath", [region, size, "0", "=", grid])
+        # (Read only, or GMT draws next on the map that it makes up to answer this.)
+        with (
+            pygmt.config(GMT_HISTORY="readonly"),
+            pygmt.clib.Session() as session,
+            session.virtualfile_out(kind="dataset") as answer,
+        ):
+            session.call_module("mapproject", ["-WR", f"->{answer}"])
+            (region,) = session.virtualfile_to_dataset(answer, output_type="strings")
+    west, east, south, north = (
+        float(edge) for edge in region.removeprefix("-R").split("/")
+    )
     if np.allclose((west, east, south, north), no_map, rtol=0.0, atol=2e-8):
         return None
     return west, east, south, north
@@ -100,6 +99,12 @@ def _region_of_map(fig, region_of_grid):
 
 def _spacing(coords):
     return (coords[-1] - coords[0]) / (len(coords) - 1)
+
+
+def _cells_in_360(spacing):
+    """How many cells of longitude go once round the globe, or None if not a whole number."""
+    cells = round(360.0 / spacing)
+    return cells if abs(360.0 / spacing - cells) < 1e-2 else None
 
 
 def _is_pixel_registered(lons, lats):
@@ -125,8 +130,8 @@ def _place_on_globe(lons, west, half_a_cell):
     GMT does not put a grid on the turn that the map is on in all projections, if it is beside
     the map: one from 180 to 250 on that map, which is on it from -180 to -110."""
     spacing = _spacing(lons)
-    columns = 360.0 / spacing
-    if len(lons) > columns - 1e-3 and abs(columns - round(columns)) < 1e-3:
+    cells = _cells_in_360(spacing)
+    if cells is not None and len(lons) >= cells:
         # It goes all the way round, so the edge is nowhere special in it.
         return 0.0, False
     rounding = 1e-3 * spacing
@@ -134,50 +139,117 @@ def _place_on_globe(lons, west, half_a_cell):
     return turns, bool(lons[-1] + half_a_cell + turns > west + 360.0 + rounding)
 
 
-def _part_on_map(lons, west, east, half_a_cell):
-    """The part of a grid with these longitudes that is on a map of a region from `west` to
+def _is_garbled_by_gmt(past_map, size_of_map, spacing, is_pixel_registered):
+    """Whether GMT 6.5 draws each row of a grid a column further along than the last, on a map of a
+    region. `past_map` is how far the grid goes past the edges of the map, on either side (less
+    than 0 where it ends on it), and `size_of_map` how far it is from one edge to the other: in
+    degrees of longitude, or of latitude (for which it is the number of rows that goes wrong).
+
+    To fit the colours to the values that are on the map, `grdimage` has the grid end at the edge
+    of the map for a moment, if it goes a cell or more past it. That gives it another spacing, if
+    the map is not a whole number of cells wide, and the spacing is not put back (in GMT's
+    `grdimage_reset_grd_minmax()`). From that, GMT then has the number of columns wrong by one,
+    unless the spacing is so little different that it is rounded away."""
+    # GMT only reads so much of the grid.
+    needed = (0.5 if is_pixel_registered else 1.5) * spacing
+    past_map = [
+        past - spacing * max(np.floor((past - needed) / spacing + 1e-4), 0.0)
+        for past in past_map
+    ]
+    cells = (size_of_map + sum(past_map)) / spacing
+    cells_then = (
+        size_of_map + sum(past for past in past_map if past < (1.0 - 1e-6) * spacing)
+    ) / spacing
+    return bool(abs(cells * np.round(cells_then) / cells_then - cells) > 0.49)
+
+
+def _is_on_map(coords, lowest, highest, half_a_cell):
+    """Which cells, or nodes, of these longitudes or latitudes a map from `lowest` to `highest`
+    needs: those that any of is on it, and also the nodes next to it."""
+    reach = half_a_cell or _spacing(coords)
+    reach -= 1e-3 * _spacing(coords)
+    return (coords > lowest - reach) & (coords < highest + reach)
+
+
+def _part_on_map(coords, is_there, lowest, highest, half_a_cell):
+    """The part of a grid to give GMT for a map of a region that goes from `lowest` to `highest`,
+    as the first and last (index) of these longitudes or latitudes. None if nothing of the grid is
+    there, or it only touches the map. `is_there` is False for those that the grid does not have.
+
+    They are those that the map needs, and up to 3 more on each side for GMT to interpolate with:
+    as many as it draws rightly."""
+    spacing = _spacing(coords)
+    on_map = np.flatnonzero(is_there & _is_on_map(coords, lowest, highest, half_a_cell))
+    if len(on_map) == 0:
+        return None
+    first, last = on_map[0], on_map[-1]
+    size_of_map = highest - lowest
+
+    def past_map(part):
+        return (
+            lowest - (coords[part[0]] - half_a_cell),
+            (coords[part[1]] + half_a_cell) - highest,
+        )
+
+    on_it = size_of_map + sum(min(past, 0.0) for past in past_map((first, last)))
+    if on_it < 1e-3 * spacing:
+        return None
+    parts = [
+        (first - before, last + after)
+        for before in range(min(first, 3) + 1)
+        for after in range(min(len(coords) - 1 - last, 3) + 1)
+        if is_there[first - before : first].all()
+        and is_there[last + 1 : last + 1 + after].all()
+    ]
+    # (Without any more, there is less than a cell past the map, and GMT leaves it as it is.)
+    parts = [
+        part
+        for part in parts
+        if part == (first, last)
+        or not _is_garbled_by_gmt(
+            past_map(part), size_of_map, spacing, half_a_cell > 0.0
+        )
+    ]
+    return max(parts, key=lambda part: (min(past_map(part)), sum(past_map(part))))
+
+
+def _columns_on_map(lons, west, east, half_a_cell):
+    """The part of a grid with these longitudes to give GMT for a map of a region from `west` to
     `east`: the index of each of its columns, and their longitudes, on the turn of the map. (No
     columns, if there is nothing of it there.)
 
     If both ends of a grid that goes nearly all the way round are on the map, it is from one to
     the other, and the index is -1 for the columns between them. GMT would only draw one end. (It
-    has some other wide grids on the wrong turn, or never returns.)"""
+    has some other wide grids on the wrong turn, or never returns.) The narrower end is up to half
+    a cell out, if the spacing of the grid does not go into 360 degrees."""
     spacing = _spacing(lons)
-    in_360 = 360.0 / spacing  # columns
-    is_whole = abs(in_360 - round(in_360)) < 1e-3
-    # On each turn, the columns that are on the map or beside it, and some more for GMT to
-    # interpolate with. But not if the grid only touches the map there.
-    margin = 3
-    pieces = []
-    for turn in range(
-        int(np.floor((west - lons[-1] - half_a_cell) / 360.0)),
-        int(np.ceil((east - lons[0] + half_a_cell) / 360.0)) + 1,
-    ):
-        on_turn = lons + 360.0 * turn
-        width = min(on_turn[-1] + half_a_cell, east) - max(
-            on_turn[0] - half_a_cell, west
-        )
-        if width > 1e-3 * spacing:
-            on_map = np.flatnonzero(
-                (on_turn > west - spacing) & (on_turn < east + spacing)
-            )
-            first = max(on_map[0] - margin, 0)
-            last = min(on_map[-1] + margin, len(lons) - 1)
-            pieces.append((turn, first, last, width))
-    if len(pieces) == 0:
-        return np.array([], dtype=int), np.array([])
-    if len(pieces) == 1 or not is_whole:
-        # (Of two ends whose columns are not a whole number of cells apart, the wider.)
-        turn, first, last, _ = max(pieces, key=lambda piece: piece[3])
-        columns = np.arange(first, last + 1)
-        return columns, lons[columns] + 360.0 * turn
-    # Every column from the first to the last, counted from the first of the grid.
-    in_360 = int(round(in_360))
-    counts = np.arange(
-        pieces[0][1] + in_360 * pieces[0][0], pieces[-1][2] + in_360 * pieces[-1][0] + 1
+    # The turn on which there is most of it on the map.
+    turns = 360.0 * np.arange(
+        np.floor((west - lons[-1]) / 360.0), np.ceil((east - lons[0]) / 360.0) + 1
     )
-    columns = np.mod(counts, in_360)
-    return np.where(columns < len(lons), columns, -1), lons[0] + spacing * counts
+    on_map = np.minimum(lons[-1] + turns, east) - np.maximum(lons[0] + turns, west)
+    first = lons[0] + turns[np.argmax(on_map)]
+    # Counted on from there, past both edges of the map, however often round.
+    counts = np.arange(
+        int(np.floor((west - first) / spacing)) - 5,
+        int(np.ceil((east - first) / spacing)) + 6,
+    )
+    columns = np.mod(counts, round(360.0 / spacing))
+    columns[columns >= len(lons)] = -1
+    on_turn = first + spacing * counts
+    part = _part_on_map(on_turn, columns >= 0, west, east, half_a_cell)
+    if part is None:
+        return columns[:0], on_turn[:0]
+    return columns[part[0] : part[1] + 1], on_turn[part[0] : part[1] + 1]
+
+
+def _rows_on_map(lats, south, north, half_a_row):
+    """The part of a grid with these latitudes to give GMT for a map of a region from `south` to
+    `north`, as `_part_on_map` has it. That is without a pole beside the map, which is nowhere in
+    Mercator: GMT draws nothing then."""
+    is_pole = np.abs(lats) + half_a_row > 90.0 - 1e-3 * _spacing(lats)
+    is_there = ~is_pole | _is_on_map(lats, south, north, half_a_row)
+    return _part_on_map(lats, is_there, south, north, half_a_row)
 
 
 def _grid_for_gmt(grid, is_pixel_registered):
@@ -199,8 +271,8 @@ def _grid_for_gmt(grid, is_pixel_registered):
             for coords in (lats, lons)
         )
     )
-    columns = int(round(360.0 / _spacing(lons)))
-    if len(lons) >= columns and abs(360.0 / _spacing(lons) - columns) < 1e-2:
+    columns = _cells_in_360(_spacing(lons))
+    if columns is not None and len(lons) >= columns:
         spacing = 360.0 / columns
         # (The first is a multiple of half a cell too, if it is but for rounding.)
         half_cells = np.round(lons[0] / (0.5 * spacing))
@@ -239,7 +311,6 @@ def _write_for_gmt(grid, is_pixel_registered, filename):
     """Write a grid (from `_grid_for_gmt`) as a file that says how it is registered. Otherwise GMT
     guesses, from whether its first node is a multiple of its first step, and so from rounding.
     """
-    grid = grid.copy()
     for name in ("lon", "lat"):
         coords = grid.coords[name]
         coords.attrs["actual_range"] = [float(coords[0]), float(coords[-1])]
@@ -251,13 +322,13 @@ def _write_for_gmt(grid, is_pixel_registered, filename):
 def _path_for_gmt(folder):
     """A path of a folder that netCDF can write to and GMT read from, or None if there is none.
 
-    On Windows neither takes one that is not in ASCII, but such folders have a short name that is.
-    And these characters mean something in the names that GMT is given."""
+    On Windows netCDF can't write to one that is not in ASCII, but such folders have a short name
+    that is. And these characters mean something in the names that GMT is given."""
     if os.name == "nt" and not folder.isascii():
         buffer = ctypes.create_unicode_buffer(1024)
         if ctypes.windll.kernel32.GetShortPathNameW(folder, buffer, len(buffer)):
             folder = buffer.value
-    can_be_used = folder.isascii() and not set("+=?*[]'`") & set(folder)
+    can_be_used = folder.isascii() and not set("+=?*[]") & set(folder)
     return Path(folder) if can_be_used else None
 
 
@@ -611,9 +682,20 @@ class PygmtPlotEngine(PlotEngine):
             grids["shading"] = _grid_for_gmt(shading, is_pixel_registered)
         lons, lats = (grids["grid"][name].values for name in ("lon", "lat"))
         region_of_grid = _region_of_grid(grids["grid"], is_pixel_registered)
-        region = _region_of_map(ax_or_fig, region_of_grid)
-        columns = np.arange(len(lons))
+        half_a_cell, half_a_row = (
+            0.5 * _spacing(coords) if is_pixel_registered else 0.0
+            for coords in (lons, lats)
+        )
+        columns, rows = np.arange(len(lons)), slice(None)
         maps: list = [{}]  # what to give GMT of the map: nothing, if there is one
+        try:
+            region = _region_of_map(ax_or_fig, region_of_grid)
+        except Exception as error:
+            # (GMT can draw the grid even so.)
+            logger.warning(
+                f"GMT did not say what map there is, so the grid can be out of place: {error}"
+            )
+            region = "unknown"
         if region is None:
             # The map that GMT makes for a grid if there is none: as wide as the panel, in a
             # subplot (which is an error if this is not one), or else no more than 15 cm either
@@ -622,10 +704,9 @@ class PygmtPlotEngine(PlotEngine):
                 dict(region=region_of_grid, projection=projection)
                 for projection in ("Q?", "Q15c+du")
             ]
-        else:
+        elif region != "unknown":
             west, east, south, north = region
-            half_a_cell = 0.5 * _spacing(lons) if is_pixel_registered else 0.0
-            is_on_map = region_of_grid[2] < north and region_of_grid[3] > south
+            on_map = _rows_on_map(lats, south, north, half_a_row)
             if east - west >= 360.0 - 1e-6:
                 turns, is_across_the_edge = _place_on_globe(lons, west, half_a_cell)
                 lons = lons + turns
@@ -635,9 +716,10 @@ class PygmtPlotEngine(PlotEngine):
                     # over the map.
                     grdimage_kwargs["dpi"] = 300
             else:
-                columns, lons = _part_on_map(lons, west, east, half_a_cell)
-                is_on_map = is_on_map and len(columns) > 0
-            if not is_on_map:
+                columns, lons = _columns_on_map(lons, west, east, half_a_cell)
+                if on_map is not None:
+                    rows = slice(on_map[0], on_map[1] + 1)
+            if on_map is None or len(columns) == 0:
                 # (GMT can leave a figure that can't be saved, if they only touch.)
                 logger.warning("None of the grid is on the map.")
                 return
@@ -647,9 +729,11 @@ class PygmtPlotEngine(PlotEngine):
         with tempfile.TemporaryDirectory() as folder:
             path = _path_for_gmt(folder)
             for name, grid_for_gmt in grids.items():
-                values = grid_for_gmt.values[:, columns]
+                values = grid_for_gmt.values[rows][:, columns]
                 values[:, columns == -1] = np.nan
-                grid_for_gmt = _as_geographic(values, lats, lons, is_pixel_registered)
+                grid_for_gmt = _as_geographic(
+                    values, lats[rows], lons, is_pixel_registered
+                )
                 if path is not None:
                     filename = str(path / f"{name}.nc")
                     _write_for_gmt(grid_for_gmt, is_pixel_registered, filename)

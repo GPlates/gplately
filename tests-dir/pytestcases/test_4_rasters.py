@@ -4631,26 +4631,211 @@ def test_place_of_a_grid_on_a_map_of_the_globe(lons, west, expected):
         ((-160, -100, 1), (150, 210), np.arange(0, 14), 200),
         # Both ends of one that goes nearly all the way round, with what is missing between them.
         ((-178, 178, 1), (170, 190), np.r_[345:357, -1, -1, -1, 0:12], 167),
-        # Or the wider of them, if they are not a whole number of cells apart.
-        ((0, 350, 7), (-30, 40), np.arange(0, 10), 0),
-        ((0, 350, 7), (-60, 20), np.arange(39, 51), -87),
+        # On the turn of the wider end, if its spacing does not go into 360 degrees. (The other is
+        # half a cell out here: there are 3 degrees from 350 to 353, where it starts again.)
+        ((0, 350, 7), (-30, 40), np.r_[43:51, 0:10], -56),
+        ((0, 350, 7), (-60, 20), np.r_[42:51, 0:8], -66),
+        # Without any past one edge, or either, where GMT would garble it.
+        ((-180, 180, 1), (20, 40.5), np.arange(197, 222), 17),
+        ((-180, 180, 1), (20.25, 40.75), np.arange(200, 225), 20),
+        ((-180, 180, 1), (20, 40.3), np.arange(197, 225), 17),
         # None. (It touches the map.)
         ((20, 60, 1), (60, 120), [], None),
         ((20, 60, 1), (100, 120), [], None),
     ],
 )
 def test_part_of_a_grid_on_a_map_of_a_region(lons, map_edges, expected_columns, first):
-    from gplately.plot.pygmt_plot import _part_on_map
+    from gplately.plot.pygmt_plot import _columns_on_map
 
     west, east, spacing = lons
     lons = np.arange(west, east + 0.5 * spacing, spacing, dtype=float)
-    columns, new_lons = _part_on_map(lons, *map_edges, 0.0)
+    columns, new_lons = _columns_on_map(lons, *map_edges, 0.0)
     np.testing.assert_array_equal(columns, expected_columns)
     if first is not None:
         np.testing.assert_allclose(new_lons, first + spacing * np.arange(len(columns)))
         is_there = columns >= 0
         turns = (new_lons[is_there] - lons[columns[is_there]]) / 360.0
-        np.testing.assert_allclose(turns, np.round(turns))
+        out_by = 360.0 * np.abs(turns - np.round(turns))
+        assert out_by.max() <= (0.5 * spacing if spacing == 7 else 1e-9)
+
+
+@pytest.mark.parametrize(
+    "past_map, columns, by_cells, is_garbled",
+    [
+        ((3.0, 3.0), 60.0, False, False),
+        ((3.0, 3.5), 60.5, False, True),
+        ((3.0, 0.5), 60.5, False, False),
+        ((3.0, 3.6), 60.4, False, False),
+        ((2.6, 0.9), 7.5, False, False),
+        ((0.0, 1.5), 7.5, False, True),
+        ((0.0, 1.5), 7.5, True, False),
+        ((0.0, 2.5), 7.5, True, False),
+        ((1.25, 1.25), 7.5, True, True),
+    ],
+)
+@pytest.mark.parametrize("spacing", [1.0, 0.1])
+def test_grids_that_gmt_garbles(past_map, columns, by_cells, is_garbled, spacing):
+    """As GMT 6.5 draws grids that go so many cells past a map of so many columns."""
+    from gplately.plot.pygmt_plot import _is_garbled_by_gmt
+
+    past_map = [past * spacing for past in past_map]
+    for past in (past_map, past_map[::-1]):
+        assert is_garbled == _is_garbled_by_gmt(
+            past, columns * spacing, spacing, by_cells
+        )
+
+
+@pytest.mark.parametrize("projection", ["M12c", "Q12c", "J130/12c"])
+@pytest.mark.parametrize("by_cells", [False, True])
+@pytest.mark.parametrize("spacing", [1.0, 5.0])
+def test_pygmt_draws_grids_on_maps_with_edges_between_their_nodes(
+    tmp_path, projection, by_cells, spacing
+):
+    """GMT draws each row a column further along than the last, on some that are not a whole number
+    of cells wide."""
+    pygmt = pytest.importorskip("pygmt")
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    offset = 0.5 * spacing if by_cells else 0.0
+    lons = np.arange(-180.0 + offset, 180.1, spacing)
+    lats = np.arange(-90.0 + offset, 90.1, spacing)
+
+    def wave(some_lons):  # of 12 cells
+        return 0.5 + 0.4 * np.sin(2 * np.pi * some_lons / (12.0 * spacing))
+
+    values = np.broadcast_to(wave(lons), (len(lats), len(lons)))
+    raster = gplately.Raster(values, lons=lons, lats=lats)
+    palette = str(tmp_path / "gray.cpt")
+    with pygmt.config(COLOR_NAN="red"):
+        pygmt.makecpt(cmap="gray", series=(0, 1), output=palette)
+    for west, south, columns, rows in (  # from 100 E and 45 S, in cells
+        (0.0, 0.0, 12.5, 7.0),
+        (0.0, 0.0, 12.0, 7.5),
+        (0.5, 0.0, 30.5, 9.5),
+        (0.25, 0.5, 20.5, 7.5),
+        (0.0, 0.3, 5.3, 6.4),
+        (0.25, 0.1, 8.5, 5.5),
+        (0.3, 0.0, 12.0, 7.0),
+    ):
+        region = [100 + west * spacing, 0, -45 + south * spacing, 0]
+        region[1] = region[0] + columns * spacing
+        region[3] = region[2] + rows * spacing
+        figure = pygmt.Figure()
+        figure.basemap(region=region, projection=projection, frame="+gred")
+        PygmtPlotEngine().plot_grid(figure, raster, cmap=palette)
+        # (Without the frame, at the edges.)
+        picture = _picture(figure, tmp_path, dpi=50)
+        width = picture.shape[1]
+        lon = region[0] + (np.arange(width) + 0.5) * columns * spacing / width
+        picture, lon = picture[3:-3, 3:-3], lon[3:-3]
+        assert picture.size > 0
+        assert np.ptp(picture, axis=-1).max() < 0.05, region  # gray, so there is no red
+        # Each is the value of its longitude, to about half a cell.
+        out_by = np.abs(picture[..., 1] - wave(lon))
+        assert out_by.max() < 0.2, region
+
+
+@pytest.mark.parametrize("name", ["Jos\u00e9", "a+b", "a=b", "O'Brien"])
+def test_pygmt_draws_on_a_second_map_whatever_the_temporary_folder(
+    tmp_path, monkeypatch, capfd, name
+):
+    """GMT could not say what map there is, if it could not write to the folder. So the grid was
+    drawn as if on the first map, or Python died."""
+    pygmt = pytest.importorskip("pygmt")
+    import tempfile
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    raster = _wave_raster(np.arange(150.0, 211.0, 5.0), np.arange(-60.0, 61.0, 5.0))
+    pictures = []
+    for folder in (None, tmp_path / name):
+        if folder is not None:
+            folder.mkdir()
+            monkeypatch.setattr(tempfile, "tempdir", str(folder))
+        figure = pygmt.Figure()
+        figure.basemap(region=[0, 60, -20, 20], projection="M4c", frame="+gblue")
+        figure.shift_origin(xshift="5c")
+        figure.basemap(region="d", projection="N0/10c", frame="+gred")
+        PygmtPlotEngine().plot_grid(figure, raster, cmap="turbo", nan_transparent=True)
+        pictures.append(_picture(figure, tmp_path, dpi=60))
+    np.testing.assert_allclose(pictures[1], pictures[0], atol=0.02)
+    assert (np.abs(pictures[0] - (1, 0, 0)).max(axis=-1) > 0.1).mean() > 0.2
+    assert "ERROR" not in "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize("offset", [0.0, 2.5])
+@pytest.mark.parametrize("region", [[-30, 60, 30, 80], [-30, 60, -85, 0]])
+def test_pygmt_draws_a_grid_beside_a_pole_in_mercator(tmp_path, offset, region):
+    """GMT drew nothing, if a row that is only there to interpolate with is at the pole."""
+    lons, lats = np.arange(-180.0 + offset, 181, 5), np.arange(-90.0 + offset, 91, 5)
+    picture = _pygmt_map(tmp_path, _wave_raster(lons, lats), region, "M8c")
+    is_red = np.abs(picture - (1, 0, 0)).max(axis=-1) < 0.1
+    assert not is_red[3:-3, 3:-3].any()
+
+
+@pytest.mark.parametrize("offset", [0.0, 2.5])
+def test_pygmt_draws_a_grid_on_a_map_of_a_region_with_a_pole(tmp_path, offset):
+    lons, lats = np.arange(-180.0 + offset, 181, 5), np.arange(-90.0 + offset, 91, 5)
+    picture = _pygmt_map(tmp_path, _wave_raster(lons, lats), [-30, 60, 30, 90], "Q8c")
+    is_red = np.abs(picture - (1, 0, 0)).max(axis=-1) < 0.1
+    assert not is_red[3:-3, 3:-3].any()
+
+
+def test_pygmt_shades_a_grid_on_a_map_of_a_region(tmp_path):
+    """Only that part of a grid is drawn, so only that part of its shading is used."""
+    import xarray as xr
+
+    lons, lats = np.arange(-180.0, 181.0), np.arange(-90.0, 91.0)
+    slope = 1000.0 * np.sin(np.radians(12.0 * np.add.outer(0.5 * lats, lons)))
+    shading = xr.DataArray(slope, {"lat": lats, "lon": lons}, ("lat", "lon"))
+    raster = gplately.Raster(np.ones((181, 361)), lons=lons, lats=lats)
+    raster.data[:, 200:] = 2.0
+    pictures = []
+    # Of the globe, and of the region alone, with what is needed around it.
+    for west, east, south, north in ((-180, 180, -90, 90), (15, 65, -25, 25)):
+        is_in = (lats >= south) & (lats <= north), (lons >= west) & (lons <= east)
+        part = gplately.Raster(
+            raster.data[np.ix_(*is_in)], lons=lons[is_in[1]], lats=lats[is_in[0]]
+        )
+        some_shading = shading.sel(lat=slice(south, north), lon=slice(west, east))
+        for value in (some_shading, None):
+            pictures.append(
+                _pygmt_map(tmp_path, part, [20, 60, -20, 20], "M8c", shading=value)
+            )
+    whole, not_shaded, region, _ = pictures
+    changed, changed_too = (
+        (picture - not_shaded).sum(axis=-1) for picture in (whole, region)
+    )
+
+    def alike(shift, axis):
+        inside = (slice(20, -20), slice(20, -20))
+        moved = np.roll(changed, shift, axis)[inside]
+        return np.corrcoef(moved.ravel(), changed_too[inside].ravel())[0, 1]
+
+    # It is in the same place. (But not as bright, which is relative to the slopes in all of it.)
+    in_place = alike(0, 0)
+    assert in_place > 0.7
+    for shift in (-3, 3):
+        assert alike(shift, 0) < in_place and alike(shift, 1) < in_place
+
+
+def test_pygmt_draws_the_whole_grid_if_gmt_cannot_say_what_map_there_is(
+    tmp_path, monkeypatch
+):
+    pytest.importorskip("pygmt")
+    from gplately.plot import pygmt_plot
+
+    raster = _wave_raster(np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0))
+    expected = _pygmt_map(tmp_path, raster, "d", "N0/10c")
+
+    def fail(*_):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(pygmt_plot, "_region_of_map", fail)
+    messages = []
+    monkeypatch.setattr(pygmt_plot.logger, "warning", messages.append)
+    picture = _pygmt_map(tmp_path, raster, "d", "N0/10c")
+    np.testing.assert_allclose(picture, expected, atol=0.02)
+    assert len(messages) == 1 and "no answer" in messages[0]
 
 
 def test_pygmt_draws_on_the_figure_it_is_given(tmp_path):
