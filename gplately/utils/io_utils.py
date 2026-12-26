@@ -184,7 +184,14 @@ def _get_geometries_cartopy(filename, buffer=None):
     return buffer_func(geoms, buffer)
 
 
-def load_data_array_from_netcdf(filename, var_name=None):
+# The common names of longitudes and latitudes, in lower case.
+_COORDINATE_NAMES = (
+    *("lon", "lons", "longitude", "x", "east", "easting", "eastings"),
+    *("lat", "lats", "latitude", "y", "north", "northing", "northings"),
+)
+
+
+def load_data_array_from_netcdf(filename, var_name=None, coordinate_names=()):
     """Load an xarray.DataArray object from a netCDF file.
 
     Parameters
@@ -194,6 +201,8 @@ def load_data_array_from_netcdf(filename, var_name=None):
     var_name : str, optional
         The variable name of the raster data in the netCDF file.
         If not provided, the program will try the best to guess.
+    coordinate_names : sequence of str, optional
+        The names of the longitudes and latitudes in the file, if they are not common ones.
 
     Returns
     -------
@@ -206,6 +215,16 @@ def load_data_array_from_netcdf(filename, var_name=None):
     except ValueError:
         # Fallback for NetCDF files with multiple variables.
         dataset = xr.open_dataset(filename, decode_times=False)
+        # Those that are not named after their dimensions, lon(nx) and lat(ny), are data to xarray.
+        dataset = dataset.set_coords(
+            [
+                name
+                for name, variable in dataset.data_vars.items()
+                if (name in coordinate_names or name.lower() in _COORDINATE_NAMES)
+                and variable.ndim == 1
+                and variable.dims[0] not in dataset.coords
+            ]
+        )
         if var_name and var_name in dataset.data_vars:
             raster_xr = dataset[var_name]
         else:

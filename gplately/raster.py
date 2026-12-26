@@ -59,6 +59,7 @@ from .lib.exceptions import NegativeReconstructionTime
 from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
 from .lib.move_raster import (
     fitted,
+    goes_all_the_way_round,
     in_or_near,
     nodes_within,
     rotate_points,
@@ -99,6 +100,53 @@ def _image_extent_of_nodes(extent, shape, on_map=True):
         elif min(extent[:2]) < -180.0 - 1e-6:
             west, east = west + 360.0, east + 360.0
     return (west, east, *edges(extent[2], extent[3], shape[0]))
+
+
+def _columns_from_180_west(lons):
+    """The columns of a raster with these longitudes, and their longitudes, to draw it with on a map
+    of Cartopy from 180 W to 180 E, if it goes all the way round: on 0 to 360, say. The first of
+    them is at the end too, or the last at the start, if there is more of the map there. None and
+    `lons` for a raster to draw as it is.
+
+    Cartopy draws an image that is within the bounds of a map (to half a degree) as it is, if it is
+    of the same projection. It resamples any other to 750 rows, which is slower, and coarser than
+    many grids.
+    """
+    from .grids._grids import _is_evenly_spaced
+
+    lons = np.asarray(lons, dtype=float)
+    spacing = spacing_of(lons)
+    rounding = 1e-2 * spacing
+    # A cell reaches the edge of the map if its node is this far from Greenwich.
+    limit = 180.0 - 0.5 * spacing - rounding
+    is_from_180_west = (
+        -180.0 - rounding <= np.min(lons) <= -limit
+        and limit <= np.max(lons) <= 180.0 + rounding
+    )
+    if is_from_180_west or not goes_all_the_way_round(lons):
+        return None, lons
+    # From -180 up to 180, which is -180 again (as one a hair to the west of it is).
+    signed_lons = np.mod(lons + 180.0 + rounding, 360.0) - 180.0 - rounding
+    columns = np.argsort(signed_lons)
+    signed_lons = signed_lons[columns]
+    is_first = np.diff(signed_lons, prepend=-np.inf) > 2.0 * rounding
+    columns, signed_lons = columns[is_first], signed_lons[is_first]
+    more = int(signed_lons[0] > -limit), int(signed_lons[-1] < limit)
+    columns, signed_lons = (
+        np.pad(values, more, mode="wrap") for values in (columns, signed_lons)
+    )
+    signed_lons[: more[0]] -= 360.0
+    signed_lons[len(signed_lons) - more[1] :] += 360.0
+    if not _is_evenly_spaced(signed_lons):
+        return None, lons  # an image is: at a spacing that does not divide 360, say
+    return columns, signed_lons
+
+
+def _check_order(coords, name):
+    """That the longitudes or latitudes of a raster are in increasing or decreasing order."""
+    steps = np.diff(coords)
+    if not (np.all(steps > 0) or np.all(steps < 0)):
+        raise ValueError(f"The {name} of a raster have to be in order.")
 
 
 def _with_value(values, outside, value):
@@ -319,10 +367,8 @@ class Raster(object):
         assert (
             self._lons is not None and self._lats is not None
         ), "Failed to determine the longitudes and latitudes of the raster data."
-        for name, coords in (("longitudes", self._lons), ("latitudes", self._lats)):
-            steps = np.diff(coords)
-            if not (np.all(steps > 0) or np.all(steps < 0)):
-                raise ValueError(f"The {name} of a raster have to be in order.")
+        _check_order(self._lons, "longitudes")
+        _check_order(self._lats, "latitudes")
 
         assert (
             len(self._lons) == self._data.shape[1]
@@ -435,6 +481,7 @@ class Raster(object):
             raise ValueError(
                 f"The length of the new longitude array ({x.size}) does not match the number of columns in the data array ({np.shape(self.data)[1]})"
             )
+        _check_order(x, "longitudes")
         if join_ends_of_region(x)[0] is not None:
             # (Whether the data is in the same order cannot be told: that of a raster made from
             # these longitudes is not, since it was put in one piece.)
@@ -457,6 +504,7 @@ class Raster(object):
             raise ValueError(
                 f"The length of the new latitude array ({y.size}) does not match the number of rows in the data array ({np.shape(self.data)[0]})"
             )
+        _check_order(y, "latitudes")
         self._lats = y
         self._invalidate_spatial_cache()
 
@@ -2037,18 +2085,27 @@ class Raster(object):
 
         if isinstance(ax, _GeoAxes) and "transform" not in kwargs.keys():
             kwargs["transform"] = _PlateCarree()
-        extent = self._image_extent(on_map=isinstance(ax, _GeoAxes))
-        im = ax.imshow(self.data, origin=self.origin, extent=extent, **kwargs)
+        columns, extent = self._columns_of_image(on_map=isinstance(ax, _GeoAxes))
+        data = self.data
+        if columns is not None:
+            data = data[:, columns]
+            if np.ndim(kwargs.get("alpha")) == 2:
+                kwargs["alpha"] = np.asarray(kwargs["alpha"])[:, columns]
+        im = ax.imshow(data, origin=self.origin, extent=extent, **kwargs)
         return im
 
-    def _image_extent(self, on_map=True) -> Tuple[float, float, float, float]:
-        """The extent of the raster as an image, to give to ``imshow()`` with its data and
-        origin. See `_image_extent_of_nodes`."""
-        return _image_extent_of_nodes(
-            (self.lons[0], self.lons[-1], np.min(self.lats), np.max(self.lats)),
-            self.shape,
-            on_map,
+    def _columns_of_image(self, on_map=True):
+        """How to draw the raster with ``imshow()``: the columns of its data to draw, or None for all
+        of them as they are, and the extent of the image. On a map of Cartopy, those are from 180 W
+        to 180 E if it goes all the way round (see `_columns_from_180_west`)."""
+        columns, lons = (
+            _columns_from_180_west(self.lons) if on_map else (None, self.lons)
         )
+        extent = (lons[0], lons[-1], np.min(self.lats), np.max(self.lats))
+        shape = (len(self.lats), len(lons))
+        # (From 180 W, it is where Cartopy draws all of it.)
+        on_another_turn = on_map and columns is None
+        return columns, _image_extent_of_nodes(extent, shape, on_another_turn)
 
     def _reconstruct_impl(
         self,
@@ -2977,7 +3034,9 @@ class Raster(object):
                 f"Raster._load_data_from_file(): File not found: {filename}."
             )
 
-        x_data_array = load_data_array_from_netcdf(filename, self._data_var_name)
+        x_data_array = load_data_array_from_netcdf(
+            filename, self._data_var_name, (self._lon_name, self._lat_name)
+        )
         self._load_data_from_data_array(x_data_array)
         self._filename = filename
 
@@ -3005,9 +3064,13 @@ class Raster(object):
         """Load raster data from an xarray DataArray."""
         # get the lons and lats
         lon_name, lat_name = self._names_of_coordinates(x_data_array)
-        if lon_name in x_data_array.dims and lat_name in x_data_array.dims:
+        lon_dims, lat_dims = (
+            () if name is None else x_data_array.coords[name].dims
+            for name in (lon_name, lat_name)
+        )
+        if len(lon_dims) == len(lat_dims) == 1 and lon_dims != lat_dims:
             # The rows are latitudes, whichever way round the data has them.
-            x_data_array = x_data_array.transpose(lat_name, lon_name, ...)
+            x_data_array = x_data_array.transpose(*lat_dims, *lon_dims, ...)
         if lon_name is not None:
             self._lons = x_data_array.coords[lon_name].to_numpy()
         if lat_name is not None:

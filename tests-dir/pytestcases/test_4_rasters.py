@@ -1707,6 +1707,45 @@ def test_read_netcdf_grid_with_a_row_for_each_longitude(tmp_path, num_lats):
     np.testing.assert_array_equal(gplately.Raster(filename).data, data)
 
 
+@pytest.mark.parametrize(
+    "names", [("lon", "lat"), ("Longitude", "LATITUDE"), ("a", "b")]
+)
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (0, 2, 1)])
+def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
+    tmp_path, two_plate_model, names, order
+):
+    """Such as lon(nx) and lat(ny). It was taken to be global, as if it had none."""
+    import netCDF4
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    for dimensions in (("ny", "nx"), ("nx", "ny")):
+        filename = str(tmp_path / f"{dimensions[0]}.nc")
+        with netCDF4.Dataset(filename, "w") as cdf:
+            cdf.createDimension("nx", len(lons))
+            cdf.createDimension("ny", len(lats))
+            variables = [
+                (names[0], ("nx",), lons),
+                (names[1], ("ny",), lats),
+                ("z", dimensions, values if dimensions[0] == "ny" else values.T),
+            ]
+            for index in order:
+                name, its_dimensions, data = variables[index]
+                cdf.createVariable(name, "f8", its_dimensions)[:] = data
+        options = {}
+        if names[0] == "a":
+            options = dict(x_dimension_name=names[0], y_dimension_name=names[1])
+        raster = gplately.Raster(filename, **options)
+        assert raster.extent == (100.0, 160.0, -40.0, 40.0)
+        np.testing.assert_allclose(raster.data, values)
+        if not options:
+            picture = _plot_grid_from_netcdf(
+                tmp_path, two_plate_model, "cartopy", filename
+            )
+            is_drawn = np.isfinite(picture[len(picture) // 2])
+            assert is_drawn.mean() * 360.0 == pytest.approx(65.0, abs=2.0)
+
+
 def test_raster_from_a_file_that_cannot_be_read(tmp_path):
     """The error was that the raster has no dimensions."""
     with pytest.raises(FileNotFoundError, match="none.nc"):
@@ -2077,6 +2116,31 @@ def test_reconstruct_unevenly_spaced_raster(two_plate_model):
     )
 
 
+def test_outer_edges_of_an_unevenly_spaced_raster():
+    """It has values as far as half of its mean spacing from its nodes, and polygons that are
+    further than that from it have none of it."""
+    lons = 110.0 + 50.0 * np.linspace(0.0, 1.0, 24) ** 1.5
+    lats = -20.0 + 60.0 * np.linspace(0.0, 1.0, 20) ** 2
+    raster = _wave_raster(lons, lats)
+    west, east, south, north = raster._outer_edges()
+    lon_cell, lat_cell = 50.0 / 23, 60.0 / 19
+    for edges, coords, cell in (
+        ((west, east), lons, lon_cell),
+        ((south, north), lats, lat_cell),
+    ):
+        assert 0.5 * cell < coords[0] - edges[0] < 0.6 * cell
+        assert 0.5 * cell < edges[1] - coords[-1] < 0.6 * cell
+    out = np.array([-0.49, -0.53])
+    assert list(np.isnan(raster.query(110.0 + out * lon_cell, np.zeros(2)))) == [
+        False,
+        True,
+    ]
+    assert list(np.isnan(raster.query(np.full(2, 130.0), -20.0 + out * lat_cell))) == [
+        False,
+        True,
+    ]
+
+
 def test_raster_with_gaussian_latitudes_is_global(two_plate_model):
     """Its first and last rows are 0.77 of a cell from the poles: no further row would fit."""
     lats = np.degrees(np.arcsin(np.polynomial.legendre.leggauss(96)[0]))
@@ -2303,6 +2367,35 @@ def test_longitudes_of_a_raster_stored_as_two_ends_cannot_be_set_again():
     # (Those that wrap are in the order of the data.)
     raster.lons = np.r_[310.0:360.0:5, 0.0:51.0:5]
     np.testing.assert_array_equal(raster.lons, in_one_piece)
+    # Nor can any that are in no order, as when it was made.
+    for name in ("lons", "lats"):
+        coords = getattr(raster, name)
+        with pytest.raises(ValueError, match="in order"):
+            setattr(raster, name, np.roll(np.sort(coords), 1) / 4.0)
+        np.testing.assert_array_equal(getattr(raster, name), coords)
+
+
+@pytest.mark.parametrize(
+    "lons, first",
+    [
+        # With a single column missing.
+        (np.delete(np.arange(0.0, 360.0, 5.0), 36), -175.0),
+        (np.delete(np.arange(-180.0, 181.0, 5.0), 40), -335.0),
+        # The last cell is 10 degrees from the first here, since 7 does not go into 360...
+        (np.delete(np.arange(3.5, 360.0, 7.0), [20, 21]), -202.5),
+        # ...and there are two columns missing here (355 and 0), but more elsewhere.
+        (np.r_[5.0:51.0:5, 310.0:351.0:5], -50.0),
+    ],
+)
+def test_join_ends_of_region(lons, first):
+    from gplately.utils.longitude_convert import join_ends_of_region
+
+    for step in (1, -1):
+        columns, joined = join_ends_of_region(lons[::step])
+        assert joined[::step][0] == first
+        assert (np.diff(joined[::step]) > 0).all()
+        np.testing.assert_allclose(np.mod(joined - lons[::step][columns], 360.0), 0.0)
+        assert len(set(np.mod(joined, 360.0))) == len(set(np.mod(lons, 360.0)))
 
 
 def test_rasters_with_gaps_that_are_not_two_ends():
@@ -3816,6 +3909,12 @@ def test_plot_grid_from_netcdf_with_no_coordinates(tmp_path, two_plate_model, en
         (np.arange(0.5, 360.0), 360),
         (np.arange(0.0, 360.01, 0.1).astype(np.float32), 3601),
         (np.arange(-180.0, 181.0), 361),
+        (np.arange(-180.0, 180.0), 361),
+        # With a column more at the start. (Cartopy resamples those that stick out by over half a
+        # degree.)
+        (np.arange(0.9, 360.0), None),
+        (0.15 + 0.25 * np.arange(1440), 1441),
+        (np.arange(4.5, 360.0, 5.0), None),
         # As they are: evenly spaced, but not once they are moved round. (Cartopy resamples it.)
         (np.arange(0.0, 360.0, 0.7), None),
     ],
@@ -3849,15 +3948,96 @@ def test_cartopy_draws_global_rasters_as_they_are(lons, num_columns):
         figure.canvas.draw()
         picture = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(int)
         plt.close(figure)
+        if "shading" not in options:
+            # Raster.plot() draws the same.
+            figure = plt.figure(figsize=(4, 2), dpi=100)
+            ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+            other = raster.plot(ax, cmap="gray", **options)
+            np.testing.assert_array_equal(other.get_array(), image.get_array())
+            np.testing.assert_array_equal(other.get_alpha(), image.get_alpha())
+            assert other.get_extent() == image.get_extent()
+            plt.close(figure)
         if options:
             continue
-        # All of the globe is drawn, and brightest where the field is highest. (But at the edges,
-        # where the frame of the map is.)
+        # Brightest where the field is highest. (Not at the edges, where the frame of the map is.)
         lon = ((np.arange(400) + 0.5) * 0.9 - 180.0)[4:-4]
         row = picture[100, 4:-4]
         assert np.max(row[:, 0] - row[:, 1]) < 10
         peak = lon[row[:, 1] == row[:, 1].max()].mean()
-        assert peak == pytest.approx(np.degrees(0.5), abs=1.0)
+        assert peak == pytest.approx(
+            np.degrees(0.5), abs=3.0 if len(lons) < 100 else 1.0
+        )
+
+
+@pytest.mark.parametrize("middle", [0, 180])
+@pytest.mark.parametrize("spacing", [1.0, 5.0])
+def test_cartopy_draws_all_of_the_globe(middle, spacing):
+    """Up to half a cell of it was left out at 180 degrees, whichever longitude the first column of
+    a global raster is on."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    offsets = (0.0, 0.4, 0.6, 0.9)
+    figure, axes = plt.subplots(
+        *(len(offsets), 3),
+        figsize=(12, 8),
+        dpi=100,
+        gridspec_kw=dict(left=0, right=1, bottom=0, top=1, wspace=0, hspace=0),
+        subplot_kw=dict(projection=ccrs.PlateCarree(middle)),
+    )
+    for offset, row in zip(offsets, axes):
+        for first, ax in zip((-180.0, 0.0, 97.0), row):
+            lons = first + spacing * (offset + np.arange(360 / spacing))
+            raster = _wave_raster(lons, np.arange(-90.0, 91.0, spacing))
+            ax.set_global()
+            ax.set_facecolor("red")
+            ax.spines["geo"].set_visible(False)
+            with warnings.catch_warnings():
+                # (That it does not resample this one, when it does not.)
+                warnings.filterwarnings("ignore", message="ignoring regrid_shape")
+                CartopyPlotEngine().plot_grid(
+                    ax, raster, ccrs.PlateCarree(), cmap="gray", regrid_shape=200
+                )
+    figure.canvas.draw()
+    picture = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(int)
+    plt.close(figure)
+    is_red = picture[..., 0] - picture[..., 1] > 30
+    # (Where one map is next to another there can be a pixel of both.)
+    maps = is_red.reshape(len(offsets), 200, 3, 400)[:, 2:-2, :, 2:-2]
+    assert not maps.any(), np.argwhere(maps.any(axis=(1, 3)))
+
+
+@pytest.mark.parametrize(
+    "lons", [np.r_[0.0:51.0:5, 310.0:361.0:5], np.arange(73) * 5.0]
+)
+def test_cartopy_shades_with_a_data_array(lons):
+    """Whose rows and columns can be in another order than those of the raster."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    import xarray as xr
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lats = np.arange(-40.0, 41.0, 5.0)
+    raster = _wave_raster(lons, lats)
+
+    def slope(some_lons):
+        return 1000.0 * np.sin(np.radians(3.0 * np.add.outer(lats, some_lons)))
+
+    shading = xr.DataArray(slope(lons), {"lat": lats, "lon": lons}, ("lat", "lon"))
+    pictures = []
+    for value in (slope(raster.lons), shading, shading.T):
+        for in_dict in (False, True):
+            figure = plt.figure()
+            ax = figure.add_subplot(projection=ccrs.Robinson())
+            options = dict(intensity=value, scale=10.0) if in_dict else value
+            image = CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), shading=options
+            )
+            pictures.append(np.ma.filled(image.get_array(), 0.0))
+            plt.close(figure)
+    for picture in pictures[1:]:
+        np.testing.assert_allclose(picture, pictures[0], atol=1e-6)
 
 
 def test_cartopy_draws_an_array_where_its_extent_says():
