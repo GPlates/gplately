@@ -52,7 +52,7 @@ from .plot_engine import PlotEngine
 from .utils import _meridian_from_ax, PLOT_DOCSTRING, GET_DATE_DOCSTRING
 
 from ..deprecated import deprecated_functions as _deprecated_funs
-from ..utils.io_utils import to_geographic_data_array, load_data_array_from_netcdf
+from ..utils.io_utils import load_data_array_from_netcdf
 from .utils import shapelify_features as _shapelify_features
 
 logger = logging.getLogger("gplately")
@@ -1098,8 +1098,7 @@ class PlotTopologies(object):
             Keyword arguments for Matplotlib's ``imshow()`` or PyGMT's ``grdimage()``.
         """
 
-        raster_xr = load_data_array_from_netcdf(filename, var_name=var_name)
-        raster_xr = to_geographic_data_array(raster_xr)
+        raster = Raster(load_data_array_from_netcdf(filename, var_name=var_name))
 
         if (
             shading
@@ -1110,7 +1109,7 @@ class PlotTopologies(object):
 
         # (The raster knows which way round it is.)
         kwargs.pop("origin", None)
-        return self.plot_grid(ax_or_fig, Raster(raster_xr), shading=shading, **kwargs)
+        return self.plot_grid(ax_or_fig, raster, shading=shading, **kwargs)
 
     def plot_plate_motion_vectors(
         self,
