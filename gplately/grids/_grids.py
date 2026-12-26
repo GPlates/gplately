@@ -47,7 +47,7 @@ from shapely.ops import transform as shapely_transform
 
 from ..geometry import pygplates_to_shapely
 from ..lib.move_raster import rotate_points
-from ..utils.longitude_convert import join_ends_of_region
+from ..utils.longitude_convert import join_ends_of_region, unwrap_longitudes
 
 logger = logging.getLogger("gplately")
 
@@ -512,8 +512,11 @@ def read_netcdf_grid(
     resample : tuple, optional, default=None
         If provided as ``resample = (spacingX, spacingY)``, the grid data will be resampled with these x and y resolutions.
         A global pixel-registered grid (-179.5 to 179.5) is resampled to another (-179.75 to 179.75).
+        Longitudes that wrap at the dateline (170, 180, -170) are unwrapped first (170, 180, 190), and
+        a region stored as two ends (0 to 50, and 310 to 360) is put in one piece (-50 to 50).
     resize : tuple, optional, default=None
         If provided as ``resize = (resX, resY)``, the grid data will be resized to the number of columns (resX) and rows (resY).
+        Its longitudes are put in one piece first, as they are for ``resample``.
     x_dimension_name : str, optional, default=""
         If the grid file uses the comman names, such as ``x``, ``lon``, ``lons`` or ``longitude``,
         you need not to provide this parameter. Otherwise, you need to tell us what the x dimension name is.
@@ -610,10 +613,17 @@ def read_netcdf_grid(
         cdf_grid_z = cdf_grid
 
     if resample is not None or resize is not None:
+        cdf_lon = unwrap_longitudes(cdf_lon)
         columns, joined_lon = join_ends_of_region(cdf_lon)
         if columns is not None:
             # (Or there would be new columns in the gap between its two ends.)
             cdf_grid_z, cdf_lon = cdf_grid_z[:, columns], joined_lon
+        for name, coords in (("longitudes", cdf_lon), ("latitudes", cdf_lat)):
+            steps = np.diff(coords)
+            if not (np.all(steps > 0) or np.all(steps < 0)):
+                raise ValueError(
+                    f"The {name} of a grid have to be in order for it to be resampled or resized."
+                )
 
     def sample_nearest(lonq, latq):
         # At the nodes of the grid, evenly spaced or not.

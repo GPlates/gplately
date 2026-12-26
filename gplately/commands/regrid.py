@@ -113,7 +113,7 @@ def _batch_regrid_netcdf4(
     significant_digits=None,
 ):
 
-    # The grid keeps its own longitudes and latitudes.
+    # The grid keeps its own longitudes and latitudes, unless it is resampled.
     grid, lons, lats = read_netcdf_grid(
         input_raster_filename, return_grids=True, resample=resample
     )

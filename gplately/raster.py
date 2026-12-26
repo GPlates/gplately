@@ -51,6 +51,7 @@ from scipy.ndimage import distance_transform_edt, maximum_filter
 from .utils.longitude_convert import (
     _convert_longitude,
     join_ends_of_region,
+    unwrap_longitudes,
     upwrap_antimeridian_wraparound,
 )
 from .geometry import pygplates_to_shapely
@@ -78,18 +79,6 @@ __all__ = [
     "GridRegistration",
     "Raster",
 ]
-
-
-def _in_one_piece(lons):
-    """A copy of longitudes, unwrapped if they wrap at the dateline (170, 180, -170) or at
-    Greenwich, so that they are in increasing order (170, 180, 190)."""
-    lons = np.array(lons).ravel()
-    if np.any(np.abs(np.diff(lons)) > 180):
-        try:
-            return upwrap_antimeridian_wraparound(lons)
-        except ValueError:
-            pass  # not in order, even unwrapped
-    return lons
 
 
 def _image_extent_of_nodes(extent, shape, on_map=True):
@@ -186,6 +175,9 @@ class Raster(object):
         lons : array-like, optional
             1D array of longitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
             Longitudes that wrap at the dateline (170, 180, -170) are unwrapped (170, 180, 190).
+            A region stored as two ends (0 to 50, and 310 to 360) is put in one piece (-50 to 50). So the
+            columns of the raster are not in the order of ``data`` then, and one that is there twice (360,
+            which is 0 again) is left out: use the :attr:`data` and :attr:`lons` of the raster together.
         lats : array-like, optional
             1D array of latitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
         grid_registration : {'gridline', 'pixel'}, optional, default: 'gridline'
@@ -311,7 +303,7 @@ class Raster(object):
                 extent, origin
             )
         # (Copies: the caller's own arrays, such as those of another raster, are left alone.)
-        self._lons = _in_one_piece(self._lons)
+        self._lons = unwrap_longitudes(self._lons)
         self._lats = np.array(self._lats).ravel()
         columns, joined_lons = join_ends_of_region(self._lons)
         if columns is not None and len(self._lons) == self._data.shape[1]:
@@ -397,7 +389,12 @@ class Raster(object):
 
     @property
     def data(self) -> np.ndarray:
-        """Numpy array containing the raster data."""
+        """Numpy array containing the raster data: a row for each of :attr:`lats`, and a column for
+        each of :attr:`lons`.
+
+        Data to replace it needs to be in that order too. It is that of the data that the raster was
+        made from, unless that was a region stored as two ends (0 to 50, and 310 to 360).
+        """
         return self._data
 
     @data.setter
@@ -423,16 +420,26 @@ class Raster(object):
 
     @property
     def lons(self) -> np.ndarray:
-        """The longitude coordinates of the raster data."""
+        """The longitude coordinates of the raster data: those of the columns of :attr:`data`.
+
+        They cannot be set to those of a region stored as two ends (0 to 50, and 310 to 360): make
+        a new raster from its data and longitudes, which puts it in one piece.
+        """
         assert self._lons is not None, "Longitude coordinates are not set."
         return self._lons
 
     @lons.setter
     def lons(self, x):
-        x = _in_one_piece(x)
+        x = unwrap_longitudes(x)
         if x.size != np.shape(self.data)[1]:
             raise ValueError(
                 f"The length of the new longitude array ({x.size}) does not match the number of columns in the data array ({np.shape(self.data)[1]})"
+            )
+        if join_ends_of_region(x)[0] is not None:
+            # (Whether the data is in the same order cannot be told: that of a raster made from
+            # these longitudes is not, since it was put in one piece.)
+            raise ValueError(
+                "The new longitudes are those of a region stored as two ends. Give them to a new Raster, with the data that they are of: Raster(data, lons=lons, lats=lats)."
             )
         self._lons = x
         self._invalidate_spatial_cache()
@@ -835,9 +842,10 @@ class Raster(object):
 
             A global raster has the same longitudes and latitudes once reconstructed. A
             regional raster has those of the region its cells move to (those on a plate, at
-            both times), with the same spacing. If that region crosses the dateline it is in one
-            piece, with longitudes that go on past 180 (170 to 200, say). So use the
-            :class:`Raster` returned, rather than an array, for a regional raster.
+            both times), with the same spacing (the mean spacing, if it is unevenly spaced). If
+            that region crosses the dateline it is in one piece, with longitudes that go on past
+            180 (170 to 200, say). So use the :class:`Raster` returned, rather than an array, for
+            a regional raster.
 
 
         .. note::
@@ -2364,12 +2372,12 @@ class Raster(object):
 
     def _outer_edges(self):
         """West, east, south and north edges that a point has to be within to be in this raster:
-        a little more than half a cell from its nodes (the largest, if they are not evenly
-        spaced), or at a pole if there is less than a cell between it and the last row.
+        a little more than half a cell from its nodes (half the mean spacing, if they are not
+        evenly spaced: see `_sample`), or at a pole if there is less than a cell between it and
+        the last row.
         """
         half_lon, half_lat = (
-            0.55 * (np.max(np.abs(np.diff(coords))) if len(coords) > 1 else 1.0)
-            for coords in (self.lons, self.lats)
+            0.55 * spacing_of(coords) for coords in (self.lons, self.lats)
         )
         south, north = np.min(self.lats), np.max(self.lats)
         return (
@@ -2979,9 +2987,8 @@ class Raster(object):
                 + f"The coordinate names in the file are {list(x_data_array.coords.keys())}."
             )
 
-    def _load_data_from_data_array(self, x_data_array: xr.DataArray):
-        """Load raster data from an xarray DataArray."""
-        # get the lons and lats
+    def _names_of_coordinates(self, x_data_array: xr.DataArray):
+        """The names of the longitudes and latitudes of a DataArray: None for one it has not got."""
         lon_name = lat_name = None
         for name in x_data_array.coords:
             if lon_name is None and self._is_a_common_name_for_longitude(str(name)):
@@ -2992,6 +2999,12 @@ class Raster(object):
             lon_name = self._lon_name
         if self._lat_name in x_data_array.coords:
             lat_name = self._lat_name
+        return lon_name, lat_name
+
+    def _load_data_from_data_array(self, x_data_array: xr.DataArray):
+        """Load raster data from an xarray DataArray."""
+        # get the lons and lats
+        lon_name, lat_name = self._names_of_coordinates(x_data_array)
         if lon_name in x_data_array.dims and lat_name in x_data_array.dims:
             # The rows are latitudes, whichever way round the data has them.
             x_data_array = x_data_array.transpose(lat_name, lon_name, ...)

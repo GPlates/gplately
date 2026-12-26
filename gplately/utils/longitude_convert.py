@@ -192,38 +192,63 @@ def upwrap_antimeridian_wraparound(lons):
     return lons
 
 
+def unwrap_longitudes(lons):
+    """A copy of longitudes, unwrapped if they wrap at the dateline (170, 180, -170) or at
+    Greenwich, so that they are in order (170, 180, 190): increasing, or decreasing. As they are,
+    if they are not in order even so."""
+    lons = np.array(lons).ravel()
+    if np.any(np.abs(np.diff(lons)) > 180):
+        for step in (1, -1):
+            try:
+                return upwrap_antimeridian_wraparound(lons[::step])[::step]
+            except ValueError:
+                pass
+    return lons
+
+
 def join_ends_of_region(lons):
     """How to put a region in one piece that is stored as the two ends of a range of longitudes: 0
     to 50 and 310 to 359, say, for 50 W to 50 E.
 
+    That is one whose longitudes go all the way round, but for a gap somewhere inside: at least
+    twice as wide as any other there, so there is a column missing. From its last column to its
+    first there is not, or the gap is no more than the mean spacing (so that it would be taken to
+    go all the way round).
+
     Parameters
     ----------
     lons : array-like
-        1D array of longitudes, in increasing order.
+        1D array of longitudes, in increasing or decreasing order.
 
     Returns
     -------
     columns, joined_lons : np.ndarray
-        The order to put the columns in, and their longitudes then (-50 to 50): in increasing
-        order, starting after the gap between the two ends. Or None and None if `lons` are not
-        like that.
+        The order to put the columns in, and their longitudes then (-50 to 50): in the same order
+        as `lons`, from one side of the gap to the other. A last column that is the first again
+        (as 360 is 0) is left out. Or None and None if `lons` are not like that.
     """
     lons = np.asarray(lons, dtype=float)
+    if lons.size > 1 and np.all(np.diff(lons) < 0):
+        columns, joined_lons = join_ends_of_region(lons[::-1])
+        if columns is None:
+            return None, None
+        return lons.size - 1 - columns[::-1], joined_lons[::-1]
     if lons.size < 3 or not np.all(np.diff(lons) > 0):
         return None, None
-    # The gaps between columns, all the way round: the last is from the last to the first.
-    gaps = np.diff(lons, append=lons[0] + 360.0)
-    spacing = np.median(gaps)
+    rounding = 1e-2
+    first_again = lons[0] + 360.0 - rounding * np.median(np.diff(lons))
+    num_columns = int(np.count_nonzero(lons < first_again))
+    if num_columns < 3:
+        return None, None
+    gaps = np.diff(lons[:num_columns])
     before_gap = int(np.argmax(gaps))
-    if (
-        before_gap == lons.size - 1
-        or gaps[before_gap] < 1.5 * spacing
-        or gaps[-1] > 1.5 * spacing
+    with_a_column_missing = (2.0 - rounding) * np.max(np.delete(gaps, before_gap))
+    to_first = lons[0] + 360.0 - lons[num_columns - 1]
+    if gaps[before_gap] < with_a_column_missing or to_first > max(
+        with_a_column_missing, (1.0 + rounding) * np.mean(gaps)
     ):
         return None, None
-    # (Without the last column if it is the first again, as 0 and 360 are.)
-    end = lons.size - 1 if gaps[-1] < 0.5 * spacing else lons.size
-    columns = np.r_[before_gap + 1 : end, 0 : before_gap + 1]
+    columns = np.r_[before_gap + 1 : num_columns, 0 : before_gap + 1]
     joined_lons = np.where(columns > before_gap, lons[columns], lons[columns] + 360.0)
     if joined_lons[-1] > 360.0:
         joined_lons -= 360.0

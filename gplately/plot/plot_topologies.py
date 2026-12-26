@@ -1098,7 +1098,17 @@ class PlotTopologies(object):
             Keyword arguments for Matplotlib's ``imshow()`` or PyGMT's ``grdimage()``.
         """
 
-        raster = Raster(load_data_array_from_netcdf(filename, var_name=var_name))
+        data_array = load_data_array_from_netcdf(filename, var_name=var_name)
+        if data_array.ndim != 2:
+            raise ValueError(
+                f"The data to plot from {filename} has to be two-dimensional. Its dimensions are {data_array.dims}."
+            )
+        raster = Raster(data_array)
+        if None in raster._names_of_coordinates(data_array):
+            # (The raster is taken to be global.)
+            raise ValueError(
+                f"Cannot find the longitudes and latitudes of the data in {filename}. The coordinates it has are {list(data_array.coords)}."
+            )
 
         if (
             shading

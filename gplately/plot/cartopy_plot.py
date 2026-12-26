@@ -32,6 +32,7 @@ from ..raster import Raster, _image_extent_of_nodes
 from ..tools import EARTH_RADIUS
 from .utils import plot_subduction_teeth
 from .plot_engine import PlotEngine
+from ..lib.move_raster import goes_all_the_way_round, spacing_of
 from .hillshade import set_shade
 from ..geometry import geographic_circle
 
@@ -293,8 +294,13 @@ class CartopyPlotEngine(PlotEngine):
         # Override matplotlib default origin ('upper')
         origin = kwargs.pop("origin", "lower")
 
+        columns = None
         if isinstance(grid, Raster):
-            extent = grid._image_extent()
+            columns, lons = _columns_from_180_west(grid.lons)
+            extent = _image_extent_of_nodes(
+                (lons[0], lons[-1], np.min(grid.lats), np.max(grid.lats)),
+                (len(grid.lats), len(lons)),
+            )
             origin = grid.origin
             data = grid.data
         else:
@@ -325,7 +331,8 @@ class CartopyPlotEngine(PlotEngine):
                         "Allowed options are intensity, cmap, scale, azdeg, altdeg, vmin, vmax."
                     )
             elif isinstance(shading, xr.DataArray):
-                intensity = shading.data
+                # (With its rows and columns in the order that a raster has them.)
+                intensity = Raster(shading).data
             elif shading is True:
                 intensity = None
             elif hasattr(shading, "shape") and not isinstance(shading, str):
@@ -341,6 +348,11 @@ class CartopyPlotEngine(PlotEngine):
                 cmap=cmap,
                 **shading_kwargs,
             )
+
+        if columns is not None:
+            data = data[:, columns]
+            if np.ndim(kwargs.get("alpha")) == 2:
+                kwargs["alpha"] = np.asarray(kwargs["alpha"])[:, columns]
 
         return ax_or_fig.imshow(
             data,
@@ -403,6 +415,36 @@ class CartopyPlotEngine(PlotEngine):
             zorder=5,
         )
         return ax_or_fig
+
+
+def _columns_from_180_west(lons):
+    """The columns of a raster with these longitudes, and their longitudes, to draw it with from
+    180 W to 180 E if it goes all the way round on others (0 to 360, say): the first of them at the
+    end too, if they leave out some of the map there. None and `lons` for a raster to draw as it is.
+
+    Cartopy draws an image that is within the bounds of a map as it is, if it is of the same
+    projection. It resamples any other to 750 rows, which is slower, and coarser than many grids.
+    """
+    from ..grids._grids import _is_evenly_spaced
+
+    lons = np.asarray(lons, dtype=float)
+    is_beyond = np.max(lons) > 180.0 or np.min(lons) < -180.0 - 1e-6
+    if not is_beyond or not goes_all_the_way_round(lons):
+        return None, lons
+    spacing = spacing_of(lons)
+    rounding = 1e-2 * spacing
+    # From -180 up to 180, which is -180 again (as one a hair to the west of it is).
+    signed_lons = np.mod(lons + 180.0 + rounding, 360.0) - 180.0 - rounding
+    columns = np.argsort(signed_lons)
+    signed_lons = signed_lons[columns]
+    is_first = np.diff(signed_lons, prepend=-np.inf) > 2.0 * rounding
+    columns, signed_lons = columns[is_first], signed_lons[is_first]
+    if signed_lons[-1] + 0.5 * spacing < 180.0 - rounding:
+        columns = np.append(columns, columns[0])
+        signed_lons = np.append(signed_lons, signed_lons[0] + 360.0)
+    if not _is_evenly_spaced(signed_lons):
+        return None, lons  # an image is: at a spacing that does not divide 360, say
+    return columns, signed_lons
 
 
 def _create_a_basic_cartopy_ax(
