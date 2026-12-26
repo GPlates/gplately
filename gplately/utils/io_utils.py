@@ -266,20 +266,26 @@ def to_geographic_data_array(data_array):
     if "lon" not in ret_da.coords or "lat" not in ret_da.coords:
         raise ValueError("Input data array must contain 'lon' and 'lat' coordinates.")
 
-    # GMT takes any range of longitudes, such as 0 to 360 or 170 to 200, but they have to be in
-    # increasing order. Those that wrap at the dateline (170, 180, -170) are unwrapped, rather
-    # than sorted: that would leave a region in two pieces, for GMT to stretch over the globe.
-    lon = np.asarray(ret_da.coords["lon"].values, dtype=float)
+    # Put the longitudes on -180 to 180, in increasing order. But not those of a region across the
+    # dateline (170 to 200, say): they would be in two pieces, which GMT stretches over the globe.
+    lon = np.array(ret_da.coords["lon"].values, dtype=float)
     if lon.size > 1 and np.all(np.diff(lon) < 0):
         ret_da = ret_da.isel(lon=slice(None, None, -1))
-    elif lon.size > 1 and not np.all(np.diff(lon) > 0):
+        lon = lon[::-1]
+    wrapped_lon = (lon + 180.0) % 360.0 - 180.0
+    if np.any(np.diff(wrapped_lon) < 0):
         try:
-            unwrapped_lon = upwrap_antimeridian_wraparound(lon)
+            # (Those that wrap there, such as 170, 180 and -170, go on past it.)
+            lon = upwrap_antimeridian_wraparound(lon.copy())
+            is_region = lon[-1] - lon[0] < 360.0 - 1.01 * np.mean(np.diff(lon))
         except ValueError:
-            # Not in order, even unwrapped.
+            is_region = False  # they are not in order, even so
+        if is_region:
+            wrapped_lon = lon
+    if not np.array_equal(wrapped_lon, ret_da.coords["lon"].values):
+        ret_da = ret_da.assign_coords(lon=("lon", wrapped_lon))
+        if np.any(np.diff(wrapped_lon) < 0):
             ret_da = ret_da.sortby("lon")
-        else:
-            ret_da = ret_da.assign_coords(lon=("lon", unwrapped_lon))
 
     ret_da.coords["lon"].attrs.update(
         {
