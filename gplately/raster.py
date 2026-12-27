@@ -52,11 +52,10 @@ from .utils.longitude_convert import (
     _convert_longitude,
     join_ends_of_region,
     unwrap_longitudes,
-    upwrap_antimeridian_wraparound,
 )
 from .geometry import pygplates_to_shapely
 from .lib.exceptions import NegativeReconstructionTime
-from .lib.enums import GridRegistration, LongitudeConvention, InterpMethod
+from .lib.enums import LongitudeConvention, InterpMethod
 from .lib.move_raster import (
     fitted,
     goes_all_the_way_round,
@@ -83,7 +82,6 @@ _MANY_NODES = 4e6
 
 
 __all__ = [
-    "GridRegistration",
     "Raster",
 ]
 
@@ -124,7 +122,6 @@ class Raster(object):
         *,
         lons=None,
         lats=None,
-        grid_registration=GridRegistration.Gridline,
         x_dimension_name: str = "",
         y_dimension_name: str = "",
         data_variable_name: str = "",
@@ -176,8 +173,6 @@ class Raster(object):
             which is 0 again) is left out: use the :attr:`data` and :attr:`lons` of the raster together.
         lats : array-like, optional
             1D array of latitude values. If not provided, will be inferred from the extent, origin and the shape of the data.
-        grid_registration : {'gridline', 'pixel'}, optional, default: 'gridline'
-            Specify whether the raster data is gridline-registered or pixel-registered.
         x_dimension_name : str, optional, default=""
             If the grid file uses the comman names, such as ``x``, ``lon``, ``lons`` or ``longitude``,
             you need not to provide this parameter. Otherwise, you need to tell us what the x dimension name is.
@@ -198,7 +193,6 @@ class Raster(object):
         # the initial reconstruction time is used to indicate the geological time of the provided raster data.
         # later, when the user calls the setter method of the `time` property, the raster data will be reconstructed to the new time.
         self._time = self._get_valid_reconstruction_time(time)
-        self._grid_registration = grid_registration
         self._lon_name = x_dimension_name
         self._lat_name = y_dimension_name
         self._data_var_name = data_variable_name
@@ -1038,59 +1032,6 @@ class Raster(object):
         from .grids._grids import _spans_globe
 
         return _spans_globe(self.lons, self.lats)
-
-    def is_normalized(self) -> bool:
-        """Check if the raster is normalized.
-
-        For now, the normalized raster means longitude: [-180, 180] and latitude: [-90, 90].
-        """
-        return (
-            self.longitude_convention == LongitudeConvention.SIGNED_180
-            and self.origin == "lower"
-        )
-
-    def is_longitude_wrapped(self) -> bool:
-        """Check if the longitude coordinates have wrapped around the antimeridian."""
-        if np.any(np.abs(np.diff(self.lons)) > 180):
-            return True
-        return False
-
-    def unwrap_longitude(self):
-        """Unwrap the longitude coordinates around the antimeridian.
-        For example, if the longitude coordinates are [170, 175, 180, -175, -170] in range[-180, 180], they will be unwrapped to [170, 175, 180, 185, 190] in range[0, 360].
-
-        .. note:: There is no need to rearrange the raster data because unwrapping the longitude coordinates does not change the order of the data.
-            The data will still be in the same order as before, but the longitude coordinates will be adjusted to avoid wrapping around the antimeridian.
-        """
-        if self.is_longitude_wrapped():
-            self.lons = upwrap_antimeridian_wraparound(self.lons)
-
-    def normalized(self) -> "Raster":
-        """Return a normalized Raster object.
-
-        For now, the normalized raster means longitude: [-180, 180] and latitude: [-90, 90].
-
-        Returns
-        -------
-        Raster
-            A new Raster object with normalized longitude and latitude.
-            If the current Raster object is already normalized, it will return itself.
-        """
-        if (
-            self.longitude_convention == LongitudeConvention.SIGNED_180
-            and self.origin == "lower"
-        ):
-            return self
-
-        if self.longitude_convention != LongitudeConvention.SIGNED_180:
-            _normalized_raster = self.to_longitude_signed_180()
-        else:
-            _normalized_raster = self.copy()
-
-        if _normalized_raster.origin == "upper":
-            _normalized_raster.data = np.flipud(_normalized_raster.data)
-            _normalized_raster.lats = np.flip(_normalized_raster.lats)
-        return _normalized_raster
 
     def fill_gaps(
         self,
@@ -3532,7 +3473,7 @@ class Raster(object):
         new_raster.data = new_data
         return new_raster
 
-    # NOTE: Raster/GridRegistration were moved from grids.py into this module.
+    # NOTE: Raster was moved from grids.py into this module.
     # A number of low-level helper functions are still implemented in grids.py.
     # We provide lazy wrappers here to avoid import-time circular dependencies.
     # TODO: sort out this issue later
