@@ -15,7 +15,7 @@
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-"""Geometry for moving the cells of a raster round the globe, and for drawing them, for
+"""Geometry for moving the cells of a raster round the globe, for
 :class:`gplately.Raster`.
 
 Each part of a raster (what is on one plate, say) has an index, 0 and up, and a rotation: a
@@ -145,58 +145,6 @@ def _all_longitudes(lons, spacing):
         # With the meridian they start at again at the end, as -180 to 180 or 0 to 360 have.
         all_lons = np.append(all_lons, first + 360.0)
     return all_lons
-
-
-def evenly_spaced_nodes(coords, is_longitude):
-    """How to draw the longitudes or latitudes of a raster that are not evenly spaced, as those of
-    an image and of a grid of GMT are.
-
-    Returns the index of the row or column that each of some evenly spaced nodes takes its values
-    from, and their coordinates: in the same order as `coords`, from one edge of the raster to the
-    other (or all the way round), and close enough together for its narrowest cells. Or None and
-    `coords`, if those can be drawn as they are.
-
-    A raster reaches a pole that is less than a cell from its last row, as it does if it is
-    sampled. So Gaussian latitudes, which are as good as evenly spaced, are not drawn as they are.
-    """
-    from ..grids._grids import _is_evenly_spaced
-
-    coords = np.asarray(coords, dtype=float)
-    if len(coords) < 2:
-        return None, coords
-    if coords[0] > coords[-1]:
-        index, nodes = evenly_spaced_nodes(coords[::-1], is_longitude)
-        if index is not None:
-            index = len(coords) - 1 - index[::-1]
-        return index, nodes[::-1]
-    # A cell goes half way to the next node on either side.
-    steps = np.diff(coords)
-    first, last = coords[0] - 0.5 * steps[0], coords[-1] + 0.5 * steps[-1]
-    is_round = is_longitude and goes_all_the_way_round(coords)
-    is_short_of_a_pole = False
-    if is_round:
-        to_first = max(coords[0] + 360.0 - coords[-1], 0.0)
-        first, last = coords[0] - 0.5 * to_first, coords[-1] + 0.5 * to_first
-    elif not is_longitude:
-        # (But for a tenth of a cell, that is not worth it.)
-        is_short_of_a_pole = (
-            0.1 * steps[0] < first + 90.0 < 0.499 * steps[0]
-            or 0.1 * steps[-1] < 90.0 - last < 0.499 * steps[-1]
-        )
-        first = -90.0 if first + 90.0 < 0.499 * steps[0] else first
-        last = 90.0 if 90.0 - last < 0.499 * steps[-1] else last
-    if _is_evenly_spaced(coords) and not is_short_of_a_pole:
-        return None, coords
-    # Two for its narrowest cell, or up to eight if that is not many. But no more than is worth
-    # drawing, if some cells are very narrow.
-    cells = (last - first) / steps.min()
-    size = min(max(2.0 * cells, min(8.0 * cells, 1500)), max(4000, 4 * len(coords)))
-    size = int(np.ceil(size)) + 1
-    nodes = np.linspace(first, last, size)
-    index = np.searchsorted(coords[:-1] + 0.5 * steps, nodes)
-    if is_round:
-        index[-1] = index[0]  # (the same meridian)
-    return index, nodes
 
 
 def fitted(new_lons, new_lats, rows, columns, lons, lats):

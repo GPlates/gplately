@@ -4261,7 +4261,7 @@ def test_images_across_180_degrees_are_centred_for_cartopy():
     import cartopy.crs as ccrs
     import matplotlib.pyplot as plt
     from gplately.plot.cartopy_plot import CartopyPlotEngine
-    from gplately.raster import _centred_on_image
+    from gplately.plot._raster_image import _centred_on_image
 
     extent = (150.0, 210.0, -40.0, 20.0)
     raster = _wave_raster(np.arange(151.0, 210.0, 2.0), np.arange(-39.0, 20.0, 2.0))
@@ -4311,7 +4311,7 @@ def test_images_across_180_degrees_are_centred_for_cartopy():
 
 
 def test_evenly_spaced_nodes():
-    from gplately.lib.move_raster import evenly_spaced_nodes
+    from gplately.plot._raster_image import evenly_spaced_nodes
 
     for coords, is_longitude in (
         (np.arange(-180.0, 181.0, 5.0), True),

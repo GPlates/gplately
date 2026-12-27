@@ -27,7 +27,8 @@ from geopandas.geodataframe import GeoDataFrame
 import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
-from ..raster import Raster, _centred_on_image, _image_extent_of_nodes
+from ..raster import Raster
+from ._raster_image import draw_image, image_extent_of_nodes, image_of_nodes
 
 from ..tools import EARTH_RADIUS
 from .utils import plot_subduction_teeth
@@ -295,11 +296,11 @@ class CartopyPlotEngine(PlotEngine):
 
         take = None
         if isinstance(grid, Raster):
-            data, extent, take = grid._image()
-            origin = grid.origin
+            data, origin = grid.data, grid.origin
+            extent, take = image_of_nodes(grid.lons, grid.lats)
         else:
             data = grid
-            extent = _image_extent_of_nodes(extent, np.shape(data))
+            extent = image_extent_of_nodes(extent, np.shape(data))
 
         if shading is not None and shading is not False:
             cmap = kwargs.pop("cmap", "jet")
@@ -344,25 +345,8 @@ class CartopyPlotEngine(PlotEngine):
                 **shading_kwargs,
             )
 
-        if take is not None:
-            data = take(data)
-        if np.ndim(kwargs.get("alpha")) == 2:
-            if take is not None:
-                kwargs["alpha"] = take(np.asarray(kwargs["alpha"]))
-            if origin == "upper":
-                # (Cartopy turns over the image, but not this.)
-                data, origin = data[::-1], "lower"
-                kwargs["alpha"] = np.asarray(kwargs["alpha"])[::-1]
-            # (Or Matplotlib 3.10.0 leaves it out, unless the image is drawn at 3 times its size.)
-            kwargs.setdefault("interpolation_stage", "data")
-
-        transform, extent = _centred_on_image(ax_or_fig, projection, extent)
-        return ax_or_fig.imshow(
-            data,
-            extent=extent,
-            transform=transform,
-            origin=origin,
-            **kwargs,
+        return draw_image(
+            ax_or_fig, data, extent, take, origin, transform=projection, **kwargs
         )
 
     def plot_plate_motion_vectors(
