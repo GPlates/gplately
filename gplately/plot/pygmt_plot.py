@@ -60,6 +60,29 @@ def _ensure_pygmt():
     return pygmt
 
 
+# What GMT 6.5 to 6.7 does to some grids, without an error, and what deals with it here. (The tests of
+# these are those named test_pygmt_... in test_4_rasters.py.)
+#
+# - It misplaces some global grids that it has from memory, and can crash: `_write_for_gmt`.
+# - It guesses whether nodes are the centres of cells, from rounding: `_is_pixel_registered`,
+#   `_without_rounding`, `_write_for_gmt`.
+# - It believes the range that a file gives for the grid that this is a part of, and leaves a gap in a
+#   global grid without its first column again at the end: `_grid_for_gmt`.
+# - It takes any grid to be evenly spaced: `evenly_spaced` (in _raster_image.py).
+# - It stretches a grid that is on another turn than the map, or across its edge: `_place_on_globe`.
+# - It draws one end of a grid that goes nearly all the way round, or never returns: `_columns_on_map`.
+# - It shears a grid on a map that is not a whole number of cells wide: `_is_garbled_by_gmt`
+#   (https://github.com/GenericMappingTools/gmt/issues/9425).
+# - It leaves gaps at edges of a map that are curved, unless the grid goes past them, does not read a
+#   single row or column, and draws nothing in Mercator if a row is at a pole: `_part_on_map`.
+# - It has the slopes of the steps between split cells for its shading: `_shading_of_split_cells`.
+# - PyGMT has the region of the first map on a figure only, and GMT that of the last command:
+#   `_region_of_map`. And that has only the edges of a map over a pole: `_is_over_a_pole`.
+#
+# It also draws a coarse grid in as many rows as it reads of it, in most projections: in broad bands on
+# a polar map, say. Nothing deals with that.
+
+
 def _region_of_map(fig, region_of_grid):
     """The west, east, south and north of the map that is being drawn on in a PyGMT figure (the
     last of several, or that of this panel or inset), or None if there is no map yet. Or "unknown", if
@@ -318,7 +341,8 @@ def _part_on_map(places, coords, lowest, highest, by_cells, pole=np.inf):
     has NaN for those that the grid does not have), and their coordinates. None of them, if nothing
     of the grid is there, or it only touches the map.
 
-    They are those that the map needs, and up to 3 more on each side for GMT to interpolate with:
+    They are rows and columns of the grid itself, or whole parts of its cells, so that each cell is
+    drawn where it is: those that the map needs, and up to 3 more on each side to interpolate with:
     as many as it draws rightly on a map of a region. There is none at a pole that the map does not go
     to: a pole is nowhere in Mercator, and GMT draws nothing then.
 
@@ -521,6 +545,28 @@ def _path_for_gmt(folder):
             folder = buffer.value
     can_be_used = folder.isascii() and not set("+=?*[]") & set(folder)
     return Path(folder) if can_be_used else None
+
+
+def _part_for_map(lons, lats, region, is_pixel_registered):
+    """What to give GMT of a grid with these longitudes and latitudes, for a map of this region (from
+    `_region_of_map`): the places of its rows in the grid and their latitudes, the same for its
+    columns, and whether it is across the east edge of a map of the whole globe. None, if nothing
+    of the grid is on the map."""
+    rows, columns = np.arange(len(lats)), np.arange(len(lons))
+    if region is None or region == "unknown":
+        return rows, lats, columns, lons, False  # all of it
+    west, east, south, north = region
+    rows, lats = _part_on_map(rows, lats, south, north, is_pixel_registered, pole=90.0)
+    is_across_the_edge = False
+    if east - west >= 360.0 - 1e-6:
+        half_a_cell = 0.5 * _spacing(lons) if is_pixel_registered else 0.0
+        turns, is_across_the_edge = _place_on_globe(lons, west, half_a_cell)
+        lons = lons + turns
+    else:
+        columns, lons = _columns_on_map(lons, west, east, is_pixel_registered)
+    if len(rows) == 0 or len(columns) == 0:
+        return None
+    return rows, lats, columns, lons, is_across_the_edge
 
 
 class PygmtPlotEngine(PlotEngine):
@@ -775,8 +821,7 @@ class PygmtPlotEngine(PlotEngine):
         projection : str
             Not used currently.
         extent : str or tuple
-            (xmin, xmax, ymin, ymax). See details at
-            https://www.pygmt.org/dev/tutorials/basics/regions.html
+            Not used currently.
         cmap : str
             A built-in GMT colormaps name or a CPT file path.
         nan_transparent : bool
@@ -794,39 +839,22 @@ class PygmtPlotEngine(PlotEngine):
             - Full file path pointing to a grid which will be used for illumination. The :func:`pygmt.grdgradient` will be called upon the grid inside this function.
             - ``None`` (default): no shading is applied.
         **kwargs :
-            Additional keyword arguments.
+            Not used currently.
         """
 
-        # we need to convert the grid data to xarray.DataArray for pygmt.grdimage().
-        if isinstance(grid, Raster):
-            grid = evenly_spaced(grid)
-            data = xr.DataArray(
-                data=grid.data,
-                dims=["lat", "lon"],
-                coords=dict(
-                    lon=(["lon"], grid.lons),
-                    lat=(["lat"], grid.lats),
-                ),
-            )
-        else:
-            data = to_geographic_data_array(xr.DataArray(grid))
-            raster = Raster(data)
-            even_raster = evenly_spaced(raster)
-            if even_raster is not raster:
-                data = even_raster.to_data_array()
+        if not isinstance(grid, Raster):
+            grid = Raster(to_geographic_data_array(xr.DataArray(grid)))
+        data = to_geographic_data_array(evenly_spaced(grid).to_data_array())
 
         # check exisence if cmap is a CPT file
         if cmap.endswith(".cpt"):
             if not Path(cmap).exists():
                 raise FileNotFoundError(f"The CPT file '{cmap}' does not exist.")
 
-        data = to_geographic_data_array(data)
         if min(data.shape) < 2:
             raise ValueError("PyGMT cannot draw a grid of a single row or column.")
         grdimage_kwargs: dict[str, Any] = dict(
-            grid=data,
-            cmap=cmap,
-            nan_transparent=nan_transparent,
+            cmap=cmap, nan_transparent=nan_transparent, shading=shading
         )
 
         if shading is not None:
@@ -868,7 +896,6 @@ class PygmtPlotEngine(PlotEngine):
                         ),
                     )
                     shading = data.copy(data=resampled)
-            grdimage_kwargs["shading"] = shading
 
         is_pixel_registered = _is_pixel_registered(
             *(data.coords[name].values.astype(float) for name in ("lon", "lat"))
@@ -878,8 +905,6 @@ class PygmtPlotEngine(PlotEngine):
             grids["shading"] = _grid_for_gmt(shading, is_pixel_registered)
         lons, lats = (grids["grid"][name].values for name in ("lon", "lat"))
         region_of_grid = _region_of_grid(grids["grid"], is_pixel_registered)
-        columns, rows = np.arange(len(lons)), np.arange(len(lats))
-        maps: list = [{}]  # what to give GMT of the map: nothing, if there is one
         try:
             region = _region_of_map(ax_or_fig, region_of_grid)
         except Exception as error:
@@ -888,35 +913,16 @@ class PygmtPlotEngine(PlotEngine):
                 f"GMT did not say what map there is, so the grid can be out of place: {error}"
             )
             region = "unknown"
-        if region is None:
-            # The map that GMT makes for a grid if there is none: as wide as the panel, in a
-            # subplot (which is an error if this is not one), or else no more than 15 cm either
-            # way. (GMT could take the region of another command for that of the grid.)
-            maps = [
-                dict(region=region_of_grid, projection=projection)
-                for projection in ("Q?", "Q15c+du")
-            ]
-        elif region != "unknown":
-            west, east, south, north = region
-            is_round = east - west >= 360.0 - 1e-6
-            rows, lats = _part_on_map(
-                rows, lats, south, north, is_pixel_registered, pole=90.0
-            )
-            if is_round:
-                half_a_cell = 0.5 * _spacing(lons) if is_pixel_registered else 0.0
-                turns, is_across_the_edge = _place_on_globe(lons, west, half_a_cell)
-                lons = lons + turns
-                if is_across_the_edge:
-                    # Have GMT project the grid, which puts it on both sides. It does so anyway,
-                    # but in cylindrical equidistant projections: there, it stretches such a grid
-                    # over the map.
-                    grdimage_kwargs["dpi"] = 300
-            else:
-                columns, lons = _columns_on_map(lons, west, east, is_pixel_registered)
-            if len(rows) == 0 or len(columns) == 0:
-                # (GMT can leave a figure that can't be saved, if they only touch.)
-                logger.warning("None of the grid is on the map.")
-                return
+        part = _part_for_map(lons, lats, region, is_pixel_registered)
+        if part is None:
+            # (GMT can leave a figure that can't be saved, if they only touch.)
+            logger.warning("None of the grid is on the map.")
+            return
+        rows, lats, columns, lons, is_across_the_edge = part
+        if is_across_the_edge:
+            # Have GMT project the grid, which puts it on both sides. It does so anyway, but in
+            # cylindrical equidistant projections: there, it stretches such a grid over the map.
+            grdimage_kwargs["dpi"] = 300
 
         values_for_gmt = {
             name: _values_at(
@@ -941,15 +947,19 @@ class PygmtPlotEngine(PlotEngine):
                     _write_for_gmt(grid_for_gmt, is_pixel_registered, filename)
                     grid_for_gmt = filename
                 grdimage_kwargs[name] = grid_for_gmt
-            for map_kwargs in maps[:-1]:
-                try:
-                    # (GMT says how to use it, at length, if it can't take a projection.)
-                    with contextlib.redirect_stderr(io.StringIO()):
-                        ax_or_fig.grdimage(**grdimage_kwargs, **map_kwargs)
-                    return
-                except Exception:
-                    pass
-            ax_or_fig.grdimage(**grdimage_kwargs, **maps[-1])
+            if region is not None:
+                ax_or_fig.grdimage(**grdimage_kwargs)
+                return
+            # The map that GMT makes for a grid if there is none: as wide as the panel, in a
+            # subplot (which is an error if this is not one), or else no more than 15 cm either
+            # way. (GMT could take the region of another command for that of the grid.)
+            grdimage_kwargs["region"] = region_of_grid
+            try:
+                # (GMT says how to use it, at length, if it can't take a projection.)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    ax_or_fig.grdimage(**grdimage_kwargs, projection="Q?")
+            except Exception:
+                ax_or_fig.grdimage(**grdimage_kwargs, projection="Q15c+du")
 
     def plot_plate_motion_vectors(
         self,

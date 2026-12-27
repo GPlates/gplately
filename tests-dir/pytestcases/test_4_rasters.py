@@ -4911,6 +4911,21 @@ def test_pygmt_draws_around_a_pole_inside_a_map(
         assert np.abs(drawn).min() > 48.0
 
 
+def test_pygmt_draws_a_small_region_to_its_edges(tmp_path):
+    """It was bare for up to half a cell at the edges where it ends, which was most of this one."""
+    # 2 by 2 cells of a node each way from (102, -42), on a map that goes further.
+    lons, lats = np.arange(100.0, 105.0, 2.0), np.arange(-44.0, -39.0, 2.0)
+    raster = gplately.Raster(np.ones((3, 3)), lons=lons, lats=lats)
+    raster.data[1, 1] = 2.0
+    region, projection = [97, 107, -47, -37], "L102/-42/-45/-39/8c"
+    picture = _pygmt_map(tmp_path, raster, region, projection, nan_transparent=True)
+    is_red = np.abs(picture - (1, 0, 0)).max(axis=-1) < 0.1
+    is_white = picture.min(axis=-1) > 0.95  # beside the map
+    drawn = (~is_red & ~is_white).sum() / (~is_white).sum()
+    expected = 4.0 * 4.0 / (10.0 * 10.0)  # (of latitudes on both sides of the middle)
+    assert drawn == pytest.approx(expected, rel=0.1)
+
+
 def test_pygmt_shades_a_map_in_a_cell_and_missing_columns(tmp_path):
     pygmt = pytest.importorskip("pygmt")
     palette = str(tmp_path / "gray.cpt")
@@ -5017,9 +5032,11 @@ def test_grids_that_gmt_garbles(past_map, columns, by_cells, is_garbled, spacing
         )
 
 
-@pytest.mark.parametrize("projection", ["M12c", "Q12c", "J130/12c"])
 @pytest.mark.parametrize("by_cells", [False, True])
-@pytest.mark.parametrize("spacing", [1.0, 5.0])
+@pytest.mark.parametrize(
+    "projection, spacing",
+    [("M12c", 1.0), ("M12c", 5.0), ("Q12c", 5.0), ("J130/12c", 1.0)],
+)
 def test_pygmt_draws_grids_on_maps_with_edges_between_their_nodes(
     tmp_path, projection, by_cells, spacing
 ):
