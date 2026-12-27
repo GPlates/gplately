@@ -63,6 +63,14 @@ Code written for GPlately 2.0 may need these changes:
 * `Raster` is imported from `gplately`: `gplately.grids.Raster` is an error that says so. `gplately.grids.RegularGridInterpolator` is gone.
 * Some arguments of `Raster` have to be named: in `Raster.reconstruct()`, all after `time` (`raster.reconstruct(50, fill_value=np.nan)`); in `Raster.query()`, `region_of_interest`; in `Raster.interpolate()`, `return_indices`; in `Raster.resize()`, `return_array`; and in `Raster()`, `x_dimension_name`, `y_dimension_name` and `data_variable_name`.
 
+And these give something else, without an error:
+
+* A regional `Raster` has another shape and extent once it is reconstructed, those of the region that its cells move to. So have its data with `return_array=True`, and its longitudes and latitudes change with `inplace=True`: use the `lons` and `lats` of the `Raster` that is returned. The same goes for `Raster.rotate_reference_frames()`.
+* Setting `Raster.time` reconstructs the raster, where it only changed the time.
+* The `data` of a `Raster` of a file is an array with NaN where values are missing, and not a masked array.
+* `sample_grid()` and `Raster.interpolate()` give NaN outside a regional grid, which was repeated over the globe (and so floating-point values for a grid of integers, if any point is outside).
+* `Raster.reconstruct()`, `rasterise()` and `reconstruct_grid()` give other values along some plate boundaries, and in holes in polygons (see "Bug Fixes").
+
 ### New Features (draft — to be expanded)
 
 * Raster reconstruction performance improvements.
@@ -100,7 +108,7 @@ Code written for GPlately 2.0 may need these changes:
 
 ### Other Changes
 
-* The `realign` argument of `Raster` is deprecated, since `Raster` works on any longitudes: use `Raster.to_longitude_signed_180()` to change them.
+* The `realign` argument of `Raster` is deprecated, since `Raster` works on any longitudes. A global one can be put on -180 to 180 with `Raster.to_longitude_signed_180()`.
 * `ContinentContouring`'s first parameter is renamed from `rotaton_model_or_features` (a misspelling) to `rotation_model_or_features`. Code that passes it by name needs the new name.
 * Adds joblib and psutil as dependencies, used by the paleobathymetry workflow to run in parallel within a memory limit.
 * Requires pyGPlates 1.1.0 or later. With conda, GPlately now needs Python 3.12 or later (conda-forge's rasterio can't be installed with pyGPlates 1.1 on earlier Pythons); with pip, Python 3.10 or later, as before.
