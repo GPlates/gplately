@@ -1843,6 +1843,48 @@ def test_raster_from_a_file_that_cannot_be_read(tmp_path):
     assert "dimension" not in str(error.value) and "0D" not in str(error.value)
 
 
+@pytest.mark.parametrize("coordinates", ["none", "other names", "only latitudes"])
+def test_raster_from_a_file_with_no_longitudes_and_latitudes(tmp_path, coordinates):
+    """It was taken to be global: a region was stretched over the globe."""
+    import xarray as xr
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    coords = {
+        "none": {},
+        "other names": {"nav_lat": ("j", lats), "nav_lon": ("i", lons)},
+        "only latitudes": {"lat": ("j", lats)},
+    }[coordinates]
+    filename = tmp_path / "grid.nc"
+    xr.DataArray(values, coords, ("j", "i"), "z").to_netcdf(filename)
+    for name in (filename, str(filename)):
+        for options in (
+            {},
+            {"extent": "global"},
+            {"lats": lats},
+            {"x_dimension_name": "nav_long", "y_dimension_name": "nav_lat"},
+            {"resample": (1.0, 1.0)},
+        ):
+            with pytest.raises(ValueError, match="Cannot find the longitudes and lat"):
+                gplately.Raster(name, **options)
+    with pytest.raises(ValueError):
+        gplately.read_netcdf_grid(filename)
+    # Unless it is said what they are.
+    region = (100.0, 160.0, -40.0, 40.0)
+    options = [
+        ({"extent": region}, region),
+        ({"extent": (-180, 180, -90, 90)}, (-180.0, 180.0, -90.0, 90.0)),
+        ({"lons": lons, "lats": lats}, region),
+    ]
+    if coordinates == "other names":
+        names = {"x_dimension_name": "nav_lon", "y_dimension_name": "nav_lat"}
+        options.append((names, region))
+    for arguments, extent in options:
+        raster = gplately.Raster(filename, **arguments)
+        assert raster.extent == extent
+        np.testing.assert_array_equal(raster.data, values)
+
+
 def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
     lon, lat = np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19)
     values = np.arange(19 * 37).reshape(19, 37) % 7

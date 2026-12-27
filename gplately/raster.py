@@ -149,6 +149,8 @@ class Raster(object):
             (-180, 180, -90, 90) is assumed (equivalent to ``extent='global'``).
             For array data with an upper-left origin, make sure ``min_lat`` is
             greater than ``max_lat``, or specify ``origin`` parameter.
+            A file has to have longitudes and latitudes, unless ``extent`` (or ``lons`` and ``lats``)
+            says what they are: ``(-180, 180, -90, 90)`` if it is global.
             Warning: The coordinates embeded in the data or the ``lons`` and ``lats`` parameters will override ``extent``.
         realign : bool, optional
             Deprecated. If ``True``, longitudes beyond 180 are put between -180 and 180, with the south
@@ -245,8 +247,18 @@ class Raster(object):
         load_data_success = False
         if isinstance(data, (str, os.PathLike)):
             # (If this fails, its error says why.)
-            self._load_data_from_file(filename=data)
+            coordinate_names = self._load_data_from_file(filename=data)
             load_data_success = True
+            if (
+                (self._lons is None or self._lats is None)
+                and (lons is None or lats is None)
+                and (extent is None or isinstance(extent, str))
+            ):
+                # (It would be stretched over the globe, wherever it is.)
+                raise ValueError(
+                    f"Cannot find the longitudes and latitudes of the data in {data}. The coordinates it has are {coordinate_names}. "
+                    "Name them with `x_dimension_name` and `y_dimension_name`, or give `lons` and `lats`, or an `extent`: (-180, 180, -90, 90) if it is global."
+                )
 
         if not load_data_success and isinstance(data, xr.Dataset):
             # if the "data" parameter is an xarray.Dataset object, we will try to get a DataArray by the data_variable_name
@@ -2951,6 +2963,12 @@ class Raster(object):
             If the specified file does not exist.
         ValueError
             If the file format is not supported or if there is an error reading the file.
+
+        Returns
+        -------
+        list of str
+            The names of the coordinates that the data has in the file. (The longitudes and latitudes
+            of the raster are None if they are not among them.)
         """
         if not Path(filename).is_file():
             raise FileNotFoundError(
@@ -2963,11 +2981,7 @@ class Raster(object):
         self._load_data_from_data_array(x_data_array)
         self._filename = filename
 
-        if self._lons is None or self._lats is None:
-            logger.warning(
-                f"Raster._load_data_from_file(): Could not find longitude and latitude coordinates in the file: {filename}."
-                + f"The coordinate names in the file are {list(x_data_array.coords.keys())}."
-            )
+        return list(x_data_array.coords)
 
     def _names_of_coordinates(self, x_data_array: xr.DataArray):
         """The names of the longitudes and latitudes of a DataArray: None for one it has not got."""
