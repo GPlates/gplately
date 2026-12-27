@@ -821,7 +821,8 @@ class Raster(object):
         inplace : bool, default False
             Perform the reconstruction in-place (replace the raster's data with the reconstructed data).
         return_array : bool, default False
-            Return a ``numpy.ndarray``, rather than a :class:`Raster`.
+            Return a ``numpy.ndarray``, rather than a :class:`Raster`. (With a warning if it has
+            other longitudes and latitudes than this raster, as that of a regional raster can have.)
         use_spatial_tree : bool, default False
             How an output node gets its value. By default it is rotated back to the raster's
             current time with its plate, and takes the value of the node nearest to there. If
@@ -918,6 +919,16 @@ class Raster(object):
                 return self
             else:
                 if return_array:
+                    if not (
+                        np.array_equal(_reconstructed_raster.lons, self.lons)
+                        and np.array_equal(_reconstructed_raster.lats, self.lats)
+                    ):
+                        warnings.warn(
+                            f"The array returned covers {_reconstructed_raster.extent}, and not {self.extent}, since a regional raster moves. "
+                            "Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned.",
+                            UserWarning,
+                            stacklevel=2,
+                        )
                     return _reconstructed_raster.data
                 return _reconstructed_raster
         else:

@@ -2307,6 +2307,29 @@ def test_reconstruct_with_no_partitioning_features(two_plate_model, tmp_path):
     np.testing.assert_array_equal(raster.data, data)
 
 
+def test_reconstruct_to_an_array_warns_if_its_coordinates_change(two_plate_model):
+    """An array does not say where it is."""
+    lats = np.arange(-30.0, 21.0, 5.0)
+    region = _wave_raster(np.arange(110.0, 161.0, 5.0), lats, two_plate_model)
+    with pytest.warns(UserWarning, match=r"covers \(135.0, 185.0, ") as warned:
+        array = region.reconstruct(50, return_array=True)
+    # (Other packages can warn too.)
+    [ours] = [warning for warning in warned if "covers" in str(warning.message)]
+    assert ours.filename == __file__
+    np.testing.assert_array_equal(array, region.reconstruct(50).data)
+    everywhere = [np.arange(0.0, 360.0, 5.0), np.arange(90.0, -91.0, -5.0)]
+    globe = _wave_raster(*everywhere, two_plate_model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert globe.reconstruct(50, return_array=True).shape == globe.shape
+        # These keep its coordinates, or give them.
+        old = dict(return_array=True, use_old_implementation=True)
+        assert region.reconstruct(50, **old).shape == region.shape
+        region.reconstruct(50)
+        region.reconstruct(50, return_array=True, inplace=True)
+    assert region.extent == (135.0, 185.0, -30.0, 20.0)
+
+
 @pytest.mark.parametrize("use_old_implementation", [False, True])
 def test_reconstruct_in_place_leaves_the_plate_reconstruction_alone(
     two_plate_model, use_old_implementation
