@@ -62,11 +62,10 @@ Code written for GPlately 2.0 may need these changes:
 
 * `Raster` is imported from `gplately`: `gplately.grids.Raster` is an error that says so. `gplately.grids.RegularGridInterpolator` is gone.
 * Some arguments of `Raster` have to be named: in `Raster.reconstruct()`, all after `time` (`raster.reconstruct(50, fill_value=np.nan)`); in `Raster.query()`, `region_of_interest`; in `Raster.interpolate()`, `return_indices`; in `Raster.resize()`, `return_array`; and in `Raster()`, `x_dimension_name`, `y_dimension_name` and `data_variable_name`.
-* The first argument of `plot_grid()`, `plot_grid_from_netCDF()`, `plot_plate_motion_vectors()`, `plot_pole()` and `plot_plate_polygon_by_id()` of `PlotTopologies` is `ax_or_fig`, not `ax`, since it can be a PyGMT figure. Code that names it needs the new name. And in `plot_plate_motion_vectors()`, `spacingX`, `spacingY` and `normalise` have to be named, since others now come before them.
 
 And these give something else, without an error:
 
-* A regional `Raster` has another shape and extent once it is reconstructed, those of the region that its cells move to. So have its data with `return_array=True`, and its longitudes and latitudes change with `inplace=True`: use the `lons` and `lats` of the `Raster` that is returned. The same goes for `Raster.rotate_reference_frames()`.
+* A regional `Raster` has another shape and extent once it is reconstructed, those of the region that its cells move to. So have its data with `return_array=True` (there is a warning), and its longitudes and latitudes change with `inplace=True`: use the `lons` and `lats` of the `Raster` that is returned. The same goes for `Raster.rotate_reference_frames()`.
 * Setting `Raster.time` reconstructs the raster, where it only changed the time.
 * The `data` of a `Raster` of a file is an array with NaN where values are missing, and not a masked array. So integers are floating-point if the file has a missing value for them. Integers that are all 0 or 1 stay integers, rather than become booleans.
 * A `Raster` of a masked array has NaN where that is masked. The mask was ignored.
