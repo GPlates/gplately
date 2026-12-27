@@ -1748,6 +1748,9 @@ def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
         raster = gplately.Raster(filename, **options)
         assert raster.extent == (100.0, 160.0, -40.0, 40.0)
         np.testing.assert_allclose(raster.data, values)
+        grid = gplately.read_netcdf_grid(filename, return_grids=True, **options)
+        for found, expected in zip(grid, (values, lons, lats)):
+            np.testing.assert_allclose(found, expected)
         if not options:
             picture = _plot_grid_from_netcdf(
                 tmp_path, two_plate_model, "cartopy", filename
@@ -1779,6 +1782,10 @@ def test_raster_from_a_data_array_with_other_longitudes_than_of_its_columns(
         raster = gplately.Raster(data_array)
         assert raster.extent == (100.0, 160.0, -40.0, 40.0)
         np.testing.assert_allclose(raster.data, values)
+        if in_a_file:
+            grid = gplately.read_netcdf_grid(data_array, return_grids=True)
+            for found, expected in zip(grid, (values, lons, lats)):
+                np.testing.assert_allclose(found, expected)
 
 
 def test_square_grid_whose_coordinates_share_a_dimension(tmp_path):
@@ -1796,6 +1803,34 @@ def test_square_grid_whose_coordinates_share_a_dimension(tmp_path):
         cdf.createVariable("z", "f8", ("n", "n"))[:] = values
     np.testing.assert_allclose(gplately.read_netcdf_grid(filename), values)
     np.testing.assert_allclose(gplately.Raster(filename).data, values)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_read_netcdf_grid_realigns_longitudes_that_wrap(tmp_path, step):
+    """A region was in two pieces, at either end of -180 to 180, and looked like a global grid."""
+    lats = np.arange(-40.0, 41.0, 5.0)
+    for lons in (np.arange(100.0, 261.0, 5.0), np.arange(0.0, 356.0, 5.0)):
+        wrapped = np.where(lons > 180.0, lons - 360.0, lons)[::step]
+        filename = _write_wave(tmp_path / f"{step}{lons[0]}.nc", wrapped, lats)
+        grid, new_lons, _ = gplately.read_netcdf_grid(filename, True, realign=True)
+        expected = lons if lons[0] == 100.0 else np.arange(-180.0, 181.0, 5.0)
+        np.testing.assert_allclose(new_lons, expected)
+        np.testing.assert_allclose(grid, _wave(*np.meshgrid(expected, lats)))
+
+
+def test_names_that_the_grids_module_exports():
+    """Not what it uses of other modules, which could not be renamed after a release."""
+    import gplately.grids
+
+    from_elsewhere = {
+        name
+        for name, value in vars(gplately.grids).items()
+        if getattr(value, "__module__", "").startswith(
+            ("gplately.lib", "gplately.utils")
+        )
+        and not name.startswith("_")
+    }
+    assert from_elsewhere == set()
 
 
 def test_raster_from_a_file_that_cannot_be_read(tmp_path):

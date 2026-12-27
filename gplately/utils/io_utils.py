@@ -189,6 +189,19 @@ LONGITUDE_NAMES = ("lon", "lons", "longitude", "x", "east", "easting", "eastings
 LATITUDE_NAMES = ("lat", "lats", "latitude", "y", "north", "northing", "northings")
 
 
+def name_of_coordinate(variables, common_names, num_dims=(1,)):
+    """The first of these common names (in any case) among some variables of a netCDF file, or
+    coordinates of a DataArray: a dict of them by their names. Of those with so many dimensions: one
+    has a value for each row or column, and not for each cell, or for a single place. Or None.
+    """
+    names = {
+        str(name).lower(): name
+        for name, variable in variables.items()
+        if variable.ndim in num_dims
+    }
+    return next((names[name] for name in common_names if name in names), None)
+
+
 def load_data_array_from_netcdf(filename, var_name=None, coordinate_names=()):
     """Load an xarray.DataArray object from a netCDF file.
 

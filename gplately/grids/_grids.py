@@ -43,11 +43,19 @@ from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from scipy.spatial.transform import Rotation as _Rotation
-from shapely.ops import transform as shapely_transform
+from shapely.ops import transform as _shapely_transform
 
 from ..geometry import pygplates_to_shapely
-from ..lib.move_raster import rotate_points
-from ..utils.longitude_convert import join_ends_of_region, unwrap_longitudes
+from ..lib.move_raster import rotate_points as _rotate_points
+from ..utils.io_utils import (
+    LATITUDE_NAMES as _LATITUDE_NAMES,
+    LONGITUDE_NAMES as _LONGITUDE_NAMES,
+    name_of_coordinate as _name_of_coordinate,
+)
+from ..utils.longitude_convert import (
+    join_ends_of_region as _join_ends_of_region,
+    unwrap_longitudes as _unwrap_longitudes,
+)
 
 logger = logging.getLogger("gplately")
 
@@ -116,12 +124,13 @@ def _realign_grid(array, lons, lats):
       global grid does. If none is (a pixel-registered grid, say) its columns are only moved:
       as evenly spaced as they were.
     * A regional grid is kept in one piece, or put in one piece if it is stored as the two
-      ends of 0 to 360: it starts after the widest gap between its columns. Its longitudes
+      ends of 0 to 360, or its longitudes wrap at the dateline (170, 180, -170): it starts after
+      the widest gap between its columns. Its longitudes
       start between -180 and 180. So 200 to 300 becomes -160 to -60, but one across the
       dateline (100 to 200) keeps its longitudes: from -180 to 180 it would be in two pieces,
       one at either end, and look like a global grid.
     """
-    lons = np.asarray(lons, dtype=float)
+    lons = _unwrap_longitudes(np.asarray(lons, dtype=float))
     lats = np.asarray(lats)
 
     # There must not be any duplicate longitudes or duplicate latitudes.
@@ -186,16 +195,6 @@ def _guess_data_variable_name(cdf: netCDF4.Dataset, x_name: str, y_name: str) ->
             if dimensions[0] == y_name and dimensions[1] == x_name:
                 return var
     return None
-
-
-def _is_a_common_name_for_longitude(name: str) -> bool:
-    """Return True if the `name` parameter is a possible common name for longitude."""
-    return name in ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
-
-
-def _is_a_common_name_for_latitude(name: str) -> bool:
-    """Return True if the `name` parameter is a possible common name for latitude."""
-    return name in ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
 
 
 def _spaced_axis(start, stop, step):
@@ -318,34 +317,6 @@ def _even_coordinates(points, coords, period=None):
     )
 
 
-def _find_extent_from_data(
-    data, origin
-) -> Union[Tuple[float, float, float, float], None]:
-    """Try to find the extent from data. Return None if data doesn't contain coordinates.
-    As of 2025-12-10, only support xarray.DataArray."""
-    extent = None
-    lons = None
-    lats = None
-    try:
-        for name in data.coords:
-            if not lats and _is_a_common_name_for_latitude(name):
-                lats = data.coords[name]
-            elif not lons and _is_a_common_name_for_longitude(name):
-                lons = data.coords[name]
-        if lons is not None and lats is not None:
-            extent = (
-                float(lons.min()),
-                float(lons.max()),
-                float(lats.min()),
-                float(lats.max()),
-            )
-    except Exception as ex:
-        logger.debug(ex)
-        return None
-
-    return _adjust_extent_for_origin(extent, origin)
-
-
 def _find_label(keys, labels):
     for label in labels:
         if label in keys:
@@ -361,14 +332,7 @@ def _with_capitalised_and_upper_case(labels):
     )
 
 
-# The names a netCDF grid's coordinate variables go by.
-_LONGITUDE_LABELS = _with_capitalised_and_upper_case(
-    ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
-)
-_LATITUDE_LABELS = _with_capitalised_and_upper_case(
-    ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
-)
-# And the names of its data variable.
+# The names a netCDF grid's data variable goes by.
 _Z_LABELS = _with_capitalised_and_upper_case(
     ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
 )
@@ -468,9 +432,15 @@ def _rounded_by_netcdf(value, dtype, attributes):
 def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
     """The names of the longitude and latitude variables of an open netCDF grid: those given,
     or else the first of the common names it has."""
-    keys = cdf.variables.keys()
-    key_lon = x_dimension_name or _find_label(keys, _LONGITUDE_LABELS)
-    key_lat = y_dimension_name or _find_label(keys, _LATITUDE_LABELS)
+
+    def first_of(common_names):
+        # (Those of each cell or of a single place, if there are no others.)
+        return _name_of_coordinate(cdf.variables, common_names) or _name_of_coordinate(
+            cdf.variables, common_names, num_dims=(0, 2)
+        )
+
+    key_lon = x_dimension_name or first_of(_LONGITUDE_NAMES)
+    key_lat = y_dimension_name or first_of(_LATITUDE_NAMES)
     if key_lon is None or key_lat is None:
         raise ValueError(
             f"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are {cdf.dimensions.keys()}"
@@ -616,8 +586,8 @@ def read_netcdf_grid(
         cdf_grid_z = cdf_grid
 
     if resample is not None or resize is not None:
-        cdf_lon = unwrap_longitudes(cdf_lon)
-        columns, joined_lon = join_ends_of_region(cdf_lon)
+        cdf_lon = _unwrap_longitudes(cdf_lon)
+        columns, joined_lon = _join_ends_of_region(cdf_lon)
         if columns is not None:
             # (Or there would be new columns in the gap between its two ends.)
             cdf_grid_z, cdf_lon = cdf_grid_z[:, columns], joined_lon
@@ -1767,7 +1737,7 @@ def reconstruct_grid(
         plates, parts = np.unique(
             output_plate_ids[valid_output_mask], return_inverse=True
         )
-        previous_lons, previous_lats = rotate_points(
+        previous_lons, previous_lats = _rotate_points(
             output_lons,
             output_lats,
             np.ravel(parts),
@@ -2073,7 +2043,7 @@ def _rasterise_at_nodes(
         def to_even_coordinates(x, y, z=None):
             return even(x), _even_coordinates(np.asarray(y), lats)
 
-        shapes = [shapely_transform(to_even_coordinates, shape) for shape in shapes]
+        shapes = [_shapely_transform(to_even_coordinates, shape) for shape in shapes]
 
     def values_between(left, right, size):
         # At a row for each of `lats`, and `size` columns between two longitudes (of the shapes).

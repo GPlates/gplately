@@ -74,6 +74,7 @@ from .utils.io_utils import (
     LONGITUDE_NAMES,
     load_data_array_from_netcdf,
     load_feature_collection,
+    name_of_coordinate,
 )
 
 logger = logging.getLogger("gplately")
@@ -294,7 +295,7 @@ class Raster(object):
         # and this function will check for unexpected keyword arguments.
         if realign is not None:
             warnings.warn(
-                "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. Use Raster.to_longitude_signed_180() to change them.",
+                "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. A global one can be put on -180 to 180 with Raster.to_longitude_signed_180().",
                 DeprecationWarning,
                 stacklevel=2,
             )
@@ -1829,7 +1830,7 @@ class Raster(object):
 
         # The whole raster moves with one rotation. Each output node has the value of the input
         # node nearest to where it rotates back to.
-        lons, lats, rows, columns, _, values = raster._move(
+        lons, lats, rows, columns, values = raster._move(
             [reference_frame_conversion_rotation]
         )
         outside = np.ones((len(lats), len(lons)), dtype=bool)
@@ -2306,7 +2307,7 @@ class Raster(object):
             rotations[plate] * polygon
             for plate, polygon in zip(plate_of_polygon, polygons)
         ]
-        lons, lats, rows, columns, _, values = self._move(
+        lons, lats, rows, columns, values = self._move(
             rotations, moved_polygons, plate_of_polygon
         )
         if len(rows) == 0:
@@ -2372,8 +2373,6 @@ class Raster(object):
             global, or if nothing is at any node.
         rows, columns : 1-D arrays
             Of the nodes that something is at.
-        parts : 1-D array
-            The part that is at each.
         values : array
             The value at each: of the node of this raster nearest to where it came from.
         """
@@ -2387,11 +2386,7 @@ class Raster(object):
                 lons, lats = nodes_within(lons, lats, window)
             if window is None or len(lons) == 0 or len(lats) == 0:
                 nowhere = np.empty(0, dtype=int)
-                return (
-                    *(self.lons, self.lats),
-                    *(nowhere, nowhere, nowhere),
-                    self.data[:0, 0],
-                )
+                return self.lons, self.lats, nowhere, nowhere, self.data[:0, 0]
 
         if moved_polygons is None:
             part_at_node = np.zeros((len(lats), len(lons)), dtype=np.int32)
@@ -2400,27 +2395,26 @@ class Raster(object):
                 moved_polygons, part_of_polygon, lons, lats, -1, np.int32
             )
         rows, columns = np.nonzero(part_at_node != -1)
-        parts = part_at_node[rows, columns]
         values, _, outside = self._sample(
             *rotate_points(
                 lons[columns],
                 lats[rows],
-                parts,
+                part_at_node[rows, columns],
                 [rotation.get_inverse() for rotation in rotations],
             ),
             order=0,
         )
         # Only what came from inside this raster.
-        rows, columns, parts, values = (
-            of_node[~outside] for of_node in (rows, columns, parts, values)
+        rows, columns, values = (
+            of_node[~outside] for of_node in (rows, columns, values)
         )
         if len(rows) == 0:
-            return self.lons, self.lats, rows, columns, parts, values
+            return self.lons, self.lats, rows, columns, values
         if is_regional:
             lons, lats, rows, columns = fitted(
                 lons, lats, rows, columns, self.lons, self.lats
             )
-        return lons, lats, rows, columns, parts, values
+        return lons, lats, rows, columns, values
 
     def _window_moved_to(self, rotations, moved_polygons, part_of_polygon):
         """The west, east, south and north edges of a window that has everywhere that `_move`
@@ -3107,18 +3101,8 @@ class Raster(object):
 
     def _names_of_coordinates(self, x_data_array: xr.DataArray):
         """The names of the longitudes and latitudes of a DataArray: None for one it has not got."""
-
-        def first_of(common_names):
-            # (Not those of a single value, or of each cell.)
-            names = {
-                str(name).lower(): name
-                for name, coord in x_data_array.coords.items()
-                if coord.ndim == 1
-            }
-            return next((names[name] for name in common_names if name in names), None)
-
-        lon_name = first_of(LONGITUDE_NAMES)
-        lat_name = first_of(LATITUDE_NAMES)
+        lon_name = name_of_coordinate(x_data_array.coords, LONGITUDE_NAMES)
+        lat_name = name_of_coordinate(x_data_array.coords, LATITUDE_NAMES)
         if self._lon_name in x_data_array.coords:
             lon_name = self._lon_name
         if self._lat_name in x_data_array.coords:
@@ -3221,14 +3205,6 @@ class Raster(object):
         self._data_mask = None
         self._spatial_cKDTree = None
         self._spatial_cKDTree_values = None
-
-    def _is_a_common_name_for_longitude(self, name: str) -> bool:
-        """Return True if the `name` parameter is a possible common name for longitude."""
-        return name.lower() in LONGITUDE_NAMES
-
-    def _is_a_common_name_for_latitude(self, name: str) -> bool:
-        """Return True if the `name` parameter is a possible common name for latitude."""
-        return name.lower() in LATITUDE_NAMES
 
     def _parse_fill_value(self, fill_value):
         """Normalize ``fill_value`` to match raster dimensionality and dtype.
