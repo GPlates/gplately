@@ -172,16 +172,25 @@ Currently, only colour names are tested and officially supported, for example, �
 <dt class="sig sig-object py" id="gplately.PygmtPlotEngine.plot_grid">
 <span class="sig-name descname"><span class="pre">plot_grid</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">ax_or_fig</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">grid</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">projection</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">extent</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">(-180,</span> <span class="pre">180,</span> <span class="pre">-90,</span> <span class="pre">90)</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cmap</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'gmt/geo'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nan_transparent</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">shading</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">**</span></span><span class="n"><span class="pre">kwargs</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="../_modules/gplately/plot/pygmt_plot.html#PygmtPlotEngine.plot_grid"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#gplately.PygmtPlotEngine.plot_grid" title="Link to this definition"></a></dt>
 <dd><p>Use PyGMT to plot a grid onto a map.</p>
+<p>Without a map on the figure yet, it gets one of the region of the grid. Nothing is drawn if
+none of the grid is on the map.</p>
+<p>A grid is drawn out to the edges of its cells if they are half a cell off multiples of its
+spacing (0.5 to 359.5 by -89.5 to 89.5, say), and from its first node to its last otherwise.</p>
+<p>GMT has the grid as a temporary file. If it cannot (on Windows, with some temporary folders
+whose names are not in ASCII), it has it from memory, and GMT 6.5 then misplaces some global
+grids on maps that are not of the whole globe.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>ax_or_fig</strong> (<em>pygmt.Figure</em><em>(</em><em>)</em>) – A PyGMT Figure object.</p></li>
 <li><p><strong>grid</strong> (<a class="reference internal" href="gplately.Raster.html#gplately.Raster" title="gplately.Raster"><em>Raster</em></a>) – A gplately Raster object or 2D array-like grid data.</p></li>
 <li><p><strong>projection</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Not used currently.</p></li>
-<li><p><strong>extent</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a>) – (xmin, xmax, ymin, ymax). See details at
-<a class="reference external" href="https://www.pygmt.org/dev/tutorials/basics/regions.html">https://www.pygmt.org/dev/tutorials/basics/regions.html</a></p></li>
+<li><p><strong>extent</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> or </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a>) – Not used currently.</p></li>
 <li><p><strong>cmap</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – A built-in GMT colormaps name or a CPT file path.</p></li>
-<li><p><strong>nan_transparent</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If True, NaN values in the grid will be plotted as transparent.</p></li>
+<li><p><strong>nan_transparent</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If True, NaN values in the grid will be plotted as transparent. Otherwise they have the
+colour that the colour map has for them, and so can the parts of the map beside a
+regional grid that is across its edge (or, in most projections, any regional grid).
+Not with <cite>shading</cite>: GMT draws nothing then.</p></li>
 <li><p><strong>shading</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, or </em><em>grid-like</em><em>, </em><em>optional</em>) – <p>Apply illumination/hillshading to the grid image. Accepted values are:</p>
 <ul>
 <li><p><code class="docutils literal notranslate"><span class="pre">True</span></code>: use default shading parameters (equivalent to GMT <code class="docutils literal notranslate"><span class="pre">-I+d</span></code>).</p></li>
@@ -192,7 +201,7 @@ option (azimuth and intensity specification).</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">None</span></code> (default): no shading is applied.</p></li>
 </ul>
 </p></li>
-<li><p><strong>**kwargs</strong> – Additional keyword arguments.</p></li>
+<li><p><strong>**kwargs</strong> – Not used currently.</p></li>
 </ul>
 </dd>
 </dl>
