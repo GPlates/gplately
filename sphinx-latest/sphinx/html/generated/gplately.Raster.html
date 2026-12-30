@@ -848,8 +848,13 @@ respectively.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>The resampled grid. If <code class="docutils literal notranslate"><span class="pre">inplace</span></code> is set to <code class="docutils literal notranslate"><span class="pre">True</span></code> the returned raster is <code class="docutils literal notranslate"><span class="pre">self</span></code>,
+<dd class="field-even"><p><p>The resampled grid. Its nodes that are outside a regional raster (with
+<code class="docutils literal notranslate"><span class="pre">strict_spacing</span></code>, the last row and column can be) have no value: NaN, which
+makes a raster of integers one of floating-point numbers, or black in an RGB
+image of integers (transparent black in an RGBA image).</p>
+<p>If <code class="docutils literal notranslate"><span class="pre">inplace</span></code> is set to <code class="docutils literal notranslate"><span class="pre">True</span></code> the returned raster is <code class="docutils literal notranslate"><span class="pre">self</span></code>,
 otherwise a new <a class="reference internal" href="#gplately.Raster" title="gplately.Raster"><code class="xref py py-class docutils literal notranslate"><span class="pre">Raster</span></code></a> object is returned.</p>
+</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="#gplately.Raster" title="gplately.Raster">Raster</a></p>
