@@ -481,7 +481,8 @@ def generate_paleobathymetry_grids(
 
         The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those
         pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the
-        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180.
+        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180 with
+        ``realign=True``.
     """
     distance_output_dir = (
         os.path.join(output_directory, "Distances") if output_directory else None

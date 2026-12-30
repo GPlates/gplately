@@ -52,7 +52,7 @@ from .plot_engine import PlotEngine
 from .utils import _meridian_from_ax, PLOT_DOCSTRING, GET_DATE_DOCSTRING
 
 from ..deprecated import deprecated_functions as _deprecated_funs
-from ..utils.io_utils import to_geographic_data_array, load_data_array_from_netcdf
+from ..utils.io_utils import load_data_array_from_netcdf
 from .utils import shapelify_features as _shapelify_features
 
 logger = logging.getLogger("gplately")
@@ -985,12 +985,12 @@ class PlotTopologies(object):
             ax, gdf_subduction_left, gdf_subduction_right, color=color, **kwargs
         )
 
-    def plot_plate_polygon_by_id(self, ax_or_fig, plate_id, color="black", **kwargs):
+    def plot_plate_polygon_by_id(self, ax, plate_id, color="black", **kwargs):
         """Plot a plate polygon with the given ``plate_id`` on a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure object.
 
         plate_id : int
@@ -1011,20 +1011,18 @@ class PlotTopologies(object):
                 ],
             )
         self.plot_feature(
-            ax_or_fig,
+            ax,
             features,
             color=color,
             **kwargs,
         )
 
-    def plot_grid(
-        self, ax_or_fig, grid, extent=(-180, 180, -90, 90), shading=None, **kwargs
-    ):
+    def plot_grid(self, ax, grid, extent=(-180, 180, -90, 90), shading=None, **kwargs):
         """Plot a grid onto a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure object.
 
         grid : NumPy `MaskedArray`_, GPlately `Raster` or a time-dependent raster name.
@@ -1062,7 +1060,7 @@ class PlotTopologies(object):
             )
 
         return self._plot_engine.plot_grid(
-            ax_or_fig,
+            ax,
             grid,
             extent=extent,
             shading=shading,
@@ -1072,7 +1070,7 @@ class PlotTopologies(object):
 
     def plot_grid_from_netCDF(
         self,
-        ax_or_fig,
+        ax,
         filename,
         var_name="",
         shading=None,
@@ -1083,7 +1081,7 @@ class PlotTopologies(object):
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure.
         filename : str
             Full path to a netCDF file.
@@ -1098,8 +1096,17 @@ class PlotTopologies(object):
             Keyword arguments for Matplotlib's ``imshow()`` or PyGMT's ``grdimage()``.
         """
 
-        raster_xr = load_data_array_from_netcdf(filename, var_name=var_name)
-        raster_xr = to_geographic_data_array(raster_xr)
+        data_array = load_data_array_from_netcdf(filename, var_name=var_name)
+        if data_array.ndim != 2:
+            raise ValueError(
+                f"The data to plot from {filename} has to be two-dimensional. Its dimensions are {data_array.dims}."
+            )
+        raster = Raster(data_array)
+        if None in raster._names_of_coordinates(data_array):
+            # (The raster is taken to be global.)
+            raise ValueError(
+                f"Cannot find the longitudes and latitudes of the data in {filename}. The coordinates it has are {list(data_array.coords)}."
+            )
 
         if (
             shading
@@ -1108,40 +1115,19 @@ class PlotTopologies(object):
         ):
             shading = load_data_array_from_netcdf(shading, var_name=shading_var_name)
 
-        lon_coords = raster_xr.coords["lon"].values
-        lat_coords = raster_xr.coords["lat"].values
-        extent = [
-            float(np.nanmin(lon_coords)),
-            float(np.nanmax(lon_coords)),
-            float(np.nanmin(lat_coords)),
-            float(np.nanmax(lat_coords)),
-        ]
-
-        # Override matplotlib default origin ('upper')
-        origin = kwargs.pop("origin", "lower")
-        if lat_coords[0] < lat_coords[-1]:
-            origin = "lower"
-        else:
-            origin = "upper"
-
-        return self.plot_grid(
-            ax_or_fig,
-            raster_xr,
-            shading=shading,
-            extent=extent,
-            origin=origin,
-            **kwargs,
-        )
+        # (The raster knows which way round it is.)
+        kwargs.pop("origin", None)
+        return self.plot_grid(ax, raster, shading=shading, **kwargs)
 
     def plot_plate_motion_vectors(
         self,
-        ax_or_fig,
-        color="black",
-        lons=[],
-        lats=[],
+        ax,
         spacingX=10,
         spacingY=10,
         normalise=False,
+        color="black",
+        lons=[],
+        lats=[],
         delta_time=5.0,
         **kwargs,
     ):
@@ -1162,20 +1148,20 @@ class PlotTopologies(object):
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure.
-        color : str, default='black'
-            The colour of the velocity vectors. By default, it is set to black.
-        lons : list of float, default=[]
-            A list of longitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
-        lats : list of float, default=[]
-            A list of latitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
         spacingX : int, default=10
             The spacing in the X direction used to make the velocity domain point feature mesh.
         spacingY : int, default=10
             The spacing in the Y direction used to make the velocity domain point feature mesh.
         normalise : bool, default=False
             Choose whether to normalise the velocity magnitudes so that vector lengths are all equal.
+        color : str, default='black'
+            The colour of the velocity vectors. By default, it is set to black.
+        lons : list of float, default=[]
+            A list of longitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
+        lats : list of float, default=[]
+            A list of latitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
         delta_time : float, default=5.0
             The time interval (in Ma) used to calculate the velocity vectors. The stage rotation between the current time and the time interval is used to calculate the velocity vectors. By default, it is set to 5 Ma.
         **kwargs :
@@ -1223,16 +1209,16 @@ class PlotTopologies(object):
         )
 
         return self._plot_engine.plot_plate_motion_vectors(
-            ax_or_fig, data, projection=self.base_projection, color=color, **kwargs
+            ax, data, projection=self.base_projection, color=color, **kwargs
         )
 
-    def plot_pole(self, ax_or_fig, lon, lat, a95, color="green", **kwargs):
+    def plot_pole(self, ax, lon, lat, a95, color="green", **kwargs):
         """
         Plot a paleomagnetic pole onto a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Matplotlib axes or PyGMT figure.
         lon : float
             Longitudinal coordinate of the pole.
@@ -1245,7 +1231,7 @@ class PlotTopologies(object):
         -------
         Matplotlib axes or PyGMT figure.
         """
-        return self._plot_engine.plot_pole(ax_or_fig, lon, lat, a95, color=color)
+        return self._plot_engine.plot_pole(ax, lon, lat, a95, color=color)
 
     @validate_reconstruction_time
     @append_docstring(GET_DATE_DOCSTRING.format("continental rifts"))

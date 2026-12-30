@@ -1051,9 +1051,11 @@ def test_resample_has_no_value_outside_a_regional_raster(inplace):
     # An image stays an image (its colours would be 0 to 1 in one of floating-point numbers).
     for channels in (3, 4):
         image = np.full((3, 4, channels), 200, dtype=np.uint8)
-        resampled = gplately.Raster(image, extent=extent).resample(
-            2.0, 2.0, inplace=inplace
-        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")  # (NaN can be cast to anything)
+            resampled = gplately.Raster(image, extent=extent).resample(
+                2.0, 2.0, inplace=inplace
+            )
         assert resampled.data.dtype == np.uint8
         np.testing.assert_array_equal(resampled.data[:, :2], 200)
         np.testing.assert_array_equal(resampled.data[:, 2], 0)
@@ -1124,7 +1126,9 @@ def test_read_netcdf_grid_realigned_keeps_its_mask(tmp_path):
         filename = _write_grid_with_fill_value(
             tmp_path / "grid.nc", lon, lat, values, missing, fill_value
         )
-        grid, grid_lon, _ = gplately.read_netcdf_grid(filename, return_grids=True)
+        grid, grid_lon, _ = gplately.read_netcdf_grid(
+            filename, return_grids=True, realign=True
+        )
         assert np.ma.isMaskedArray(grid)
         np.testing.assert_array_equal(grid_lon, np.arange(-175.0, 180.0, 10.0))
         # The columns as they were, 185 E first: masked where missing, with NaN under it.
@@ -1197,7 +1201,9 @@ def test_read_netcdf_grid_realigns_longitudes(
     filename = _write_wave(
         tmp_path / "grid.nc", file_lon, lat[::-1] if north_first else lat
     )
-    grid, grid_lon, grid_lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    grid, grid_lon, grid_lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=True
+    )
     np.testing.assert_allclose(grid_lon, expected_lon, atol=2e-5)
     np.testing.assert_array_equal(grid_lat, lat)
     np.testing.assert_allclose(
@@ -1205,16 +1211,44 @@ def test_read_netcdf_grid_realigns_longitudes(
     )
 
 
+def test_read_netcdf_grid_keeps_the_coordinates_of_the_file(tmp_path):
+    """As in GPlately 2.0, unless asked to realign them. (For a while it always realigned.)"""
+    for lons, lats in (
+        (np.arange(0.0, 361.0, 10.0), np.arange(-90.0, 91.0, 10.0)),
+        (np.arange(5.0, 360.0, 10.0), np.arange(85.0, -90.0, -10.0)),
+        (np.arange(200.0, 301.0, 10.0), np.arange(-40.0, 41.0, 10.0)),
+    ):
+        filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+        grid, grid_lons, grid_lats = gplately.read_netcdf_grid(
+            filename, return_grids=True
+        )
+        np.testing.assert_array_equal(grid_lons, lons)
+        np.testing.assert_array_equal(grid_lats, lats)
+        np.testing.assert_array_equal(grid, _wave(*np.meshgrid(lons, lats)))
+    # Realigned, the south is first, whatever the longitudes were.
+    filename = _write_wave(tmp_path / "grid.nc", np.arange(-20.0, 21.0), lats[::-1])
+    grid, grid_lons, grid_lats = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=True
+    )
+    np.testing.assert_array_equal(grid_lats, lats)
+    np.testing.assert_array_equal(grid, _wave(*np.meshgrid(grid_lons, lats)))
+
+
+@pytest.mark.parametrize("realign", [False, True])
 @pytest.mark.parametrize(
     "file_lon", [np.arange(0.5, 360.0), np.arange(0.0, 361.0), np.arange(-179.5, 180.0)]
 )
-def test_global_grids_read_and_sampled_at_their_own_longitudes(tmp_path, file_lon):
+def test_global_grids_read_and_sampled_at_their_own_longitudes(
+    tmp_path, file_lon, realign
+):
     """The extent of a grid as read_netcdf_grid() returns it is all sample_grid() needs. (A
     pixel-registered grid on 0 to 360 was up to half a cell out: 0.6 here.)"""
     from gplately.grids import sample_grid
 
     filename = _write_wave(tmp_path / "grid.nc", file_lon, np.arange(-90.0, 91.0))
-    grid, lon, lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    grid, lon, lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, realign=realign
+    )
     rng = np.random.default_rng(0)
     point_lon, point_lat = rng.uniform(-180, 360, 2000), rng.uniform(-90, 90, 2000)
     np.testing.assert_allclose(
@@ -1255,8 +1289,9 @@ def test_regional_grid_across_the_dateline_read_and_sampled(tmp_path):
 @pytest.mark.parametrize(
     "file_lon, file_lat, extent",
     [
-        # As the command always labelled its output.
-        (np.arange(0.0, 361.0), np.arange(-90.0, 91.0), (-180, 180, -90, 90)),
+        (np.arange(-180.0, 181.0), np.arange(-90.0, 91.0), (-180, 180, -90, 90)),
+        # On 0 to 360: moved to -180 to 180.
+        (np.arange(0.0, 361.0), np.arange(-90.0, 91.0), (0, 360, -90, 90)),
         # North first: written upside down.
         (np.arange(-180.0, 181.0), np.arange(90.0, -91.0, -1.0), (-180, 180, 90, -90)),
         # Regional, and pixel-registered: stretched over the globe.
@@ -1265,7 +1300,7 @@ def test_regional_grid_across_the_dateline_read_and_sampled(tmp_path):
         (
             np.arange(2.5, 360.0, 5),
             np.arange(-87.5, 90, 5),
-            (-177.5, 177.5, -87.5, 87.5),
+            (2.5, 357.5, -87.5, 87.5),
         ),
     ],
 )
@@ -1318,11 +1353,12 @@ def test_global_grids_resampled_as_they_are_read_are_still_global(
     assert np.diff(lon) == pytest.approx(spacing)
     assert np.diff(lat) == pytest.approx(spacing)
     assert lon.size == 360 / spacing
+    west = np.floor(file_lon[0])  # -180 or 0
     if file_lat.size == 180:
-        assert (lon[0], lat[0]) == (-180 + spacing / 2, -90 + spacing / 2)
-        assert (lon[-1], lat[-1]) == (180 - spacing / 2, 90 - spacing / 2)
+        assert (lon[0], lat[0]) == (west + spacing / 2, -90 + spacing / 2)
+        assert (lon[-1], lat[-1]) == (west + 360 - spacing / 2, 90 - spacing / 2)
     else:
-        assert (lon[0], lat[0], lat[-1]) == (-180.0, -90.0, 90.0)
+        assert (lon[0], lat[0], lat[-1]) == (west, -90.0, 90.0)
     # Each node has the value of the nearest node of the grid read, a cell away at most.
     np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=2.0)
     everywhere = sample_grid(
@@ -1384,14 +1420,469 @@ def test_regrid_command_rounds_only_floating_point_grids(tmp_path):
     assert 0 < np.max(np.abs(grid - expected) / np.abs(expected)) < 0.05
 
 
-def test_regrid_command_refuses_unevenly_spaced_grids(tmp_path):
-    """The coordinates written are evenly spaced: this region across the dateline, stored at
-    either end of -180 to 180, was stretched over the globe."""
+def test_regrid_command_with_an_unevenly_spaced_grid(tmp_path):
+    """This region across the dateline, stored at either end of -180 to 180, was stretched
+    over the globe: the coordinates written were evenly spaced, whatever they were."""
     lon = np.concatenate((np.arange(-180.0, -159.0), np.arange(100.0, 181.0)))
-    filename = _write_wave(tmp_path / "grid.nc", lon, np.arange(-40.0, 1.0))
-    with pytest.raises(ValueError, match="not evenly spaced"):
-        _regrid(filename, tmp_path / "out.nc")
-    assert not (tmp_path / "out.nc").exists()
+    lat = np.array([-40.0, -20.0, -10.0, 0.0])
+    filename = _write_wave(tmp_path / "grid.nc", lon, lat)
+    _regrid(filename, tmp_path / "out.nc")
+    grid, out_lon, out_lat = gplately.read_netcdf_grid(
+        str(tmp_path / "out.nc"), return_grids=True
+    )
+    np.testing.assert_array_equal(out_lon, lon)
+    np.testing.assert_array_equal(out_lat, lat)
+    np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=1e-10)
+    # Resampled, it is in one piece, with the values of the nearest nodes.
+    _regrid(filename, tmp_path / "resampled.nc", "-r", 5)
+    grid, out_lon, out_lat = gplately.read_netcdf_grid(
+        str(tmp_path / "resampled.nc"), return_grids=True
+    )
+    np.testing.assert_allclose(out_lon, np.arange(100.0, 201.0, 5.0))
+    np.testing.assert_allclose(out_lat, np.arange(-40.0, 1.0, 5.0))
+    np.testing.assert_allclose(
+        grid[[0, 4, 6, 8]], _wave(*np.meshgrid(out_lon, lat)), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize("attribute", ["_FillValue", "missing_value"])
+def test_read_netcdf_grid_keeps_values_near_the_missing_value(tmp_path, attribute):
+    """Everything within 10% of it was taken to be missing: with -9999, all depths of more than
+    9000 metres or so."""
+    import netCDF4
+
+    depths = np.array([[-8000.0, -9100.0, -9998.0], [-9999.0, -10500.0, -10994.0]])
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, values in (("lon", [0.0, 1.0, 2.0]), ("lat", [0.0, 1.0])):
+            cdf.createDimension(name, len(values))
+            cdf.createVariable(name, "f8", (name,))[:] = values
+        fill_value = -9999.0 if attribute == "_FillValue" else None
+        z = cdf.createVariable("z", "f4", ("lat", "lon"), fill_value=fill_value)
+        if attribute == "missing_value":
+            z.missing_value = -9999.0
+        z[:] = depths
+    expected = np.where(depths == -9999.0, np.nan, depths)
+    np.testing.assert_array_equal(
+        np.asarray(gplately.read_netcdf_grid(filename)), expected
+    )
+    np.testing.assert_array_equal(gplately.Raster(filename).data, expected)
+
+
+@pytest.mark.parametrize("fill_value", [None, np.nan, -9999.0, 1e35])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("masked", [False, True])
+def test_missing_values_survive_lossy_compression(tmp_path, fill_value, dtype, masked):
+    """netCDF writes NaN as zero if it rounds data to a number of significant digits: the
+    continents of an age grid saved like that were 0 Ma."""
+    lons, lats = np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0)
+    data = 1000.0 + _wave(*np.meshgrid(lons, lats)).astype(dtype)
+    missing = np.zeros(data.shape, dtype=bool)
+    missing[5:9, 10:20] = True
+    data[missing] = np.nan
+    grid = np.ma.masked_invalid(data) if masked else data
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, grid, significant_digits=3, fill_value=fill_value
+    )
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        saved = np.asarray(saved)
+        np.testing.assert_array_equal(np.isnan(saved), missing)
+        np.testing.assert_allclose(saved[~missing], data[~missing], rtol=5e-3)
+    # (The caller's array is left alone.)
+    np.testing.assert_array_equal(np.isnan(np.asarray(data)), missing)
+
+    gplately.Raster(data, lons=lons, lats=lats).save_to_netcdf4(
+        filename, significant_digits=3
+    )
+    np.testing.assert_array_equal(np.isnan(gplately.Raster(filename).data), missing)
+    if not masked:
+        with pytest.raises(ValueError, match="NaN"):
+            gplately.write_netcdf_grid(
+                filename, data, significant_digits=3, fill_value=False
+            )
+
+
+@pytest.mark.parametrize("missing_value", [-9999.0, 1e35, 1e20, -1e30, -11000.0])
+@pytest.mark.parametrize("digits", [2, 3, 6])
+def test_missing_values_rounded_by_gplately_2_0(tmp_path, missing_value, digits):
+    """It wrote only a ``missing_value`` attribute, so lossy compression rounded the missing
+    values with the rest."""
+    import netCDF4
+
+    data = np.array([[-8000.0, missing_value], [missing_value, 3000.0], [10.0, 20.0]])
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in (("lon", 2), ("lat", 3)):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable(
+            "z",
+            "f4",
+            ("lat", "lon"),
+            significant_digits=digits,
+            quantize_mode="GranularBitRound",
+        )
+        z.missing_value = np.float32(missing_value)
+        z[:] = data
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        np.testing.assert_array_equal(
+            np.isnan(np.asarray(saved)), data == missing_value
+        )
+
+
+@pytest.mark.parametrize("dtype, digits", [("f4", 7), ("f4", 20), ("f8", 16)])
+def test_more_significant_digits_than_a_grid_has(tmp_path, dtype, digits):
+    """It was an error of netCDF. (For the first, only of recent versions.)"""
+    grid = np.random.default_rng(0).normal(size=(19, 37)).astype(dtype)
+    grid[3, 4] = np.nan
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(filename, grid, significant_digits=digits)
+    saved = gplately.read_netcdf_grid(filename)
+    assert saved.dtype == grid.dtype
+    np.testing.assert_array_equal(saved, grid)
+    # The fill value that it uses is what this says.
+    assert np.isnan(gplately.grids.default_netcdf_fill_value(grid, digits))
+    assert gplately.grids.default_netcdf_fill_value(grid, 3) > 1e36
+
+
+def _write_as_gplately_2_0(filename, stored, actual_range, mode="GranularBitRound"):
+    """Write a lossy grid of the values that netCDF would store (which is not rounded again)."""
+    import netCDF4
+
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in zip(("lat", "lon"), stored.shape):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable("z", stored.dtype, ("lat", "lon"))
+        z.missing_value = np.array(np.nan, dtype=stored.dtype)
+        z.actual_range = actual_range
+        if mode is not None:
+            z.setncattr(f"_Quantize{mode}NumberOfSignificantDigits", np.int32(3))
+        z[:] = stored
+
+
+@pytest.mark.parametrize("dtype", ["f4", "f8"])
+@pytest.mark.parametrize(
+    "stored, actual_range, is_missing",
+    [
+        # An age grid. (netCDF stores np.nan as -0.0.)
+        ([0.0, -0.0, 1e-30, 100.0], (0.0, 100.0), [False, True, False, False]),
+        ([-5.0, -0.0, 0.0, 100.0], (-5.0, 100.0), [False, True, False, False]),
+        # Depths: no zero is one, whatever its sign.
+        ([-3000.0, -0.0, 0.0, -5.0], (-3000.0, -5.0), [False, True, True, False]),
+        ([3000.0, -0.0, 0.0, 5.0], (5.0, 3000.0), [False, True, True, False]),
+        # Zero is the highest value.
+        ([-3000.0, -0.0, 0.0, -5.0], (-3000.0, 0.0), [False, True, False, False]),
+        # An age grid multiplied by -1, in which they can't be told from the real zeros.
+        ([-100.0, -0.0, 0.0, -5.0], (-100.0, -0.0), [False] * 4),
+    ],
+)
+def test_missing_values_lost_by_gplately_2_0(
+    tmp_path, dtype, stored, actual_range, is_missing
+):
+    """It wrote NaN as the missing value of lossy grids, which netCDF made zeros: continents of
+    the age grids that it made were 0 Ma."""
+    filename = str(tmp_path / "grid.nc")
+    stored = np.array([stored, stored], dtype=dtype)
+
+    def missing():
+        in_grid, in_raster = (
+            np.isnan(np.ma.filled(grid, np.nan))
+            for grid in (
+                gplately.read_netcdf_grid(filename),
+                gplately.Raster(filename).data,
+            )
+        )
+        np.testing.assert_array_equal(in_grid, in_raster)
+        return in_grid
+
+    _write_as_gplately_2_0(filename, stored, actual_range)
+    np.testing.assert_array_equal(missing(), [is_missing, is_missing])
+
+    # The other ways to round data keep NaN, and so does no rounding.
+    for mode in ("BitGroom", "BitRound", None):
+        _write_as_gplately_2_0(filename, stored, actual_range, mode)
+        assert not missing().any()
+
+
+@pytest.mark.parametrize("digits", [2, 3])
+def test_values_near_the_fill_value_survive_lossy_compression(tmp_path, digits):
+    """netCDF rounds the data but not the cells that are the fill value, so nothing near it is
+    taken as missing. (Only a value that is rounded to it is.)"""
+    data = np.array([[-9800.0, -9900.0, np.nan], [-9950.0, -10040.0, -10100.0]])
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, data, significant_digits=digits, fill_value=-9999.0
+    )
+    for saved in (gplately.read_netcdf_grid(filename), gplately.Raster(filename).data):
+        np.testing.assert_array_equal(np.isnan(np.asarray(saved)), np.isnan(data))
+
+
+@pytest.mark.parametrize("fill_value", [None, np.nan, -9999.0])
+@pytest.mark.parametrize("significant_digits", [None, 2])
+@pytest.mark.parametrize("masked", [False, True])
+def test_write_netcdf_grid_with_no_values(
+    tmp_path, fill_value, significant_digits, masked
+):
+    data = np.full((3, 4), np.nan, dtype=np.float32)
+    filename = str(tmp_path / "grid.nc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        gplately.write_netcdf_grid(
+            filename,
+            np.ma.masked_invalid(data) if masked else data,
+            significant_digits=significant_digits,
+            fill_value=fill_value,
+        )
+    assert np.isnan(np.asarray(gplately.read_netcdf_grid(filename))).all()
+
+
+def test_infinite_values_are_missing_in_lossy_compression(tmp_path):
+    """netCDF writes them as zeros."""
+    filename = str(tmp_path / "grid.nc")
+    gplately.write_netcdf_grid(
+        filename, np.array([[np.inf, 1.0], [-np.inf, 2.0]]), significant_digits=3
+    )
+    grid = np.asarray(gplately.read_netcdf_grid(filename))
+    np.testing.assert_array_equal(np.isnan(grid), [[True, False], [True, False]])
+
+
+def test_write_netcdf_grid_takes_any_sequence_as_extent(tmp_path):
+    filename = str(tmp_path / "grid.nc")
+    for extent in ((10, 40, -10, 10), [10, 40, -10, 10], np.array([10, 40, -10, 10])):
+        gplately.write_netcdf_grid(filename, np.zeros((3, 4)), extent)
+        assert gplately.Raster(filename).extent == (10, 40, -10, 10)
+
+
+@pytest.mark.parametrize("dtype", ["f4", "f8", "i2", "i1"])
+def test_grids_resampled_as_they_are_read_keep_their_data_type(tmp_path, dtype):
+    """They were all 64-bit floating-point: a grid is read as a masked array, and that was what
+    sample_grid() made of any."""
+    from gplately.grids import sample_grid
+
+    lons, lats = np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0)
+    values = np.random.default_rng(0).integers(0, 2 if dtype == "i1" else 100, (19, 37))
+    fill_value = -127 if dtype == "i1" else None  # (bytes have no default one)
+    for missing in (False, values == 1):
+        filename = _write_grid_with_fill_value(
+            tmp_path / "grid.nc", lons, lats, values, missing, fill_value, dtype=dtype
+        )
+        expected = gplately.read_netcdf_grid(filename).dtype
+        if missing is not False and not np.issubdtype(expected, np.floating):
+            expected = np.dtype(float)  # (for NaN)
+        for change in (dict(resample=(5.0, 5.0)), dict(resize=(73, 37))):
+            assert gplately.read_netcdf_grid(filename, **change).dtype == expected
+    # Any masked array, of which it keeps the type and the values under the mask.
+    grid = np.ma.masked_array(np.ones((19, 37), dtype=np.float32), mask=False)
+    grid[3, 4] = np.ma.masked
+    sampled = sample_grid(lons, np.full(37, lats[3]), grid, method="nearest")
+    assert sampled.dtype == np.float32
+    np.testing.assert_array_equal(np.isnan(sampled), np.arange(37) == 4)
+    assert np.ma.getdata(grid)[3, 4] == 1.0
+
+
+def test_sample_grid_takes_return_indices_by_position():
+    """As in GPlately 2.0."""
+    from gplately.grids import sample_grid
+
+    grid = np.arange(12.0).reshape(3, 4)
+    value, (row, column) = sample_grid(
+        12.0, 1.0, grid, "nearest", (10, 13, 0, 2), None, True
+    )
+    assert (value, row, column) == (6.0, 1, 2)
+
+
+@pytest.mark.parametrize("num_lats", [3, 5])
+def test_read_netcdf_grid_with_a_row_for_each_longitude(tmp_path, num_lats):
+    import xarray as xr
+
+    lons, lats = np.arange(3.0), np.arange(float(num_lats))
+    data = _wave(*np.meshgrid(lons, lats))
+    filename = str(tmp_path / "grid.nc")
+    xr.DataArray(
+        data.T, coords={"lon": lons, "lat": lats}, dims=("lon", "lat"), name="z"
+    ).to_netcdf(filename)
+    np.testing.assert_array_equal(gplately.read_netcdf_grid(filename), data)
+    np.testing.assert_array_equal(gplately.Raster(filename).data, data)
+
+
+@pytest.mark.parametrize(
+    "names", [("lon", "lat"), ("Longitude", "LATITUDE"), ("a", "b")]
+)
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (0, 2, 1)])
+def test_raster_from_a_file_with_coordinates_not_named_after_its_dimensions(
+    tmp_path, two_plate_model, names, order
+):
+    """Such as lon(nx) and lat(ny). It was taken to be global, as if it had none."""
+    import netCDF4
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    for dimensions, others in (
+        (("ny", "nx"), ()),
+        (("nx", "ny"), ()),
+        # With other variables for the dimensions: their numbers, say.
+        (("ny", "nx"), ("ny", "nx")),
+        (("y", "x"), ("y", "x")),
+    ):
+        filename = str(tmp_path / f"{dimensions[0]}{len(others)}.nc")
+        row, column = sorted(dimensions, key=lambda name: "x" in name)
+        with netCDF4.Dataset(filename, "w") as cdf:
+            cdf.createDimension(column, len(lons))
+            cdf.createDimension(row, len(lats))
+            for name in others:
+                size = len(cdf.dimensions[name])
+                cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+            variables = [
+                (names[0], (column,), lons),
+                (names[1], (row,), lats),
+                ("z", dimensions, values if dimensions[0] == row else values.T),
+            ]
+            for index in order:
+                name, its_dimensions, data = variables[index]
+                cdf.createVariable(name, "f8", its_dimensions)[:] = data
+        options = {}
+        if names[0] == "a":
+            options = dict(x_dimension_name=names[0], y_dimension_name=names[1])
+        raster = gplately.Raster(filename, **options)
+        assert raster.extent == (100.0, 160.0, -40.0, 40.0)
+        np.testing.assert_allclose(raster.data, values)
+        grid = gplately.read_netcdf_grid(filename, return_grids=True, **options)
+        for found, expected in zip(grid, (values, lons, lats)):
+            np.testing.assert_allclose(found, expected)
+        if not options:
+            picture = _plot_grid_from_netcdf(
+                tmp_path, two_plate_model, "cartopy", filename
+            )
+            is_drawn = np.isfinite(picture[len(picture) // 2])
+            assert is_drawn.mean() * 360.0 == pytest.approx(65.0, abs=2.0)
+
+
+@pytest.mark.parametrize("in_a_file", [False, True])
+def test_raster_from_a_data_array_with_other_longitudes_than_of_its_columns(
+    tmp_path, in_a_file
+):
+    """Those of each cell, or of a single place."""
+    import xarray as xr
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    of_each_cell = [(("y", "x"), array) for array in np.meshgrid(lons, lats)]
+    for filename, others in (("a.nc", of_each_cell), ("b.nc", (3.0, 4.0))):
+        data_array = xr.DataArray(
+            values,
+            coords={"y": lats, "x": lons, **dict(zip(("lon", "lat"), others))},
+            dims=("y", "x"),
+            name="z",
+        )
+        if in_a_file:
+            data_array.to_netcdf(tmp_path / filename)
+            data_array = str(tmp_path / filename)
+        raster = gplately.Raster(data_array)
+        assert raster.extent == (100.0, 160.0, -40.0, 40.0)
+        np.testing.assert_allclose(raster.data, values)
+        if in_a_file:
+            grid = gplately.read_netcdf_grid(data_array, return_grids=True)
+            for found, expected in zip(grid, (values, lons, lats)):
+                np.testing.assert_allclose(found, expected)
+
+
+def test_square_grid_whose_coordinates_share_a_dimension(tmp_path):
+    """Which of its dimensions is which cannot be told: it was taken to have a row for each
+    longitude."""
+    import netCDF4
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 21.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    filename = str(tmp_path / "square.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        cdf.createDimension("n", len(lons))
+        cdf.createVariable("lon", "f8", ("n",))[:] = lons
+        cdf.createVariable("lat", "f8", ("n",))[:] = lats
+        cdf.createVariable("z", "f8", ("n", "n"))[:] = values
+    np.testing.assert_allclose(gplately.read_netcdf_grid(filename), values)
+    np.testing.assert_allclose(gplately.Raster(filename).data, values)
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_read_netcdf_grid_realigns_longitudes_that_wrap(tmp_path, step):
+    """A region was in two pieces, at either end of -180 to 180, and looked like a global grid."""
+    lats = np.arange(-40.0, 41.0, 5.0)
+    for lons in (np.arange(100.0, 261.0, 5.0), np.arange(0.0, 356.0, 5.0)):
+        wrapped = np.where(lons > 180.0, lons - 360.0, lons)[::step]
+        filename = _write_wave(tmp_path / f"{step}{lons[0]}.nc", wrapped, lats)
+        grid, new_lons, _ = gplately.read_netcdf_grid(filename, True, realign=True)
+        expected = lons if lons[0] == 100.0 else np.arange(-180.0, 181.0, 5.0)
+        np.testing.assert_allclose(new_lons, expected)
+        np.testing.assert_allclose(grid, _wave(*np.meshgrid(expected, lats)))
+
+
+def test_names_that_the_grids_module_exports():
+    """Not what it uses of other modules, which could not be renamed after a release."""
+    import gplately.grids
+
+    from_elsewhere = {
+        name
+        for name, value in vars(gplately.grids).items()
+        if getattr(value, "__module__", "").startswith(
+            ("gplately.lib", "gplately.utils")
+        )
+        and not name.startswith("_")
+    }
+    assert from_elsewhere == set()
+
+
+def test_raster_from_a_file_that_cannot_be_read(tmp_path):
+    """The error was that the raster has no dimensions."""
+    with pytest.raises(FileNotFoundError, match="none.nc"):
+        gplately.Raster(str(tmp_path / "none.nc"))
+    (tmp_path / "text.nc").write_text("not a grid")
+    with pytest.raises(Exception) as error:
+        gplately.Raster(tmp_path / "text.nc")
+    assert "dimension" not in str(error.value) and "0D" not in str(error.value)
+
+
+@pytest.mark.parametrize("coordinates", ["none", "other names", "only latitudes"])
+def test_raster_from_a_file_with_no_longitudes_and_latitudes(tmp_path, coordinates):
+    """It was taken to be global: a region was stretched over the globe."""
+    import xarray as xr
+
+    lons, lats = np.arange(100.0, 161.0, 5.0), np.arange(-40.0, 41.0, 5.0)
+    values = _wave(*np.meshgrid(lons, lats))
+    coords = {
+        "none": {},
+        "other names": {"nav_lat": ("j", lats), "nav_lon": ("i", lons)},
+        "only latitudes": {"lat": ("j", lats)},
+    }[coordinates]
+    filename = tmp_path / "grid.nc"
+    xr.DataArray(values, coords, ("j", "i"), "z").to_netcdf(filename)
+    for name in (filename, str(filename)):
+        for options in (
+            {},
+            {"extent": "global"},
+            {"lats": lats},
+            {"x_dimension_name": "nav_long", "y_dimension_name": "nav_lat"},
+            {"resample": (1.0, 1.0)},
+        ):
+            with pytest.raises(ValueError, match="Cannot find the longitudes and lat"):
+                gplately.Raster(name, **options)
+    with pytest.raises(ValueError):
+        gplately.read_netcdf_grid(filename)
+    # Unless it is said what they are.
+    region = (100.0, 160.0, -40.0, 40.0)
+    options = [
+        ({"extent": region}, region),
+        ({"extent": (-180, 180, -90, 90)}, (-180.0, 180.0, -90.0, 90.0)),
+        ({"lons": lons, "lats": lats}, region),
+    ]
+    if coordinates == "other names":
+        names = {"x_dimension_name": "nav_lon", "y_dimension_name": "nav_lat"}
+        options.append((names, region))
+    for arguments, extent in options:
+        raster = gplately.Raster(filename, **arguments)
+        assert raster.extent == extent
+        np.testing.assert_array_equal(raster.data, values)
 
 
 def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
@@ -1407,3 +1898,2591 @@ def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
     np.testing.assert_array_equal(np.ma.getmaskarray(grid), missing)
     np.testing.assert_array_equal(np.asarray(grid)[~missing], values[~missing])
     np.testing.assert_array_equal(np.asarray(grid)[missing], -1)
+
+
+# ========================================= <gplately.Raster: any extent and registration> =========================================
+
+
+@pytest.fixture(scope="module")
+def two_plate_model():
+    """Plate 1 is at longitudes of 100 to 250 (across the dateline) and latitudes of -60 to
+    60, and turns 0.5 degrees per million years eastwards about the North Pole. Plate 2 is at
+    longitudes of -20 to 40, and goes over the North Pole: 85 degrees north by 100 Ma.
+
+    (Their edges are 0.3 degrees more than that: at no node of the rasters here, where
+    rounding would decide which side of them it is.)"""
+
+    def polygon(west, east, plate_id):
+        # (With points every degree, so that the sides are along parallels.)
+        lons, lats = np.arange(west, east + 1.0) + 0.3, np.arange(-60.0, 61.0) + 0.3
+        points = [(lats[0], lon) for lon in lons] + [
+            (lat, lons[-1]) for lat in lats[1:]
+        ]
+        points += [(lats[-1], lon) for lon in lons[-2::-1]]
+        points += [(lat, lons[0]) for lat in lats[-2:0:-1]]
+        feature = pygplates.Feature()
+        feature.set_geometry(pygplates.PolygonOnSphere(points))
+        feature.set_reconstruction_plate_id(plate_id)
+        feature.set_valid_time(200.0, 0.0)
+        return feature
+
+    def rotation(plate_id, pole, degrees_per_myr):
+        samples = [
+            pygplates.GpmlTimeSample(
+                pygplates.GpmlFiniteRotation(
+                    pygplates.FiniteRotation(pole, np.radians(degrees_per_myr * time))
+                ),
+                time,
+            )
+            for time in (0.0, 200.0)
+        ]
+        # (Less than half a turn between samples.)
+        return pygplates.Feature.create_total_reconstruction_sequence(
+            0, plate_id, pygplates.GpmlIrregularSampling(samples)
+        )
+
+    return gplately.PlateReconstruction(
+        pygplates.RotationModel(
+            [rotation(1, (90.0, 0.0), 0.5), rotation(2, (0.0, -80.0), 0.85)]
+        ),
+        static_polygons=pygplates.FeatureCollection(
+            [polygon(100.0, 250.0, 1), polygon(-20.0, 40.0, 2)]
+        ),
+    )
+
+
+def _where_it_was(model, lons, lats, time, from_time=0.0):
+    """The longitude and latitude at `from_time` of each node of a grid at `time`, and NaN if
+    it is on no plate: found a point at a time with pyGPlates."""
+    polygons = [
+        (feature.get_geometry(), feature.get_reconstruction_plate_id())
+        for feature in model.static_polygons
+    ]
+    was = np.full((len(lats), len(lons), 2), np.nan)
+    for i, lat in enumerate(lats):
+        for j, lon in enumerate(lons):
+            for polygon, plate_id in polygons:
+                rotation = model.rotation_model.get_rotation(float(time), plate_id)
+                present = rotation.get_inverse() * pygplates.PointOnSphere(lat, lon)
+                if polygon.is_point_in_polygon(present):
+                    point = (
+                        model.rotation_model.get_rotation(float(from_time), plate_id)
+                        * present
+                    )
+                    was[i, j] = point.to_lat_lon()[::-1]
+    return was[..., 0], was[..., 1]
+
+
+def _assert_reconstructed(raster, model, time, spacing, extent=None, from_time=0.0):
+    """Every node of `raster`, a `_wave` reconstructed to `time`, has the value of where it
+    was, and those that were on no plate or outside `extent` (of the cells) have none.
+    """
+    lon, lat = _where_it_was(model, raster.lons, raster.lats, time, from_time)
+    inside = np.isfinite(lon)
+    margin = np.zeros(lon.shape, dtype=bool)
+    if extent is not None:
+        west, east, south, north = extent
+        around = np.mod(lon - west, 360.0)
+        inside &= (around <= east - west) & (lat >= south) & (lat <= north)
+        # Rounding decides for the nodes on the edges of the cells.
+        for distance in (
+            np.abs(around),
+            np.abs(around - 360.0),
+            np.abs(around - (east - west)),
+            np.abs(lat - south),
+            np.abs(lat - north),
+        ):
+            margin |= distance < 0.02 * spacing
+    np.testing.assert_array_equal((np.isfinite(raster.data) == inside) | margin, True)
+    both = inside & np.isfinite(raster.data)
+    assert both.sum() > 20
+    # The value of the nearest node: _wave changes by less than 2 a degree.
+    error = np.abs(raster.data - _wave(lon, lat))[both]
+    assert error.max() < 2.0 * np.hypot(spacing, spacing) / 2.0
+
+
+def _wave_raster(lons, lats, model=None, **kwargs):
+    lons, lats = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
+    return gplately.Raster(
+        _wave(*np.meshgrid(lons, lats)), model, lons=lons, lats=lats, **kwargs
+    )
+
+
+@pytest.mark.parametrize("use_spatial_tree", [False, True])
+@pytest.mark.parametrize("north_first", [False, True])
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)),
+        (np.arange(0.0, 361.0, 5.0), np.arange(-90.0, 91.0, 5.0)),
+        (np.arange(-180.0, 180.0, 5.0), np.arange(-90.0, 91.0, 5.0)),
+        (np.arange(0.0, 360.0, 5.0), np.arange(-90.0, 91.0, 5.0)),
+        (np.arange(-177.5, 180.0, 5.0), np.arange(-87.5, 90.0, 5.0)),
+        (np.arange(2.5, 360.0, 5.0), np.arange(-87.5, 90.0, 5.0)),
+    ],
+)
+def test_reconstruct_global_raster(
+    two_plate_model, lons, lats, north_first, use_spatial_tree
+):
+    """A pixel-registered raster was an error, and one without the first meridian repeated at
+    the end came back on other longitudes. And the plates of nodes were looked up as much as
+    half a cell away."""
+    lats = lats[::-1] if north_first else lats
+    raster = _wave_raster(lons, lats, two_plate_model)
+    assert raster.is_global()
+    reconstructed = raster.reconstruct(50, use_spatial_tree=use_spatial_tree)
+    np.testing.assert_array_equal(reconstructed.lons, lons)
+    np.testing.assert_array_equal(reconstructed.lats, lats)
+    assert reconstructed.time == 50
+    if not use_spatial_tree:  # (which can take a value from another plate)
+        _assert_reconstructed(reconstructed, two_plate_model, 50, 5.0)
+    # And back again.
+    _assert_reconstructed(
+        _wave_raster(lons, lats, two_plate_model, time=50).reconstruct(0),
+        two_plate_model,
+        0,
+        5.0,
+        from_time=50,
+    )
+
+
+@pytest.mark.parametrize(
+    "lons, lats, time, expected_lons, expected_lats",
+    [
+        # 25 degrees east: across the dateline, in one piece.
+        ((110, 160), (-30, 20), 50, (135, 185), (-30, 20)),
+        # On longitudes that go past 180 already, or 0 to 360, it stays on them.
+        ((160, 210), (-30, 20), 50, (185, 235), (-30, 20)),
+        ((200, 240), (-30, 20), 50, (225, 265), (-30, 20)),
+        # All beyond the dateline, on -180 to 180.
+        ((-160, -120), (-30, 20), 50, (-135, -95), (-30, 20)),
+        # Only what is on a plate: longitudes from 100, and latitudes to 60.
+        ((80, 130), (30, 80), 50, (125, 155), (30, 60)),
+    ],
+)
+@pytest.mark.parametrize("spacing", [1.0, 2.5])
+@pytest.mark.parametrize("north_first", [False, True])
+def test_reconstruct_regional_raster(
+    two_plate_model,
+    lons,
+    lats,
+    time,
+    expected_lons,
+    expected_lats,
+    spacing,
+    north_first,
+):
+    """It was an error. The raster covers the region its cells move to, at its own spacing."""
+    lons, lats = (np.arange(x[0], x[1] + 0.1, spacing) for x in (lons, lats))
+    lats = lats[::-1] if north_first else lats
+    raster = _wave_raster(lons, lats, two_plate_model)
+    assert not raster.is_global()
+    reconstructed = raster.reconstruct(time)
+    assert np.diff(reconstructed.lons) == pytest.approx(spacing)
+    assert np.diff(reconstructed.lats) == pytest.approx(
+        -spacing if north_first else spacing
+    )
+    # To a cell, where the plate does not go to the edge of one.
+    np.testing.assert_allclose(reconstructed.extent[:2], expected_lons, atol=spacing)
+    np.testing.assert_allclose(
+        sorted(reconstructed.extent[2:]), expected_lats, atol=spacing
+    )
+    half = 0.5 * spacing
+    _assert_reconstructed(
+        reconstructed,
+        two_plate_model,
+        time,
+        spacing,
+        (lons[0] - half, lons[-1] + half, lats.min() - half, lats.max() + half),
+    )
+    # In place, too, with its coordinates.
+    assert raster.reconstruct(time, inplace=True) is raster
+    np.testing.assert_array_equal(raster.data, reconstructed.data)
+    np.testing.assert_array_equal(raster.lons, reconstructed.lons)
+    np.testing.assert_array_equal(raster.lats, reconstructed.lats)
+
+
+@pytest.mark.parametrize("spacing", [2.0, 1.1, 7.0])
+def test_reconstruct_regional_raster_over_a_pole(two_plate_model, spacing):
+    """This one is on the North Pole at 100 Ma, so it has all longitudes there."""
+    lons, lats = np.arange(-10.0, 30.1, spacing), np.arange(-20.0, 30.1, spacing)
+    raster = _wave_raster(lons, lats, two_plate_model)
+    reconstructed = raster.reconstruct(100)
+    np.testing.assert_allclose(np.diff(reconstructed.lons), spacing)
+    np.testing.assert_allclose(np.diff(reconstructed.lats), spacing)
+    if spacing == 2.0:
+        assert reconstructed.lats[-1] == 90.0
+        np.testing.assert_array_equal(reconstructed.lons, np.arange(-180.0, 181.0, 2.0))
+    half = 0.5 * spacing
+    _assert_reconstructed(
+        reconstructed,
+        two_plate_model,
+        100,
+        spacing,
+        (lons[0] - half, lons[-1] + half, lats[0] - half, lats[-1] + half),
+    )
+    # It wraps: there are values all round the pole, whatever the longitude.
+    around = np.linspace(-180.0, 180.0, 1000)
+    assert np.isfinite(reconstructed.query(around, np.full(1000, 89.0))).all()
+
+
+def test_reconstruct_raster_with_no_values_on_a_plate(two_plate_model):
+    raster = _wave_raster(
+        np.arange(50.0, 81.0), np.arange(-20.0, 21.0), two_plate_model
+    )
+    reconstructed = raster.reconstruct(50)
+    assert reconstructed.extent == raster.extent
+    assert np.isnan(reconstructed.data).all()
+
+
+def test_reconstruct_with_the_spatial_tree(two_plate_model):
+    """An output node has the value of the node that is nearest once they have moved, which can be
+    on the other plate."""
+    raster = _wave_raster(
+        np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0), two_plate_model
+    )
+    default, tree = (
+        raster.reconstruct(100, use_spatial_tree=use) for use in (False, True)
+    )
+    np.testing.assert_array_equal(np.isnan(default.data), np.isnan(tree.data))
+    different = (default.data != tree.data) & np.isfinite(default.data)
+    assert 0 < different.sum() < 0.25 * np.isfinite(default.data).sum()
+    # A plate between the nodes of a raster, that moves onto one: there is none to take from it.
+    # (That was an error.)
+    model = _one_plate_model(
+        pygplates.PolygonOnSphere([(-3, 2), (-3, 8), (3, 8), (3, 2)]), (90, 0), 5.0
+    )
+    raster = _wave_raster(
+        np.arange(-20.0, 21.0, 10.0), np.arange(-20.0, 21.0, 10.0), model
+    )
+    default, tree = (
+        raster.reconstruct(100, use_spatial_tree=use) for use in (False, True)
+    )
+    np.testing.assert_array_equal(default.data, tree.data)
+    assert np.isfinite(tree.data).sum() == 1
+
+
+def test_reconstruct_from_a_past_time_with_another_anchor_plate(two_plate_model):
+    """The raster stays in the frame of the anchor plate that it was in."""
+    model = gplately.PlateReconstruction(
+        two_plate_model.rotation_model,
+        static_polygons=two_plate_model.static_polygons,
+        anchor_plate_id=0,
+    )
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    raster = _wave_raster(lons, lats, model, time=40)
+    moved = raster.reconstruct(60, anchor_plate_id=1)
+    # Relative to plate 1, which is 0.5 degrees east for each million years.
+    in_frame_of_0 = raster.reconstruct(60)
+    np.testing.assert_allclose(
+        moved.interpolate(np.array([140.0, 170.0]), np.array([10.0, -20.0]), "nearest"),
+        in_frame_of_0.interpolate(
+            np.array([170.0, 200.0]), np.array([10.0, -20.0]), "nearest"
+        ),
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.uint8])
+def test_reconstruct_integers_and_images(two_plate_model, dtype):
+    lons, lats = np.arange(-180.0, 180.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    data = np.random.default_rng(0).integers(1, 200, (37, 72)).astype(dtype)
+    lon, lat = _where_it_was(two_plate_model, lons, lats, 20)
+    on_plate = np.isfinite(lon)
+    rows = np.rint((lat[on_plate] + 90.0) / 5.0).astype(int)
+    columns = np.rint((lon[on_plate] + 180.0) / 5.0).astype(int) % 72
+
+    raster = gplately.Raster(data, two_plate_model, lons=lons, lats=lats)
+    reconstructed = raster.reconstruct(20)
+    assert reconstructed.data.dtype == dtype
+    np.testing.assert_array_equal(reconstructed.data[on_plate], data[rows, columns])
+    # The data type's value for none.
+    info = np.iinfo(dtype)
+    np.testing.assert_array_equal(
+        reconstructed.data[~on_plate], info.min if info.min < 0 else info.max
+    )
+
+    image = np.stack((data, data + 1, data + 2), axis=-1).astype(np.uint8)
+    reconstructed = gplately.Raster(
+        image, two_plate_model, lons=lons, lats=lats
+    ).reconstruct(20, fill_value=(1, 2, 3))
+    assert reconstructed.data.dtype == np.uint8
+    np.testing.assert_array_equal(reconstructed.data[on_plate], image[rows, columns])
+    np.testing.assert_array_equal(
+        reconstructed.data[~on_plate],
+        np.broadcast_to([1, 2, 3], ((~on_plate).sum(), 3)),
+    )
+
+
+def test_reconstruct_unevenly_spaced_raster(two_plate_model):
+    # Of equal areas: 1.9 degrees apart at the equator, and 3.8 at 60 degrees north.
+    lats = np.degrees(np.arcsin(np.linspace(-1.0, 1.0, 61)))
+    raster = _wave_raster(np.arange(-180.0, 181.0, 2.5), lats, two_plate_model)
+    reconstructed = raster.reconstruct(50)
+    np.testing.assert_array_equal(reconstructed.lats, lats)
+    _assert_reconstructed(reconstructed, two_plate_model, 50, 3.0)
+
+    # A regional raster moves to evenly spaced nodes.
+    raster = _wave_raster(np.arange(110.0, 161.0, 2.5), lats[15:46], two_plate_model)
+    reconstructed = raster.reconstruct(50)
+    assert np.diff(reconstructed.lats).std() < 1e-10
+    _assert_reconstructed(
+        reconstructed, two_plate_model, 50, 5.0, (108.75, 161.25, -31.0, 31.0)
+    )
+    # Each has the value of the nearest node of the raster itself. (It was made evenly spaced
+    # before that, so many had that of the next one.) Plate 1 turns 25 degrees about the North Pole.
+    lons = 110.0 + 50.0 * np.linspace(0.0, 1.0, 24) ** 1.5
+    raster = gplately.Raster(
+        np.tile(lons, (31, 1)), two_plate_model, lons=lons, lats=lats[15:46]
+    )
+    moved = raster.reconstruct(50)
+    has_value = np.isfinite(moved.data)
+    assert has_value.sum() > 400
+    distances = np.abs(np.subtract.outer(moved.lons - 25.0, lons)).min(axis=1)
+    np.testing.assert_allclose(
+        np.abs(moved.data - (moved.lons - 25.0))[has_value],
+        np.broadcast_to(distances, moved.shape)[has_value],
+        atol=1e-9,
+    )
+
+
+def test_outer_edges_of_an_unevenly_spaced_raster():
+    """It has values as far as half of its mean spacing from its nodes, and polygons that are
+    further than that from it have none of it."""
+    lons = 110.0 + 50.0 * np.linspace(0.0, 1.0, 24) ** 1.5
+    lats = -20.0 + 60.0 * np.linspace(0.0, 1.0, 20) ** 2
+    raster = _wave_raster(lons, lats)
+    west, east, south, north = raster._outer_edges()
+    lon_cell, lat_cell = 50.0 / 23, 60.0 / 19
+    for edges, coords, cell in (
+        ((west, east), lons, lon_cell),
+        ((south, north), lats, lat_cell),
+    ):
+        assert 0.5 * cell < coords[0] - edges[0] < 0.6 * cell
+        assert 0.5 * cell < edges[1] - coords[-1] < 0.6 * cell
+    out = np.array([-0.49, -0.53])
+    assert list(np.isnan(raster.query(110.0 + out * lon_cell, np.zeros(2)))) == [
+        False,
+        True,
+    ]
+    assert list(np.isnan(raster.query(np.full(2, 130.0), -20.0 + out * lat_cell))) == [
+        False,
+        True,
+    ]
+
+
+def test_raster_with_gaussian_latitudes_is_global(two_plate_model):
+    """Its first and last rows are 0.77 of a cell from the poles: no further row would fit."""
+    lats = np.degrees(np.arcsin(np.polynomial.legendre.leggauss(96)[0]))
+    raster = _wave_raster(np.arange(0.0, 360.0, 1.875), lats, two_plate_model)
+    assert raster.is_global()
+    np.testing.assert_array_equal(
+        raster.query(np.array([0.0, 0.0]), np.array([-90.0, 90.0])),
+        raster.data[[0, -1], 0],
+    )
+    reconstructed = raster.reconstruct(50)
+    np.testing.assert_array_equal(reconstructed.lats, lats)
+    _assert_reconstructed(reconstructed, two_plate_model, 50, 1.9)
+
+
+def test_reconstruct_raster_that_only_touches_a_plate(two_plate_model):
+    """Plate 1 begins within the last column's cells (at 100.3), but no node is on it."""
+    raster = _wave_raster(
+        np.arange(50.0, 101.0), np.arange(-20.0, 21.0), two_plate_model
+    )
+    reconstructed = raster.reconstruct(50)
+    assert reconstructed.extent == raster.extent
+    assert np.isnan(reconstructed.data).all()
+
+
+def test_reconstruct_with_no_partitioning_features(two_plate_model, tmp_path):
+    """A file that cannot be read, say: not a raster with no values."""
+    raster = _wave_raster(
+        np.arange(110.0, 161.0), np.arange(-20.0, 21.0), two_plate_model
+    )
+    data = raster.data.copy()
+    for features in (pygplates.FeatureCollection(), str(tmp_path / "none.gpml")):
+        with pytest.raises(Exception):
+            raster.reconstruct(50, partitioning_features=features, inplace=True)
+    assert raster.time == 0
+    np.testing.assert_array_equal(raster.data, data)
+
+
+def test_reconstruct_to_an_array_warns_if_its_coordinates_change(two_plate_model):
+    """An array does not say where it is."""
+    lats = np.arange(-30.0, 21.0, 5.0)
+    region = _wave_raster(np.arange(110.0, 161.0, 5.0), lats, two_plate_model)
+    with pytest.warns(UserWarning, match=r"covers \(135.0, 185.0, ") as warned:
+        array = region.reconstruct(50, return_array=True)
+    # (Other packages can warn too.)
+    [ours] = [warning for warning in warned if "covers" in str(warning.message)]
+    assert ours.filename == __file__
+    np.testing.assert_array_equal(array, region.reconstruct(50).data)
+    everywhere = [np.arange(0.0, 360.0, 5.0), np.arange(90.0, -91.0, -5.0)]
+    globe = _wave_raster(*everywhere, two_plate_model)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        assert globe.reconstruct(50, return_array=True).shape == globe.shape
+        # These give its coordinates.
+        region.reconstruct(50)
+        region.reconstruct(50, return_array=True, inplace=True)
+    assert region.extent == (135.0, 185.0, -30.0, 20.0)
+
+
+def test_reconstruct_in_place_leaves_the_plate_reconstruction_alone(two_plate_model):
+    """Another anchor plate changed that of everything that uses the plate reconstruction."""
+    raster = _wave_raster(
+        np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0), two_plate_model
+    )
+    raster.reconstruct(50, anchor_plate_id=1, inplace=True)
+    model = raster.plate_reconstruction.rotation_model
+    assert model.get_default_anchor_plate_id() == 1
+    assert two_plate_model.rotation_model.get_default_anchor_plate_id() == 0
+
+
+def test_rasters_do_not_share_their_coordinates(two_plate_model):
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    raster = _wave_raster(lons, lats, two_plate_model)
+    for other in (raster.reconstruct(50), raster.resample(5, 5), raster.resize(73, 37)):
+        other.lons[:] += 360.0
+        other.lats[:] = 0.0
+    np.testing.assert_array_equal(raster.lons, np.arange(-180.0, 181.0, 5.0))
+    np.testing.assert_array_equal(raster.lats, np.arange(-90.0, 91.0, 5.0))
+    np.testing.assert_array_equal(lons, np.arange(-180.0, 181.0, 5.0))
+
+
+def test_raster_whose_longitudes_wrap_at_the_dateline():
+    """These are in one piece: 170 to 190."""
+    lons, lats = [170, 175, 180, -175, -170], [-10, 0, 10]
+    data = np.arange(15.0).reshape(3, 5)
+    raster = gplately.Raster(data, lons=lons, lats=lats)
+    np.testing.assert_array_equal(raster.lons, np.arange(170, 191, 5))
+    for values in (
+        raster.query(np.array([175.0, -175.0, 185.0, 0.0]), np.zeros(4)),
+        raster.interpolate(np.array([175.0, -175.0, 185.0, 0.0]), np.zeros(4)),
+    ):
+        np.testing.assert_array_equal(values, [6, 8, 8, np.nan])
+    raster.lons = lons
+    np.testing.assert_array_equal(raster.lons, np.arange(170, 191, 5))
+
+
+@pytest.mark.parametrize(
+    "lons, expected",
+    [
+        # At either end of 0 to 360, without and with 360, and of -180 to 180.
+        (np.r_[0.0:51.0:5, 310.0:360.0:5], np.arange(-50.0, 51.0, 5.0)),
+        (np.r_[0.0:51.0:5, 310.0:361.0:5], np.arange(-50.0, 51.0, 5.0)),
+        (np.r_[-180.0:-149.0:5, 160.0:181.0:5], np.arange(160.0, 211.0, 5.0)),
+        (np.r_[2.5:50.0:5, 312.5:360.0:5], np.arange(-47.5, 48.0, 5.0)),
+        # In decreasing order.
+        (np.r_[355.0:309.0:-5, 50.0:-1.0:-5], np.arange(50.0, -51.0, -5.0)),
+        # Of 0 to 357 every 7 degrees, which does not go into 360: its last is 3 from its first.
+        (np.r_[0.0:50.0:7, 308.0:358.0:7], np.r_[-52.0:-2.0:7, 0.0:50.0:7]),
+    ],
+)
+def test_raster_stored_as_two_ends_is_put_in_one_piece(
+    tmp_path, two_plate_model, lons, expected
+):
+    """It was taken to go all the way round, with values in the gap between them."""
+    lats = np.arange(-40.0, 41.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    in_one_piece = _wave_raster(expected, lats, two_plate_model)
+    for raster in (
+        gplately.Raster(filename, two_plate_model),
+        _wave_raster(lons, lats, two_plate_model),
+    ):
+        np.testing.assert_array_equal(raster.lons, expected)
+        np.testing.assert_allclose(raster.data, in_one_piece.data, atol=1e-10)
+        assert not raster.is_global()
+        beside = np.array([expected.min() - 20.0, expected.max() + 20.0])
+        assert np.isnan(raster.interpolate(beside, np.zeros(2))).all()
+        moved, expected_moved = raster.reconstruct(50), in_one_piece.reconstruct(50)
+        np.testing.assert_allclose(moved.lons, expected_moved.lons)
+        np.testing.assert_allclose(moved.data, expected_moved.data, atol=1e-10)
+    # As it is read, if it is to be resampled. (Else it is as it is in the file.)
+    grid, grid_lons, _ = gplately.read_netcdf_grid(filename, return_grids=True)
+    assert grid.shape == (17, len(lons)) and grid_lons[0] == lons[0]
+    for options in (dict(resample=(2.3, 2.3)), dict(resize=(41, 33))):
+        _assert_resampled(filename, lons, lats, options, expected[[0, -1]])
+
+
+def _assert_resampled(filename, lons, lats, options, ends):
+    """That `read_netcdf_grid` with these options gives nodes evenly spaced from one of `ends` to
+    the other, with the value of the nearest node of the file, whose are `lons` and `lats`.
+    """
+    grid, new_lons, new_lats = gplately.read_netcdf_grid(
+        filename, return_grids=True, **options
+    )
+    if (
+        max(ends) - min(ends) < 300.0
+    ):  # (or the last is a cell of the new ones from the first)
+        assert sorted(ends) == pytest.approx([new_lons.min(), new_lons.max()])
+    for coords in (new_lons, new_lats):
+        np.testing.assert_allclose(np.diff(coords), coords[1] - coords[0])
+    from_lons = np.mod(np.subtract.outer(new_lons, lons) + 180.0, 360.0) - 180.0
+    nearest_lons = lons[np.abs(from_lons).argmin(axis=1)]
+    nearest_lats = lats[np.abs(np.subtract.outer(new_lats, lats)).argmin(axis=1)]
+    # (But for those half way between two.)
+    is_tie = np.zeros(grid.shape, dtype=bool)
+    for from_nodes, shape in (
+        (np.abs(from_lons), (1, -1)),
+        (np.abs(np.subtract.outer(new_lats, lats)), (-1, 1)),
+    ):
+        nearest, next_nearest = np.sort(from_nodes, axis=1)[:, :2].T
+        is_tie |= ((next_nearest - nearest < 1e-6) & (next_nearest > 1e-6)).reshape(
+            shape
+        )
+    assert is_tie.mean() < 0.8
+    np.testing.assert_allclose(
+        np.asarray(grid)[~is_tie],
+        _wave(*np.meshgrid(nearest_lons, nearest_lats))[~is_tie],
+        atol=1e-10,
+    )
+
+
+@pytest.mark.parametrize(
+    "lons, ends",
+    [
+        # In the order that they are in when cut from 0 to 360 or -180 to 180, and then put in one
+        # piece without changing them.
+        (np.r_[310.0:360.0:5, 0.0:51.0:5], (-50.0, 50.0)),
+        (np.r_[160.0:181.0:5, -175.0:-149.0:5], (160.0, 210.0)),
+        (np.r_[50.0:-1.0:-5, 355.0:309.0:-5], (-50.0, 50.0)),
+        # Of the globe.
+        (np.r_[180.0:360.0:5, 0.0:180.0:5], (-180.0, 175.0)),
+        # Decreasing.
+        (np.arange(200.0, 99.0, -5.0), (100.0, 200.0)),
+    ],
+)
+def test_grid_with_longitudes_that_wrap_is_resampled(tmp_path, lons, ends):
+    """Its columns were sorted by longitude, or taken to be evenly spaced from the first to the last."""
+    lats = np.arange(-40.0, 41.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    for options in (dict(resample=(2.3, 2.3)), dict(resize=(41, 30))):
+        _assert_resampled(filename, lons, lats, options, ends)
+    # And with 'gplately regrid'. (Which leaves them as they are, unless it resamples.)
+    for spacing in (None, 2.5):
+        options = () if spacing is None else ("-r", spacing)
+        _regrid(filename, tmp_path / "out.nc", *options)
+        grid, new_lons, new_lats = gplately.read_netcdf_grid(
+            str(tmp_path / "out.nc"), return_grids=True
+        )
+        if spacing is None:
+            np.testing.assert_array_equal(new_lons, lons)
+        else:
+            resampled = gplately.read_netcdf_grid(filename, resample=(2.5, 2.5))
+            np.testing.assert_allclose(grid, resampled, atol=1e-10)
+            grid, new_lons = grid[::2, ::2], new_lons[::2]
+            np.testing.assert_allclose(np.diff(new_lons), 5.0)
+            assert len(new_lons) == len(lons)
+        np.testing.assert_allclose(
+            grid, _wave(*np.meshgrid(new_lons, lats)), atol=1e-10
+        )
+    # As a Raster has them.
+    raster = gplately.Raster(filename)
+    assert sorted((raster.lons[0], raster.lons[-1])) == sorted(ends)
+    np.testing.assert_allclose(
+        raster.data, _wave(*np.meshgrid(raster.lons, lats)), atol=1e-10
+    )
+
+
+def test_grid_that_is_not_in_order_is_not_resampled(tmp_path):
+    lons, lats = np.array([0.0, 10.0, 5.0, 15.0]), np.arange(-40.0, 41.0, 5.0)
+    for index, (x, y, name) in enumerate(
+        ((lons, lats, "longitudes"), (lats, lons, "latitudes"))
+    ):
+        filename = _write_wave(tmp_path / f"grid{index}.nc", x, y)
+        assert gplately.read_netcdf_grid(filename).shape == (len(y), len(x))
+        for options in (dict(resample=(2.5, 2.5)), dict(resize=(41, 33))):
+            with pytest.raises(ValueError, match=f"{name} .* in order"):
+                gplately.read_netcdf_grid(filename, **options)
+
+
+def test_longitudes_of_a_raster_stored_as_two_ends_cannot_be_set_again():
+    """Its data is not in that order any more, so they would be those of other columns."""
+    lons, lats = np.r_[0.0:51.0:5, 310.0:360.0:5], np.arange(-40.0, 41.0, 5.0)
+    raster = _wave_raster(lons, lats)
+    in_one_piece = np.arange(-50.0, 51.0, 5.0)
+    with pytest.raises(ValueError, match="two ends"):
+        raster.lons = lons
+    np.testing.assert_array_equal(raster.lons, in_one_piece)
+    np.testing.assert_array_equal(raster.copy().lons, in_one_piece)
+    # (Those that wrap are in the order of the data.)
+    raster.lons = np.r_[310.0:360.0:5, 0.0:51.0:5]
+    np.testing.assert_array_equal(raster.lons, in_one_piece)
+    # Nor can any that are in no order, as when it was made.
+    for name in ("lons", "lats"):
+        coords = getattr(raster, name)
+        with pytest.raises(ValueError, match="in order"):
+            setattr(raster, name, np.roll(np.sort(coords), 1) / 4.0)
+        np.testing.assert_array_equal(getattr(raster, name), coords)
+
+
+@pytest.mark.parametrize(
+    "lons, first",
+    [
+        # With a single column missing.
+        (np.delete(np.arange(0.0, 360.0, 5.0), 36), -175.0),
+        (np.delete(np.arange(-180.0, 181.0, 5.0), 40), -335.0),
+        # The last cell is 10 degrees from the first here, since 7 does not go into 360...
+        (np.delete(np.arange(3.5, 360.0, 7.0), [20, 21]), -202.5),
+        # ...and there are two columns missing here (355 and 0), but more elsewhere.
+        (np.r_[5.0:51.0:5, 310.0:351.0:5], -50.0),
+    ],
+)
+def test_join_ends_of_region(lons, first):
+    from gplately.utils.longitude_convert import join_ends_of_region
+
+    for step in (1, -1):
+        columns, joined = join_ends_of_region(lons[::step])
+        assert joined[::step][0] == first
+        assert (np.diff(joined[::step]) > 0).all()
+        np.testing.assert_allclose(np.mod(joined - lons[::step][columns], 360.0), 0.0)
+        assert len(set(np.mod(joined, 360.0))) == len(set(np.mod(lons, 360.0)))
+
+
+def test_rasters_with_gaps_that_are_not_two_ends():
+    lats = np.arange(-10.0, 11.0, 5.0)
+    for lons in (
+        np.arange(0.0, 360.0, 5.0),
+        np.arange(-180.0, 181.0, 5.0),
+        np.arange(100.0, 201.0, 5.0),
+        np.array([10.0, 11.0, 13.0, 17.0, 25.0]),
+        np.r_[0.0:51.0:5, 200.0:251.0:5],
+        np.arange(360.0, 0.0, -5.0),
+        # Finer near Greenwich, and near the dateline.
+        np.r_[0.0:20.0:0.5, 20.0:340.0:5, 340.0:360.0:0.5],
+        np.r_[-180.0:-160.0:0.5, -160.0:160.0:5, 160.0:180.1:0.5],
+        np.array([0.0, 100.0, 200.0, 350.0]),
+        np.array([-170.0, -120.0, -60.0, 0.0, 60.0, 150.0, 175.0]),
+    ):
+        raster = _wave_raster(lons, lats)
+        np.testing.assert_array_equal(raster.lons, lons)
+
+
+def test_read_netcdf_grid_resamples_an_unevenly_spaced_grid(tmp_path):
+    """Its latitudes were taken to be evenly spaced."""
+    lons = np.arange(-20.0, 21.0, 2.0)
+    lats = np.array([-60.0, -30.0, -15.0, -5.0, 0.0, 5.0, 15.0, 30.0, 60.0])
+    values = np.tile(lats[:, np.newaxis], (1, len(lons)))
+    filename = _write_grid_with_fill_value(
+        tmp_path / "grid.nc", lons, lats, values, np.zeros(values.shape, bool), None
+    )
+    for options in (dict(resample=(2.0, 15.0)), dict(resize=(21, 17))):
+        grid, _, grid_lats = gplately.read_netcdf_grid(
+            filename, return_grids=True, **options
+        )
+        np.testing.assert_allclose(np.diff(grid_lats), grid_lats[1] - grid_lats[0])
+        assert len(grid_lats) != len(lats) or grid_lats[1] == -45.0
+        # Each has the value of the nearest row, which is its latitude.
+        distances = np.abs(np.subtract.outer(grid_lats, lats))
+        np.testing.assert_allclose(
+            np.abs(grid[:, 0] - grid_lats), distances.min(axis=1)
+        )
+
+
+def test_setting_the_time_reconstructs_the_raster(two_plate_model):
+    """It set the time first, and so reconstructed from there to there: the raster said 50 Ma
+    and was as at present day."""
+    raster = _wave_raster(
+        np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0), two_plate_model
+    )
+    expected = raster.reconstruct(50)
+    raster.time = 50
+    assert raster.time == 50
+    np.testing.assert_array_equal(raster.data, expected.data)
+    # One with no plate reconstruction cannot be, and keeps the time it has.
+    raster = _wave_raster(np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0))
+    with pytest.raises(AssertionError):
+        raster.time = 50
+    assert raster.time == 0
+
+
+@pytest.mark.parametrize(
+    "lons, lats, is_global",
+    [
+        (np.arange(-180.0, 181.0), np.arange(-90.0, 91.0), True),
+        (np.arange(0.0, 360.0), np.arange(90.0, -91.0, -1.0), True),
+        (np.arange(-179.5, 180.0), np.arange(-89.5, 90.0), True),
+        (np.arange(0.5, 360.0), np.arange(-89.5, 90.0), True),
+        (np.arange(-180.0, 179.0), np.arange(-90.0, 91.0), False),
+        (np.arange(-180.0, 181.0), np.arange(-89.0, 90.0), False),
+        (np.arange(0.0, 181.0), np.arange(-90.0, 91.0), False),
+    ],
+)
+def test_is_global(lons, lats, is_global):
+    assert _wave_raster(lons, lats).is_global() is is_global
+
+
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.linspace(-180.0, 180.0, 37), np.linspace(-90.0, 90.0, 19)),
+        (np.linspace(0.0, 360.0, 37), np.linspace(90.0, -90.0, 19)),
+        (np.linspace(-175.0, 175.0, 36), np.linspace(-85.0, 85.0, 18)),
+        (np.linspace(150.0, 230.0, 33), np.linspace(-40.0, 40.0, 33)),
+        (np.linspace(-200.0, -120.0, 33), np.linspace(-40.0, 40.0, 33)),
+    ],
+)
+def test_nodes_are_in_the_polygons_that_pygplates_says(lons, lats):
+    """Of rasterise(), and so of everything that asks which plate a node is on. They were
+    looked up as much as half a cell from where they are."""
+    polygons = [
+        pygplates.PolygonOnSphere([(-33.3, 141.7), (52.1, 163.3), (17.7, 233.9)]),
+        pygplates.PolygonOnSphere([(-71.3, 11.1), (-68.7, 131.3), (-73.9, 251.7)]),
+        pygplates.PolygonOnSphere([(3.1, -51.7), (48.3, -33.1), (21.9, 57.7)]),
+    ]
+    # rasterise() by its spacing and extent, and by its shape.
+    spacing = abs(lons[1] - lons[0])
+    extent = (lons[0], lons[-1], lats[0], lats[-1])
+    expected = np.zeros((lats.size, lons.size))
+    for value, polygon in enumerate(polygons, start=1):
+        for i, lat in enumerate(lats):
+            for j, lon in enumerate(lons):
+                if polygon.is_point_in_polygon(pygplates.PointOnSphere(lat, lon)):
+                    expected[i, j] = value
+    assert len(np.unique(expected)) > 1
+    for size in (
+        dict(resx=spacing, resy=abs(lats[1] - lats[0])),
+        dict(shape=expected.shape),
+    ):
+        grid = gplately.grids.rasterise(
+            polygons, key=[1.0, 2.0, 3.0], extent=extent, **size
+        )
+        np.testing.assert_array_equal(np.nan_to_num(grid), expected)
+    # And Raster.clip_by_polygons().
+    clipped = gplately.Raster(np.ones(expected.shape), lons=lons, lats=lats)
+    clipped = clipped.clip_by_polygons(polygons)
+    np.testing.assert_array_equal(np.isfinite(clipped.data), expected > 0)
+    np.testing.assert_array_equal(clipped.lons, lons)
+
+
+@pytest.mark.parametrize("lons", [np.arange(-180, 181, 10.0), np.arange(5, 360, 10.0)])
+def test_interp_and_query_are_sample_grid(lons):
+    """They took no account of the dateline, and gave 0 outside a raster of integers."""
+    from gplately.lib.enums import InterpMethod
+
+    lats = np.arange(-90.0, 91.0, 10.0)
+    raster = _wave_raster(lons, lats)
+    rng = np.random.default_rng(0)
+    point_lons, point_lats = rng.uniform(-180, 360, 200), rng.uniform(-90, 90, 200)
+    for method in ("nearest", "linear", "cubic"):
+        expected = raster.interpolate(point_lons, point_lats, method=method)
+        assert np.isfinite(expected).all()
+        for values in (
+            raster.interp(
+                lons=point_lons, lats=point_lats, method=InterpMethod(method)
+            ),
+            raster.query(point_lons, point_lats, interpolation_method=method),
+        ):
+            np.testing.assert_array_equal(values, expected)
+        # On a grid of points.
+        np.testing.assert_array_equal(
+            raster.query(
+                point_lons[:5],
+                point_lats[:4],
+                interpolation_method=method,
+                pointwise=False,
+            ),
+            raster.interpolate(
+                *np.meshgrid(point_lons[:5], point_lats[:4]), method=method
+            ),
+        )
+    with pytest.raises(ValueError, match="cannot be interpolated"):
+        raster.query(point_lons, point_lats, interpolation_method="polynomial")
+
+
+def test_interp_and_query_outside_a_regional_raster():
+    data = np.arange(1, 13, dtype=np.int16).reshape(3, 4)
+    raster = gplately.Raster(data, extent=(10.0, 13.0, 1.0, 3.0))
+    lons, lats = np.array([11.0, 50.0]), np.array([2.0, 2.0])
+    np.testing.assert_array_equal(raster.query(lons, lats), [6, np.nan])
+    np.testing.assert_array_equal(raster.interp(lons=lons, lats=lats), [6, np.nan])
+    values = raster.interp(lons=lons, lats=lats, fill_value=-1)
+    assert values.dtype == np.int16
+    np.testing.assert_array_equal(values, [6, -1])
+    assert raster.query(lons[:1], lats[:1]).dtype == np.int16
+
+
+def test_unevenly_spaced_raster_is_sampled_and_saved_at_its_coordinates(tmp_path):
+    lons, lats = np.array([10.0, 11, 13, 17, 25]), np.array([50.0, 40, 35, 10])
+    raster = gplately.Raster(np.add.outer(lats, 2 * lons), lons=lons, lats=lats)
+    np.testing.assert_allclose(
+        raster.interpolate(np.array([12.0, 21.0, 370 + 2.0]), np.array([45.0, 20, 37])),
+        [45 + 24, 20 + 42, 37 + 24],
+    )
+    # The nearest in degrees, not by the evenly spaced nodes there would be.
+    np.testing.assert_array_equal(
+        raster.query(np.array([20.9, 21.1]), np.array([23.0, 22.0])), [35 + 34, 10 + 50]
+    )
+    raster.save_to_netcdf4(tmp_path / "grid.nc")
+    saved = gplately.Raster(str(tmp_path / "grid.nc"))
+    np.testing.assert_array_equal(saved.lons, lons)
+    np.testing.assert_array_equal(saved.lats, lats)
+    np.testing.assert_array_equal(saved.data, raster.data)
+    # Resampled to evenly spaced nodes, even at the mean spacing it has.
+    resampled = raster.resample(3.75, 40 / 3)
+    np.testing.assert_allclose(np.diff(resampled.lons), 3.75)
+    np.testing.assert_allclose(
+        resampled.data, np.add.outer(resampled.lats, 2 * resampled.lons)
+    )
+
+
+def test_write_netcdf_grid_checks_its_coordinates(tmp_path):
+    grid = np.zeros((3, 4))
+    with pytest.raises(ValueError, match="both"):
+        gplately.write_netcdf_grid(str(tmp_path / "g.nc"), grid, lons=np.arange(4))
+    with pytest.raises(ValueError, match="4 columns and 3 rows"):
+        gplately.write_netcdf_grid(
+            str(tmp_path / "g.nc"), grid, lons=np.arange(3), lats=np.arange(4)
+        )
+
+
+def test_resample_and_resize_pixel_registered_global_raster():
+    """At nodes from the first of its own to the last, there was a gap at the dateline and the
+    poles."""
+    raster = _wave_raster(np.arange(-178.0, 180.0, 4), np.arange(88.0, -90.0, -4))
+    for finer in (
+        raster.resample(1.0, 1.0),
+        raster.resample(1.0, 1.0, strict_spacing=False),
+        raster.resize(360, 180),
+    ):
+        np.testing.assert_allclose(finer.lons, np.arange(-179.5, 180.0))
+        np.testing.assert_allclose(finer.lats, np.arange(89.5, -90.0, -1.0))
+        assert finer.is_global()
+        away_from_poles = np.abs(finer.lats) < 87
+        np.testing.assert_allclose(
+            finer.data[away_from_poles],
+            _wave(*np.meshgrid(finer.lons, finer.lats))[away_from_poles],
+            atol=0.2,
+        )
+
+
+@pytest.mark.parametrize("spacing", [0.7, 1.1, 1.3, 7.0])
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.arange(-180.0, 181.0), np.arange(-90.0, 91.0)),
+        (np.arange(0.5, 360.0), np.arange(89.5, -90.0, -1.0)),
+        (np.arange(-180.0, 180.0), np.arange(-90.0, 91.0)),
+    ],
+)
+def test_resample_global_raster_at_a_spacing_that_does_not_divide_it(
+    lons, lats, spacing
+):
+    """It goes past no pole, and is still global: there is a value everywhere."""
+    raster = _wave_raster(lons, lats)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        resampled = raster.resample(spacing, spacing)
+    np.testing.assert_allclose(np.abs(np.diff(resampled.lats)), spacing)
+    np.testing.assert_allclose(np.diff(resampled.lons), spacing)
+    assert np.abs(resampled.lats).max() <= 90.0
+    assert resampled.is_global()
+    points = np.linspace(-180.0, 180.0, 200), np.linspace(-90.0, 90.0, 200)
+    assert np.isfinite(resampled.interpolate(*points)).all()
+
+
+def test_raster_from_a_file_is_resampled_and_resized(tmp_path):
+    """Both were ignored for a file, without a word."""
+    filename = _write_wave(
+        tmp_path / "grid.nc", np.arange(-180.0, 181.0, 5), np.arange(-90.0, 91.0, 5)
+    )
+    assert gplately.Raster(filename, resample=(10, 30)).shape == (7, 37)
+    assert gplately.Raster(filename, resize=(37, 7)).shape == (7, 37)
+
+
+def test_raster_from_a_data_array_with_longitude_first():
+    import xarray as xr
+
+    lons, lats = np.arange(0.0, 50.0, 10.0), np.arange(-20.0, 30.0, 10.0)
+    data = _wave(*np.meshgrid(lons, lats))
+    raster = gplately.Raster(
+        xr.DataArray(data.T, coords={"lon": lons, "lat": lats}, dims=("lon", "lat"))
+    )
+    np.testing.assert_array_equal(raster.data, data)
+    np.testing.assert_array_equal(raster.lons, lons)
+
+
+@pytest.mark.parametrize("north_first", [False, True])
+@pytest.mark.parametrize(
+    "lons, lats, extent, expected",
+    [
+        # (Outwards to the nodes around it.)
+        ((10, 50), (-40, 0), (20.5, 30, -30, -20), (20, 30, -30, -20)),
+        ((-179.5, 179.5), (-89.5, 89.5), (-10, 10, 0, 5), (-10.5, 10.5, -0.5, 5.5)),
+        ((0, 360), (-90, 90), (200, 210, 0, 5), (200, 210, 0, 5)),
+        ((0, 360), (-90, 90), (-160, -150, 0, 5), (200, 210, 0, 5)),
+        ((-180, 180), (-90, 90), (-180, 180, -90, 90), (-180, 180, -90, 90)),
+    ],
+)
+def test_clip_by_extent(lons, lats, extent, expected, north_first):
+    """The clipped raster's coordinates were right only if the raster's began at -180 and
+    -90."""
+    lats = np.arange(lats[0], lats[1] + 0.1)
+    raster = _wave_raster(
+        np.arange(lons[0], lons[1] + 0.1), lats[::-1] if north_first else lats
+    )
+    clipped = raster.clip_by_extent(extent)
+    west, east, south, north = expected
+    assert clipped.extent == (
+        (west, east, north, south) if north_first else (west, east, south, north)
+    )
+    np.testing.assert_allclose(
+        clipped.data, _wave(*np.meshgrid(clipped.lons, clipped.lats)), atol=1e-10
+    )
+    for bad in ((20, 10, 0, 5), (0, 10, -95, 5), (0, 400, 0, 5)):
+        with pytest.raises(ValueError, match="Invalid extent"):
+            raster.clip_by_extent(bad)
+    if lons == (10, 50):
+        with pytest.raises(ValueError, match="out of scope"):
+            raster.clip_by_extent((40, 60, -30, -20))
+
+
+def test_reconstruct_grid_takes_the_coordinates_of_a_file(tmp_path, two_plate_model):
+    """It took every file to be global and south first."""
+    from gplately.grids import reconstruct_grid
+
+    lons, lats = np.arange(110.0, 161.0, 2.0), np.arange(20.0, -31.0, -2.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    grid = reconstruct_grid(
+        filename, two_plate_model.static_polygons, two_plate_model.rotation_model, 20
+    )
+    assert grid.shape == (26, 26)
+    # 10 degrees east. (The nearest value was given to all of the plate, however far away.)
+    assert np.isnan(grid[:, :5]).all()
+    np.testing.assert_allclose(
+        grid[:, 5:], _wave(*np.meshgrid(lons[:-5], lats)), atol=1e-10
+    )
+
+
+def test_rotate_reference_frames_arguments_by_position(two_plate_model):
+    """In the order of GPlately 2.0, with the spacing first."""
+    model = two_plate_model.rotation_model
+    raster = _wave_raster(np.arange(-180.0, 181.0, 10.0), np.arange(-90.0, 91.0, 10.0))
+    by_position = raster.rotate_reference_frames(5.0, 40, model, model, 1, 0, 2)
+    by_name = raster.rotate_reference_frames(
+        grid_spacing_degrees=5.0,
+        reconstruction_time=40,
+        from_rotation_features_or_model=model,
+        to_rotation_features_or_model=model,
+        from_rotation_reference_plate=1,
+        to_rotation_reference_plate=0,
+        non_reference_plate=2,
+    )
+    assert by_position.shape == (37, 73)
+    np.testing.assert_array_equal(by_position.data, by_name.data)
+
+
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.arange(-180.0, 181.0, 2.0), np.arange(-90.0, 91.0, 2.0)),
+        (np.arange(1.0, 360.0, 2.0), np.arange(89.0, -90.0, -2.0)),
+        (np.arange(100.0, 171.0, 2.0), np.arange(-40.0, 21.0, 2.0)),
+    ],
+)
+def test_rotate_reference_frames(two_plate_model, lons, lats, tmp_path):
+    """From the frame of plate 1 to that of the anchor: at 40 Ma, 20 degrees east. (What was
+    beyond a regional raster had the nearest value in it.)"""
+    raster = _wave_raster(lons, lats, time=40)
+    model = two_plate_model.rotation_model
+    rotated = raster.rotate_reference_frames(
+        None,  # (the spacing: that of the raster)
+        40,
+        model,
+        model,
+        from_rotation_reference_plate=1,
+        non_reference_plate=2,
+        output_name=str(tmp_path / "rotated.nc"),
+    )
+    expected_lons = lons if raster.is_global() else lons + 20.0
+    np.testing.assert_allclose(rotated.lons, expected_lons)
+    np.testing.assert_allclose(rotated.lats, lats)
+    assert rotated.time == 40
+    np.testing.assert_allclose(
+        rotated.data,
+        _wave(*np.meshgrid(expected_lons - 20.0, lats)),
+        atol=1e-6,
+    )
+    saved = gplately.Raster(str(tmp_path / "rotated.nc"))
+    np.testing.assert_allclose(saved.lons, expected_lons)
+    np.testing.assert_array_equal(saved.data, rotated.data)
+
+
+def test_plot_puts_nodes_where_they_are():
+    """The image's edges were at the first and last nodes, rather than at the edges of their
+    cells: nodes near them were drawn half a cell in."""
+    import matplotlib.pyplot as plt
+
+    for lats in (np.arange(-20.0, 21.0, 10.0), np.arange(20.0, -21.0, -10.0)):
+        figure, axes = plt.subplots()
+        image = _wave_raster(np.arange(100.0, 151.0, 10.0), lats).plot(axes)
+        assert tuple(image.get_extent()) == (95.0, 155.0, -25.0, 25.0)
+        plt.close(figure)
+    figure, axes = plt.subplots()
+    image = _wave_raster([10.0, 20.0], [5.0]).plot(axes)
+    assert tuple(image.get_extent()) == (5.0, 25.0, 4.5, 5.5)
+    plt.close(figure)
+
+
+@pytest.mark.parametrize("north_first", [False, True])
+@pytest.mark.parametrize(
+    "lons", [(-180, 180), (0, 360), (160, 210), (190, 240), (-230, -190)]
+)
+def test_plot_on_a_map(lons, north_first):
+    """A pixel at each of some nodes, by both ways to plot a raster with Cartopy. One stored
+    north first was upside down in PlotTopologies.plot_grid(), and one past the dateline was
+    180 degrees from where it is."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lons, lats = np.arange(lons[0], lons[1] + 1.0, 10.0), np.arange(-40.0, 61.0, 10.0)
+    data = np.zeros((lats.size, lons.size))
+    row, column = 7, 1  # at 30 degrees north
+    data[row, column] = 1.0
+    if north_first:
+        lats, data = lats[::-1], data[::-1]
+    raster = gplately.Raster(data, lons=lons, lats=lats)
+    for engine in (False, True):
+        figure = plt.figure(figsize=(7.2, 3.6), dpi=100)
+        axes = figure.add_axes(
+            (0, 0, 1, 1), projection=ccrs.PlateCarree(), frameon=False
+        )
+        axes.set_global()
+        style = dict(cmap="gray_r", vmin=0, vmax=1)
+        if engine:
+            CartopyPlotEngine().plot_grid(
+                axes, raster, projection=ccrs.PlateCarree(), **style
+            )
+        else:
+            raster.plot(axes, **style)
+        figure.canvas.draw()
+        black = np.asarray(figure.canvas.buffer_rgba())[..., 0] < 100
+        plt.close(figure)
+        # Two pixels a degree, north first.
+        rows, columns = np.nonzero(black)
+        assert abs(90.0 - (rows.mean() + 0.5) / 2.0 - 30.0) < 1.0
+        lon = (columns.mean() + 0.5) / 2.0 - 180.0
+        assert abs((lon - lons[column] + 180.0) % 360.0 - 180.0) < 1.0
+        assert 350 < black.sum() < 450  # 10 by 10 degrees
+
+
+def test_data_arrays_for_pygmt_are_in_one_piece():
+    """Longitudes past the dateline were wrapped to -180 to 180 and sorted: a region across it
+    was left in two pieces, which GMT stretched over the globe."""
+    import xarray as xr
+    from gplately.utils.io_utils import to_geographic_data_array
+
+    pytest.importorskip("pygmt")  # (which gives data arrays the attribute it sets)
+
+    for lons, expected, columns in (
+        # Across the dateline, or up to it.
+        ([170, 180, 190, 200], [170, 180, 190, 200], [0, 1, 2, 3]),
+        ([170, 180, -170, -160], [170, 180, 190, 200], [0, 1, 2, 3]),
+        ([-200, -190, -180, -170], [160, 170, 180, 190], [0, 1, 2, 3]),
+        ([150, 160, 170, 180], [150, 160, 170, 180], [0, 1, 2, 3]),
+        # Other regions, and all the way round, are on -180 to 180 as before.
+        ([190, 200, 210, 220], [-170, -160, -150, -140], [0, 1, 2, 3]),
+        ([30, 20, 10, 0], [0, 10, 20, 30], [3, 2, 1, 0]),
+        ([0, 90, 180, 270], [-180, -90, 0, 90], [2, 3, 0, 1]),
+        ([-180, -90, 0, 90], [-180, -90, 0, 90], [0, 1, 2, 3]),
+    ):
+        data = np.arange(8.0).reshape(2, 4)
+        lons = np.array(lons, dtype=float)
+        array = to_geographic_data_array(
+            xr.DataArray(data, coords={"y": [0.0, 1.0], "x": lons}, dims=("y", "x"))
+        )
+        np.testing.assert_array_equal(array, data[:, columns])
+        np.testing.assert_allclose(np.mod(array.lon - expected, 360.0), 0.0)
+        np.testing.assert_allclose(np.diff(array.lon), np.diff(expected))
+
+
+def test_clip_by_polygons_of_an_unevenly_spaced_raster():
+    lats = np.degrees(np.arcsin(np.linspace(-1.0, 1.0, 61)))
+    raster = _wave_raster(np.arange(-180.0, 181.0, 5.0), lats)
+    corners = [(25.0, lon) for lon in range(-52, 53)] + [
+        (35.0, lon) for lon in range(52, -53, -1)
+    ]
+    clipped = raster.clip_by_polygons([pygplates.PolygonOnSphere(corners)])
+    kept = np.isfinite(clipped.data)
+    np.testing.assert_array_equal(
+        lats[kept.any(axis=1)], lats[(lats > 25.0) & (lats < 35.0)]
+    )
+    np.testing.assert_array_equal(
+        raster.lons[kept.any(axis=0)], np.arange(-50.0, 51.0, 5.0)
+    )
+
+
+def test_reconstruct_grid_with_one_node_on_a_plate(two_plate_model):
+    from gplately.grids import reconstruct_grid
+
+    grid = np.arange(4.0).reshape(2, 2)
+    reconstructed = reconstruct_grid(
+        grid,
+        two_plate_model.static_polygons,
+        two_plate_model.rotation_model,
+        1,
+        extent=(99.0, 101.0, 59.0, 61.0),
+    )
+    np.testing.assert_array_equal(reconstructed, [[np.nan, 1.0], [np.nan, np.nan]])
+
+
+def test_regrid_command_resamples_a_region_stored_as_two_pieces(tmp_path):
+    lon = np.concatenate((np.arange(0.0, 51.0), np.arange(310.0, 360.0)))
+    filename = _write_wave(tmp_path / "grid.nc", lon, np.arange(-40.0, 1.0))
+    _regrid(filename, tmp_path / "out.nc", "-r", 5)
+    grid, lons, lats = gplately.read_netcdf_grid(
+        str(tmp_path / "out.nc"), return_grids=True
+    )
+    np.testing.assert_array_equal(lons, np.arange(-50.0, 51.0, 5.0))
+    np.testing.assert_allclose(grid, _wave(*np.meshgrid(lons, lats)), atol=1e-10)
+
+
+def test_raster_realign_is_deprecated(tmp_path):
+    """GPlately 2.0 took it: to -180 to 180, with the south first. It was an error."""
+    lons, lats = np.arange(0.0, 361.0, 10.0), np.arange(90.0, -91.0, -10.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    for realign in (False, True):
+        for data in (filename, _wave(*np.meshgrid(lons, lats))):
+            with pytest.warns(DeprecationWarning, match="realign"):
+                raster = gplately.Raster(
+                    data, extent=(0, 360, 90, -90), realign=realign
+                )
+            assert raster.extent == (
+                (-180, 180, -90, 90) if realign else (0, 360, 90, -90)
+            )
+            np.testing.assert_allclose(
+                raster.data, _wave(*np.meshgrid(raster.lons, raster.lats)), atol=1e-10
+            )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        gplately.Raster(filename)
+
+
+@pytest.mark.parametrize(
+    "lons",
+    [
+        np.arange(-180.0, 181.0, 10.0),
+        np.arange(-180.0, 180.0, 10.0),
+        np.arange(0.0, 361.0, 10.0),
+        np.arange(180.0, -181.0, -10.0),
+        np.arange(100.0, 181.0, 10.0),
+        np.arange(-180.0, -99.0, 10.0),
+        np.arange(150.0, 211.0, 10.0),
+    ],
+)
+def test_nodes_on_the_dateline_are_in_polygons_that_end_there(lons):
+    """Polygons are often cut at the dateline. One that only has the side of it that a node
+    was not looked up on had no such node: half of them, in the two columns that are the
+    dateline."""
+    lats = np.arange(-85.0, 86.0, 10.0)
+    polygons = [  # (none has an edge along a parallel that has nodes)
+        pygplates.PolygonOnSphere([(-48, 142), (-48, 180), (-2, 180), (-2, 142)]),
+        pygplates.PolygonOnSphere([(3, -180), (3, -142), (47, -142), (47, -180)]),
+        pygplates.PolygonOnSphere([(61, 141), (62, 180), (72, 180), (72, 141)]),
+        pygplates.PolygonOnSphere([(61, -141), (62, -180), (72, -180), (72, -141)]),
+    ]
+    grid = gplately.grids.rasterise(
+        polygons,
+        key=[1.0, 2.0, 3.0, 3.0],
+        extent=(lons[0], lons[-1], lats[0], lats[-1]),
+        shape=(lats.size, lons.size),
+    )
+    expected = np.zeros((lats.size, lons.size))
+    for value, polygon in zip((1, 2, 3, 3), polygons):
+        for i, lat in enumerate(lats):
+            for j, lon in enumerate(lons):
+                if polygon.is_point_in_polygon(pygplates.PointOnSphere(lat, lon)):
+                    expected[i, j] = value
+    assert (expected[:, np.abs(lons) == 180] > 0).any()
+    np.testing.assert_array_equal(np.nan_to_num(grid), expected)
+
+
+@pytest.mark.parametrize("spacings", [(2.0, 2.0), (4.0, 0.5), (0.5, 4.0)])
+def test_reconstruct_grid_regional(two_plate_model, spacings):
+    """A node has a value if it was in the grid before it moved with its plate, and otherwise
+    has none. (Near the edges, that was decided by its distance from the nearest node.)
+    """
+    from gplately.grids import reconstruct_grid
+
+    lons = np.arange(110.0, 150.1, spacings[0])
+    lats = np.arange(30.0, 70.1, spacings[1])
+    grid = reconstruct_grid(
+        _wave(*np.meshgrid(lons, lats)),
+        two_plate_model.static_polygons,
+        two_plate_model.rotation_model,
+        15,  # 7.5 degrees, so not a whole number of cells
+        extent=(110, 150, 30, 70),
+    )
+    raster = gplately.Raster(grid, lons=lons, lats=lats)
+    half_a_cell = 0.5 * np.array(spacings)
+    _assert_reconstructed(
+        raster,
+        two_plate_model,
+        15,
+        max(spacings),
+        (
+            110 - half_a_cell[0],
+            150 + half_a_cell[0],
+            30 - half_a_cell[1],
+            70 + half_a_cell[1],
+        ),
+    )
+
+
+def test_reconstruct_grid_with_nothing_on_a_plate(two_plate_model):
+    from gplately.grids import reconstruct_grid
+
+    reconstructed = reconstruct_grid(
+        np.zeros((5, 5)),
+        two_plate_model.static_polygons,
+        two_plate_model.rotation_model,
+        10,
+        extent=(50, 60, -10, 10),
+    )
+    assert np.isnan(reconstructed).all()
+
+
+def test_reconstruct_grid_to_the_same_time_reads_the_file(tmp_path, two_plate_model):
+    """It returned the filename."""
+    from gplately.grids import reconstruct_grid
+
+    lons, lats = np.arange(110.0, 161.0, 5.0), np.arange(-20.0, 21.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    with pytest.warns(UserWarning, match="same as the original time"):
+        grid = reconstruct_grid(
+            filename,
+            two_plate_model.static_polygons,
+            two_plate_model.rotation_model,
+            0,
+        )
+    np.testing.assert_array_equal(grid, _wave(*np.meshgrid(lons, lats)))
+
+
+@pytest.mark.parametrize("extent", [(-20, 60, -40, 40), (140, 220, -40, 40)])
+def test_nodes_in_the_hole_of_a_polygon_are_not_in_it(extent):
+    """Holes were ignored: a node in one was on the plate of the polygon around it."""
+    west, east, south, north = extent
+
+    def box(margin):
+        return [
+            (south + margin, west + margin),
+            (south + margin, east - margin),
+            (north - margin, east - margin),
+            (north - margin, west + margin),
+        ]
+
+    polygon = pygplates.PolygonOnSphere(box(5.0), [box(25.0)])
+    raster = gplately.Raster(np.ones((41, 41)), extent=extent)
+    kept = np.isfinite(raster.clip_by_polygons([polygon]).data)
+    expected = [
+        [
+            polygon.is_point_in_polygon(pygplates.PointOnSphere(lat, lon))
+            for lon in raster.lons
+        ]
+        for lat in raster.lats
+    ]
+    assert not kept[20, 20] and kept[8, 8]
+    np.testing.assert_array_equal(kept, expected)
+
+    for options in (
+        {},
+        dict(force_ccw=True),
+        dict(validate=True),
+        dict(force_ccw=True, validate=True),
+    ):
+        shapes = gplately.geometry.pygplates_to_shapely(polygon, **options)
+        area = sum(shape.area for shape in getattr(shapes, "geoms", [shapes]))
+        assert area == pytest.approx(70**2 - 30**2, rel=0.1)
+        if "force_ccw" in options:
+            # (Matplotlib fills the holes that go the same way as the exterior.)
+            for shape in getattr(shapes, "geoms", [shapes]):
+                assert shape.exterior.is_ccw
+                assert not any(hole.is_ccw for hole in shape.interiors)
+
+
+@pytest.fixture(scope="module")
+def six_plate_model():
+    """Six plates that cover the globe (the faces of a cube, turned a little so that their edges
+    are at no node), and go up to 100 degrees by 100 Ma, about poles all over the globe.
+    """
+    turned = pygplates.FiniteRotation((37.0, 23.0), 0.3)
+    corners = [
+        turned * pygplates.PointOnSphere(*(np.array(corner) / np.sqrt(3.0)))
+        for corner in (
+            (1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1),
+            (-1, 1, 1), (-1, 1, -1), (-1, -1, 1), (-1, -1, -1),
+        )
+    ]  # fmt: skip
+    rng = np.random.default_rng(5)
+    polygons, rotations = [], []
+    for plate_id, face in enumerate(
+        (
+            (0, 1, 3, 2),
+            (4, 5, 7, 6),
+            (0, 1, 5, 4),
+            (2, 3, 7, 6),
+            (0, 2, 6, 4),
+            (1, 3, 7, 5),
+        ),
+        start=1,
+    ):
+        feature = pygplates.Feature()
+        feature.set_geometry(pygplates.PolygonOnSphere([corners[i] for i in face]))
+        feature.set_reconstruction_plate_id(plate_id)
+        feature.set_valid_time(200.0, 0.0)
+        polygons.append(feature)
+        pole, angle = rng.normal(size=3), rng.uniform(-100.0, 100.0)
+        pole = pygplates.PointOnSphere(*(pole / np.linalg.norm(pole)))
+        rotations.append(
+            pygplates.Feature.create_total_reconstruction_sequence(
+                0,
+                plate_id,
+                pygplates.GpmlIrregularSampling(
+                    [
+                        pygplates.GpmlTimeSample(
+                            pygplates.GpmlFiniteRotation(
+                                pygplates.FiniteRotation(
+                                    pole, np.radians(angle * time / 100.0)
+                                )
+                            ),
+                            time,
+                        )
+                        for time in (0.0, 100.0)
+                    ]
+                ),
+            )
+        )
+    return gplately.PlateReconstruction(
+        pygplates.RotationModel(rotations),
+        static_polygons=pygplates.FeatureCollection(polygons),
+    )
+
+
+def _in_a_global_raster(raster, model, spacing):
+    """`raster` as part of a global one, that has no values around it."""
+    lons = raster.lons[0] + spacing * np.arange(round(360 / spacing))
+    lats = np.arange(-90.0 + (raster.lats[0] + 90.0) % spacing, 90.1, spacing)
+    data = np.full((lats.size, lons.size), np.nan)
+    row = round((raster.lats[0] - lats[0]) / spacing)
+    data[row : row + raster.lats.size, : raster.lons.size] = raster.data
+    return gplately.Raster(data, model, lons=lons, lats=lats)
+
+
+def _assert_has_all_of(regional, whole):
+    """Every value of the global raster `whole` is in `regional`, at its longitude and
+    latitude."""
+    rows, columns = np.nonzero(np.isfinite(whole.data))
+    lons, lats = whole.lons[columns], whole.lats[rows]
+    assert rows.size > 0
+    # (Its value at the node: NaN if the node is not in it.)
+    values = regional.query(lons, lats)
+    at_node = np.min(np.abs(np.subtract.outer(lats, regional.lats)), axis=1) < 1e-6
+    around = np.mod(np.subtract.outer(lons, regional.lons) + 180.0, 360.0) - 180.0
+    at_node &= np.min(np.abs(around), axis=1) < 1e-6
+    lost = ~at_node | np.isnan(values)
+    assert not lost.any(), (lost.sum(), rows.size, lons[lost][:5], lats[lost][:5])
+    np.testing.assert_array_equal(values, whole.data[rows, columns])
+
+
+@pytest.mark.parametrize("seed", range(32))
+def test_no_value_is_outside_a_reconstructed_regional_raster(
+    monkeypatch, six_plate_model, seed
+):
+    """Its extent was worked out from the corners of cells, and then from the outlines of what
+    is on each plate. Both left out rows or columns with values, near the poles above all.
+    """
+    rng = np.random.default_rng(seed)
+    spacing = (2.0, 4.0, 5.0)[seed % 3]
+    west, south = spacing * rng.integers(-180 // spacing, 180 // spacing), -90.0
+    # A quarter of them go nearly all the way round, and a quarter have a row at a pole, or one
+    # next to it. (Half of those are narrow.)
+    width = (
+        360 - spacing * rng.integers(2, 6) if seed % 4 == 0 else rng.uniform(20, 330)
+    )
+    height = rng.uniform(25, 60) if seed % 4 == 1 else rng.uniform(10, 170)
+    south += spacing * rng.integers(1, (180 - height) // spacing)
+    if seed % 4 == 1:
+        width = rng.uniform(20, 35) if seed % 16 < 8 else width
+        beside_the_pole = spacing * rng.integers(0, 2)
+        south = (
+            -90.0 + beside_the_pole
+            if seed % 8 == 1
+            else 90.0 - beside_the_pole - spacing * (height // spacing - 1)
+        )
+    lons = west + spacing * np.arange(max(width // spacing, 2))
+    lats = south + spacing * np.arange(max(height // spacing, 2))
+    raster = _wave_raster(lons, lats[lats <= 90.0], six_plate_model)
+
+    reconstructed = raster.reconstruct(100)
+    whole = _in_a_global_raster(raster, six_plate_model, spacing).reconstruct(100)
+    _assert_has_all_of(reconstructed, whole)
+    # And there is no more of it than need be. (But two rows and columns, at least.)
+    has_values = np.isfinite(reconstructed.data)
+    assert has_values[[0, -1]].any(axis=1).all() or len(has_values) == 2
+    if reconstructed.lons[-1] - reconstructed.lons[0] < 350.0:
+        assert has_values[:, [0, -1]].any(axis=0).all() or has_values.shape[1] == 2
+        # From -180 to 180 on, unless that goes on past 360.
+        first, last = reconstructed.lons[[0, -1]]
+        assert -180.0 <= first < 180.0 or (first < -180.0 and last + 360.0 > 360.0)
+        assert last <= 360.0
+
+    # The same for all of it with one rotation: the frame of plate 1 to that of plate 2.
+    options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
+    model = six_plate_model.rotation_model
+    options.update(
+        reconstruction_time=70,
+        from_rotation_features_or_model=model,
+        to_rotation_features_or_model=model,
+    )
+    rotated = raster.rotate_reference_frames(**options)
+    _assert_has_all_of(
+        rotated,
+        _in_a_global_raster(raster, None, spacing).rotate_reference_frames(**options),
+    )
+
+    # Working out where it could go only saves time. The result is the same with more steps of
+    # that, and with none: all of the globe.
+    for name, value in (
+        ("_MANY_NODES", 10),
+        ("Raster._window_moved_to", lambda *_: (-180.0, 180.0, -90.0, 90.0)),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(f"gplately.raster.{name}", value)
+            for result, again in (
+                (reconstructed, raster.reconstruct(100)),
+                (rotated, raster.rotate_reference_frames(**options)),
+            ):
+                np.testing.assert_allclose(again.lons, result.lons, atol=1e-9)
+                np.testing.assert_allclose(again.lats, result.lats, atol=1e-9)
+                np.testing.assert_array_equal(again.data, result.data)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_nowhere_is_ruled_out_that_a_regional_raster_goes_to(
+    monkeypatch, six_plate_model, seed
+):
+    """With cells much smaller than the blocks of the globe that are ruled out (2 degrees)."""
+    rng = np.random.default_rng(seed)
+    spacing, size = 0.25, rng.integers(8, 50, 2)
+    # Half of them in the few degrees at a pole, and a quarter around the dateline.
+    west = (
+        180.0 - spacing * rng.integers(0, 8)
+        if seed % 4 == 1
+        else rng.uniform(-180, 180)
+    )
+    south = rng.uniform(-90.0, 90.0 - spacing * size[0])
+    if seed % 2 == 0:
+        south = (-90.0 if seed % 4 == 0 else 90.0 - spacing * (size[0] - 1)) + (
+            spacing * rng.integers(0, 3) * (1 if seed % 4 == 0 else -1)
+        )
+    raster = _wave_raster(
+        west + spacing * np.arange(size[1]),
+        south + spacing * np.arange(size[0]),
+        six_plate_model,
+    )
+    options = dict(from_rotation_reference_plate=1, to_rotation_reference_plate=2)
+    model = six_plate_model.rotation_model
+
+    def results():
+        yield raster.reconstruct(100)
+        yield raster.rotate_reference_frames(None, seed + 1.0, model, model, **options)
+
+    expected = list(results())
+    monkeypatch.setattr(
+        "gplately.raster.Raster._window_moved_to",
+        lambda *_: (-180.0, 180.0, -90.0, 90.0),
+    )
+    for result, again in zip(expected, results()):
+        assert result.shape == again.shape
+        np.testing.assert_allclose(result.lons, again.lons, atol=1e-9)
+        np.testing.assert_allclose(result.lats, again.lats, atol=1e-9)
+        np.testing.assert_array_equal(result.data, again.data)
+
+
+@pytest.mark.parametrize("south_first", [True, False])
+@pytest.mark.parametrize("window", [(-150, 208, -90, 90), (-180, 180, -90, 90)])
+def test_part_of_the_globe_with_something_in_it(window, south_first):
+    """The rows and columns of the raster that a regional one moves to."""
+    from gplately.lib.move_raster import fitted, nodes_within
+
+    lons, lats = np.arange(10.0, 51.0, 10.0), np.arange(-20.0, 21.0, 10.0)
+    lats = lats if south_first else lats[::-1]
+    # All longitudes, if no more than a cell of them is ruled out.
+    all_lons, all_lats = nodes_within(lons, lats, window)
+    np.testing.assert_allclose(all_lons, np.arange(-180.0, 181.0, 10.0))
+    np.testing.assert_allclose(np.sort(all_lats), np.arange(-90.0, 91.0, 10.0))
+    assert (all_lats[0] < all_lats[-1]) == south_first
+
+    def part(at_lons, at_lats, among=all_lons):
+        rows = np.array([np.argmin(np.abs(all_lats - lat)) for lat in at_lats])
+        columns = np.array([np.argmin(np.abs(among - lon)) for lon in at_lons])
+        new_lons, new_lats, rows, columns = fitted(
+            among, all_lats, rows, columns, lons, lats
+        )
+        # Everything is still where it was.
+        np.testing.assert_allclose(new_lats[rows], at_lats)
+        np.testing.assert_allclose(np.mod(new_lons[columns] - at_lons, 360.0), 0.0)
+        assert (new_lats[0] < new_lats[-1]) == south_first
+        return new_lons.tolist(), sorted(new_lats)
+
+    # Across the dateline.
+    assert part([170, -170], [0, 30]) == ([170, 180, 190], [0, 10, 20, 30])
+    # A single node: two rows and columns, so that they have a spacing.
+    for lat in (-90, 0, 90):
+        part_lons, part_lats = part([50], [lat])
+        assert part_lons == [50, 60]
+        assert len(part_lats) == 2 and part_lats[1] - part_lats[0] == 10
+        assert -90 <= part_lats[0] and part_lats[1] <= 90
+    # Two gaps are the widest: which is left out does not depend on where the nodes start.
+    from_40 = 40.0 + 10.0 * np.arange(35)
+    assert part([-90, 90], [0, 10]) == part([270, 90], [0, 10], among=from_40)
+
+
+def test_regional_raster_reaches_a_pole_if_less_than_a_cell_from_it():
+    raster = gplately.Raster(
+        np.ones((3, 4)), lons=np.arange(4.0) * 4.0, lats=np.array([77.5, 82.5, 87.5])
+    )
+    west, east, south, north = raster._outer_edges()
+    assert north == 90.0 and 74.0 < south <= 75.0
+    opposite = gplately.Raster(raster.data, lons=raster.lons, lats=-raster.lats)
+    assert opposite._outer_edges() == (west, east, -north, -south)
+    assert -2.5 < west <= -2.0 and 14.0 <= east < 14.5
+    raster = gplately.Raster(
+        np.ones((3, 4)), lons=np.arange(4.0), lats=np.array([-86.0, -87.0, -88.0])
+    )
+    assert -89.0 < raster._outer_edges()[2] < -88.5
+    # (As when it is sampled.)
+    assert np.isnan(raster.query(np.array([1.0]), np.array([-89.0])))[0]
+
+
+@pytest.mark.parametrize("distance", [0.01, 1.0, 20.0])
+@pytest.mark.parametrize(
+    "edges",
+    [(-20, 30, -10, 40), (170, 200, 60, 89), (100, 101, -90, -85), (0, 350, -5, 5)],
+)
+def test_points_in_or_near_a_rectangle(edges, distance):
+    from gplately.lib.move_raster import in_or_near
+
+    west, east, south, north = edges
+    rng = np.random.default_rng(3)
+    # Points that are at that distance from some on the edges of it, and inside it.
+    lons, lats = rng.uniform(west, east, 4000), rng.uniform(south, north, 4000)
+    lons[:1000], lons[1000:2000] = west, east
+    lats[2000:3000], lats[3000:] = south, north
+    bearings = rng.uniform(0.0, 2.0 * np.pi, 4000)
+    lat, far = np.radians(lats), np.radians(distance)
+    far_lats = np.arcsin(
+        np.sin(lat) * np.cos(far) + np.cos(lat) * np.sin(far) * np.cos(bearings)
+    )
+    far_lons = lons + np.degrees(
+        np.arctan2(
+            np.sin(bearings) * np.sin(far) * np.cos(lat),
+            np.cos(far) - np.sin(lat) * np.sin(far_lats),
+        )
+    )
+    far_lons = np.mod(far_lons + 180.0, 360.0) - 180.0
+    far_lats = np.degrees(far_lats)
+    assert in_or_near(lons, lats, edges, distance).all()
+    assert in_or_near(far_lons, far_lats, edges, distance * (1.0 + 1e-6)).all()
+    # But not all of the globe is.
+    if distance <= 1.0:
+        middle = np.array([0.5 * (south + north)])
+        assert not in_or_near(np.array([west - 4.0]), middle, edges, 0.01).any()
+        assert not in_or_near(np.array([east + 4.0]), middle, edges, 0.01).any()
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_only_blocks_and_polygons_with_none_of_a_regional_raster_are_ruled_out(
+    monkeypatch, gplately_plate_reconstruction_object, seed
+):
+    """Each block of the globe, and each polygon, of a real model. (Leaving out one often makes no
+    difference to the raster, so the tests of that would not notice.)"""
+    from gplately.raster import Raster
+
+    model = gplately_plate_reconstruction_object
+    rng = np.random.default_rng(seed)
+    whole_globe = (-180.0, 180.0, -90.0, 90.0)
+    moves = []
+
+    def window(self, *args):
+        moves.append(self._blocks_moved_to(whole_globe, *args))
+        return whole_globe
+
+    monkeypatch.setattr(Raster, "_window_moved_to", window)
+    in_polygons = 0
+    for index in range(12):
+        spacing = (0.5, 0.25, 1.0)[index % 3]
+        shape = rng.integers(3, 60, 2)
+        south = rng.uniform(-90.0, 90.0 - spacing * (shape[0] - 1))
+        if index % 4 == 0:
+            south = -90.0 + spacing * rng.integers(0, 2)
+        west = rng.uniform(-180.0, 180.0)
+        raster = _wave_raster(
+            west + spacing * np.arange(shape[1]),
+            south + spacing * np.arange(shape[0]),
+            model,
+        )
+        time = float(rng.choice([5, 60, 170, 220]))
+        moved = raster.reconstruct(time)
+        rows, columns = np.nonzero(np.isfinite(moved.data))
+        # (A node that is on the edge of a block can be in either.)
+        ruled_out = np.ones(len(rows), dtype=bool)
+        for nudge in (-1e-6, 1e-6):
+            in_rows = (moved.lats[rows] + 90.0 + nudge) / 2.0
+            in_columns = np.mod(moved.lons[columns] + 180.0 + nudge, 360.0) / 2.0
+            ruled_out &= ~moves[-1][
+                np.clip(in_rows, 0, 89).astype(int), in_columns.astype(int)
+            ]
+        assert not ruled_out.any()
+
+        # The polygons that some points of it are in, out to the edges of its cells.
+        polygons, _ = raster._get_partitioning_polygons(
+            model.static_polygons, 0.0, time
+        )
+        might_be_in = set(raster._might_be_in(polygons))
+        assert len(might_be_in) < 0.5 * len(polygons)
+        lons = rng.uniform(-0.5, shape[1] - 0.5, 60) * spacing + west
+        lats = rng.uniform(-0.5, shape[0] - 0.5, 60) * spacing + south
+        # (Not at a pole itself: some polygons only touch the raster there.)
+        points = [
+            pygplates.PointOnSphere(lat, lon)
+            for lat, lon in zip(np.clip(lats, -89.99, 89.99), lons)
+        ]
+        for polygon_index, polygon in enumerate(polygons):
+            if any(polygon.is_point_in_polygon(point) for point in points):
+                assert polygon_index in might_be_in
+                in_polygons += 1
+    assert in_polygons > 20
+
+
+@pytest.mark.parametrize("width", [130.0, 338.0, 345.0])
+@pytest.mark.parametrize("spacing", [7.0, 3.7, 0.7])
+@pytest.mark.parametrize("west", [-175.0, 0.0])
+def test_regional_raster_with_a_spacing_that_does_not_divide_360(
+    six_plate_model, west, spacing, width
+):
+    """It could be on more than a turn of longitudes (some of it twice), or on some past 360."""
+    lons = west + spacing * np.arange(int(width / spacing) + 1)
+    lats = np.arange(-40.0, 41.0, 8.0)
+    raster = _wave_raster(lons, lats, six_plate_model)
+    model = six_plate_model.rotation_model
+    for index, moved in enumerate(
+        (
+            raster.rotate_reference_frames(
+                None, 20, model, model, non_reference_plate=1
+            ),
+            raster.rotate_reference_frames(
+                None,
+                20,
+                model,
+                model,
+                to_rotation_reference_plate=2,
+                non_reference_plate=3,
+            ),
+            raster.reconstruct(5),
+            raster.reconstruct(100),
+        )
+    ):
+        np.testing.assert_allclose(np.diff(moved.lons), spacing)
+        assert moved.lons[-1] - moved.lons[0] < 360.0
+        assert moved.lons[0] < 180.0 and moved.lons[-1] <= 360.0
+        assert np.isfinite(moved.data[:, [0, -1]]).any(axis=0).all()
+        if index < 2:
+            # It has the same area as it had. (The plates leave gaps, and overlap.)
+            rows, _ = np.nonzero(np.isfinite(moved.data))
+            area = np.cos(np.radians(moved.lats[rows])).sum()
+            expected = np.cos(np.radians(lats)).sum() * len(lons)
+            assert area == pytest.approx(expected, rel=0.05)
+
+
+@pytest.mark.parametrize("spacing", [0.7, 0.5])
+@pytest.mark.parametrize("west", [200.0, -160.0, 10.0])
+def test_regional_raster_that_does_not_move_keeps_its_nodes(west, spacing):
+    """They were up to half a cell out, on 0 to 360 and at a spacing that does not divide it."""
+    lons = west + spacing * np.arange(60)
+    model = _one_plate_model(
+        pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), (90, 0), 0.0
+    )
+    raster = _wave_raster(lons, np.arange(-10.0, 11.0), model)
+    models = (model.rotation_model, model.rotation_model)
+    still = raster.rotate_reference_frames(None, 50, *models, non_reference_plate=1)
+    np.testing.assert_allclose(still.lons, lons, atol=1e-9)
+    np.testing.assert_array_equal(still.lats, raster.lats)
+    np.testing.assert_array_equal(still.data, raster.data)
+
+
+@pytest.mark.parametrize("west, angle", [(-179.0, -14.0), (150.0, 35.0), (2.0, -21.0)])
+def test_regional_raster_that_moves_a_whole_number_of_cells(west, angle):
+    """Round the pole, across the dateline or Greenwich: each node goes to a node."""
+    lons = west + 0.7 * np.arange(40)
+    polygon = pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)])
+    still, moved = (
+        _one_plate_model(polygon, (90, 0), by).rotation_model for by in (0.0, angle)
+    )
+    raster = _wave_raster(lons, np.arange(-10.0, 11.0), None)
+    # (From the frame of one model to that of the other: the opposite way to the plate.)
+    rotated = raster.rotate_reference_frames(
+        None, 100, moved, still, non_reference_plate=1
+    )
+    np.testing.assert_array_equal(rotated.data, raster.data)
+    np.testing.assert_allclose(
+        np.mod(rotated.lons - (lons - angle) + 180.0, 360.0), 180.0, atol=1e-6
+    )
+
+
+def test_reconstruct_a_regional_raster_that_goes_between_two_nodes(
+    gplately_plate_reconstruction_object,
+):
+    """There is no node at all where it might have gone."""
+    raster = _wave_raster(
+        np.array([-110.0, -90.0]),
+        np.array([-38.0, -18.0]),
+        gplately_plate_reconstruction_object,
+    )
+    moved = raster.reconstruct(100)
+    assert np.isnan(moved.data).all()
+    np.testing.assert_array_equal(moved.lons, raster.lons)
+    np.testing.assert_array_equal(moved.lats, raster.lats)
+
+
+def test_polygons_with_none_of_a_regional_raster_do_not_hide_it():
+    """Where polygons overlap once they have moved, the last one has the node."""
+    polygons = []
+    for plate_id, west in ((1, 0), (2, 100)):
+        feature = pygplates.Feature()
+        feature.set_geometry(
+            pygplates.PolygonOnSphere(
+                [(-10, west), (10, west), (10, west + 20), (-10, west + 20)]
+            )
+        )
+        feature.set_reconstruction_plate_id(plate_id)
+        feature.set_valid_time(200.0, 0.0)
+        polygons.append(feature)
+    model = gplately.PlateReconstruction(
+        pygplates.RotationModel(
+            [_rotation_feature(1, (90, 0), 0.0), _rotation_feature(2, (90, 0), -90.0)]
+        ),
+        static_polygons=pygplates.FeatureCollection(polygons),
+    )
+    lats = np.arange(-5.0, 6.0)
+    # The second plate goes from 100-120 E to 10-30 E, over half of the first. If it has none of
+    # the raster then the first keeps all of its own.
+    alone = _wave_raster(np.arange(2.0, 19.0), lats, model).reconstruct(100)
+    np.testing.assert_array_equal(alone.lons, np.arange(2.0, 19.0))
+    assert np.isfinite(alone.data).all()
+    # And if it has, it covers the first, also where it brings nothing.
+    both = _wave_raster(np.arange(2.0, 106.0), lats, model).reconstruct(100)
+    row = both.data[5]
+    np.testing.assert_allclose(
+        row[both.lons == 5.0], _wave(np.array([5.0]), np.array([0.0]))
+    )
+    np.testing.assert_allclose(
+        row[both.lons == 12.0], _wave(np.array([102.0]), np.array([0.0]))
+    )
+
+
+def _rotation_feature(plate_id, pole, angle):
+    """That of a plate that rotates about a pole by 100 Ma."""
+    samples = [
+        pygplates.GpmlTimeSample(
+            pygplates.GpmlFiniteRotation(
+                pygplates.FiniteRotation(pole, np.radians(angle * time / 100.0))
+            ),
+            time,
+        )
+        for time in (0.0, 100.0)
+    ]
+    return pygplates.Feature.create_total_reconstruction_sequence(
+        0, plate_id, pygplates.GpmlIrregularSampling(samples)
+    )
+
+
+def _one_plate_model(polygon, pole, angle):
+    """A plate, with one polygon, that rotates about a pole by 100 Ma."""
+    feature = pygplates.Feature()
+    feature.set_geometry(polygon)
+    feature.set_reconstruction_plate_id(1)
+    feature.set_valid_time(200.0, 0.0)
+    return gplately.PlateReconstruction(
+        pygplates.RotationModel([_rotation_feature(1, pole, angle)]),
+        static_polygons=pygplates.FeatureCollection([feature]),
+    )
+
+
+@pytest.mark.parametrize(
+    "outline, hole, lons, lats",
+    [
+        # The raster starts in a hole of the polygon, and is all within its exterior.
+        (
+            [(-60, 60), (-60, 180), (20, 180), (20, 60)],
+            [[(-30, 110), (-30, 125), (-10, 125), (-10, 110)]],
+            (115, 140),
+            (-25, -15),
+        ),
+        # The raster has a row at the pole, which is just outside the polygon.
+        ([(-60, 70), (-60, 115), (-60, 160), (-89.7, 160), (-89.7, 70)], [], (100, 130), (-90, -70)),
+    ],
+)  # fmt: skip
+def test_reconstruct_a_regional_raster_with_little_of_a_polygons_outline(
+    outline, hole, lons, lats
+):
+    """Such a polygon was taken not to be in the raster."""
+    model = _one_plate_model(pygplates.PolygonOnSphere(outline, hole), (10, 40), 35)
+    raster = _wave_raster(
+        np.arange(lons[0], lons[1] + 1.0), np.arange(lats[0], lats[1] + 1.0), model
+    )
+    whole = _in_a_global_raster(raster, model, 1.0).reconstruct(100)
+    assert np.isfinite(whole.data).sum() > 100
+    _assert_has_all_of(raster.reconstruct(100), whole)
+
+
+@pytest.mark.parametrize("dtype", [float, bool])
+@pytest.mark.parametrize(
+    "lons, lats", [((0, 1, 2), (87, 88, 89)), ((10,), (60,)), ((0, 1, 2, 3), (85,))]
+)
+def test_rotate_reference_frames_of_a_raster_with_few_nodes(lons, lats, dtype):
+    """It was an error if no node of the output was in it, which for a raster with small cells
+    is about half the time."""
+    data = np.ones((len(lats), len(lons)), dtype=dtype)
+    raster = gplately.Raster(data, lons=np.array(lons), lats=np.array(lats))
+    still = _one_plate_model(
+        pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), (90, 0), 0.0
+    )
+    numbers = []
+    for pole in ((0, 0), (20, 50), (-40, 130), (60, 200), (5, 300)):
+        for angle in (20.0, 70.0, 130.0):
+            moved = _one_plate_model(
+                pygplates.PolygonOnSphere([(0, 0), (0, 1), (1, 0)]), pole, angle
+            )
+            rotated = raster.rotate_reference_frames(
+                None,
+                100,
+                still.rotation_model,
+                moved.rotation_model,
+                non_reference_plate=1,
+            )
+            assert rotated.data.dtype == dtype
+            has_value = np.nan_to_num(rotated.data.astype(float)) == 1.0
+            numbers.append(int(has_value.sum()))
+            if numbers[-1] == 0:
+                np.testing.assert_array_equal(rotated.lons, raster.lons)
+                np.testing.assert_array_equal(rotated.lats, raster.lats)
+    assert min(numbers) == 0 and max(numbers) > 0
+
+
+@pytest.mark.parametrize("spacing", [0.1, 1.0, 5.0])
+@pytest.mark.parametrize("west", [-180.0, 0.0, 150.0])
+def test_rasterise_lines_beside_the_dateline(west, spacing):
+    """The columns on it had all the lines that are within half a degree, whatever the spacing."""
+    from gplately.grids._grids import _rasterise_at_nodes
+
+    width = 360.0 if west < 150.0 else 60.0
+    lons = west + spacing * np.arange(round(width / spacing) + 1)
+    lats = np.arange(-60.0, 61.0, 5.0)
+    distances = (0.3, -0.3, 2.0, -2.0)
+    lines = [
+        pygplates.PolylineOnSphere(
+            [(15 * index - 40, 180 + distance), (15 * index - 28, 180 + distance)]
+        )
+        for index, distance in enumerate(distances)
+    ]
+    grid = _rasterise_at_nodes(lines, range(1, 5), lons, lats, 0, int)
+    on_dateline = np.abs(np.mod(lons, 360.0) - 180.0) < 1e-6
+    assert on_dateline.any()
+    for index, distance in enumerate(distances):
+        in_line = grid[:, on_dateline] == index + 1
+        assert in_line.any(axis=0).all() == (abs(distance) < 0.5 * spacing)
+        assert in_line.any() == (abs(distance) < 0.5 * spacing)
+        assert (grid == index + 1).any()
+
+
+def test_reconstructed_regional_raster_keeps_its_longitudes(two_plate_model):
+    """Whether -180 to 180 or 0 to 360, when it hardly moves."""
+    for west, east in ((-180, -130), (180, 230), (130, 180), (105, 200)):
+        raster = _wave_raster(
+            np.arange(west, east + 1.0), np.arange(-9.0, 10), two_plate_model
+        )
+        reconstructed = raster.reconstruct(2)  # one degree
+        assert reconstructed.extent[:2] == (west + 1, east + 1)
+    raster = _wave_raster(np.arange(0.0, 41.0), np.arange(-9.0, 10), two_plate_model)
+    reconstructed = raster.reconstruct(1)
+    assert (reconstructed.lons[0], reconstructed.lons[-1]) == (0, 40)
+
+
+def test_reconstruct_booleans(two_plate_model):
+    """There is no value for none, and NaN is True: so it is False, unless given."""
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    raster = gplately.Raster(
+        np.ones((37, 73), dtype=bool), two_plate_model, lons=lons, lats=lats
+    )
+    on_plate = np.isfinite(_where_it_was(two_plate_model, lons, lats, 20)[0])
+    for fill_value, expected in ((None, on_plate), (False, on_plate), (True, True)):
+        reconstructed = raster.reconstruct(20, fill_value=fill_value)
+        assert reconstructed.data.dtype == bool
+        np.testing.assert_array_equal(reconstructed.data, expected)
+
+
+@pytest.mark.parametrize("shape", [(1, 10), (10, 1), (1, 1)])
+def test_raster_with_one_row_or_column(two_plate_model, shape):
+    """A single one is a degree wide."""
+    lons, lats = 120.0 + np.arange(shape[1]), -20.0 + np.arange(shape[0])
+    data = np.arange(1.0, np.prod(shape) + 1.0).reshape(shape)
+    raster = gplately.Raster(data, two_plate_model, lons=lons, lats=lats)
+    points = np.array([lons[-1] + 0.4, lons[-1] + 0.6]), np.array([lats[-1]] * 2)
+    for values in (
+        raster.query(*points),
+        raster.interpolate(*points),
+        raster.interp(lons=points[0], lats=points[1]),
+    ):
+        np.testing.assert_array_equal(values, [data[-1, -1], np.nan])
+    reconstructed = raster.reconstruct(10)  # 5 degrees east
+    np.testing.assert_array_equal(
+        reconstructed.query(lons + 5.0, np.full(lons.size, lats[0])), data[0]
+    )
+
+
+def test_raster_takes_arguments_by_position_as_in_gplately_2_0():
+    data = np.zeros((19, 37))
+    raster = gplately.Raster(data, None, "global", None, None, None, 10.0, "upper")
+    assert (raster.time, raster.origin) == (10.0, "upper")
+    with pytest.warns(DeprecationWarning, match="realign"):
+        gplately.Raster(data, None, "global", False)
+    with pytest.raises(ValueError, match="cannot be negative"):
+        gplately.Raster(data, time=-1)
+
+
+def test_raster_checks_its_coordinates():
+    data = np.zeros((3, 4))
+    with pytest.raises(ValueError, match="both"):
+        gplately.Raster(data, lons=[1, 2, 3, 4])
+    with pytest.raises(ValueError, match="longitudes .* in order"):
+        gplately.Raster(data, lons=[1, 3, 2, 4], lats=[1, 2, 3])
+    with pytest.raises(ValueError, match="latitudes .* in order"):
+        gplately.Raster(data, lons=[1, 2, 3, 4], lats=[1, 2, 2])
+
+
+def test_setting_data_of_another_shape_keeps_the_origin():
+    """A raster stored north first was taken to be south first."""
+    raster = gplately.Raster(np.zeros((3, 4)), extent=(0, 30, 20, 0))
+    raster.data = np.ones((5, 7))
+    assert raster.shape == (5, 7) and raster.extent == (0, 30, 20, 0)
+
+
+def test_missing_values_of_packed_data_are_not_those_of_the_unpacked(tmp_path):
+    """The file's missing value is in the units it is packed in."""
+    import netCDF4
+
+    filename = str(tmp_path / "grid.nc")
+    with netCDF4.Dataset(filename, "w") as cdf:
+        for name, size in (("lon", 3), ("lat", 2)):
+            cdf.createDimension(name, size)
+            cdf.createVariable(name, "f8", (name,))[:] = np.arange(size)
+        z = cdf.createVariable("z", "i2", ("lat", "lon"), fill_value=-100)
+        z.scale_factor = 0.1
+        z[:] = np.ma.masked_equal([[-100.0, 20.0, 30.0], [40.0, 50.0, -999.0]], -999.0)
+    expected = [[-100, 20, 30], [40, 50, np.nan]]
+    np.testing.assert_allclose(
+        np.asarray(gplately.read_netcdf_grid(filename)), expected
+    )
+    np.testing.assert_allclose(gplately.Raster(filename).data, expected)
+
+
+def test_pygmt_draws_a_region_across_the_dateline(tmp_path):
+    """It was stretched over the globe."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    lons, lats = np.arange(150.0, 211.0), np.arange(-60.0, 61.0)
+    raster = gplately.Raster(np.ones((121, 61)), lons=lons, lats=lats)
+    raster.data[:, 40:] = 2.0
+    figure = pygmt.Figure()
+    figure.basemap(region="d", projection="N180/10c", frame="+gred")  # GPlately's own
+    PygmtPlotEngine().plot_grid(figure, raster, cmap="viridis")
+    filename = str(tmp_path / "map.png")
+    figure.savefig(filename, dpi=80, crop=True)
+    picture = matplotlib.image.imread(filename)[..., :3]
+    is_drawn = np.abs(picture - (1, 0, 0)).max(axis=-1) > 0.1
+    # A sixth of the width of the map, in the middle of it, along the equator.
+    row = np.flatnonzero(is_drawn[len(is_drawn) // 2]) / is_drawn.shape[1]
+    assert row.min() == pytest.approx(5 / 12, abs=0.02)
+    assert row.max() == pytest.approx(7 / 12, abs=0.02)
+
+
+@pytest.mark.parametrize("clockwise", [True, False])
+def test_cartopy_does_not_fill_the_hole_of_a_feature(clockwise):
+    """`plot_pygplates_features()` did, if it went the same way round as the exterior."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    def box(size):
+        return [(-size, -size), (-size, size), (size, size), (size, -size)]
+
+    feature = pygplates.Feature()
+    exterior = box(60)[::-1] if clockwise else box(60)
+    feature.set_geometry(pygplates.PolygonOnSphere(exterior, [box(30)]))
+    figure = plt.figure(figsize=(4, 2), dpi=50)
+    ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+    ax.set_global()
+    CartopyPlotEngine().plot_pygplates_features(ax, feature, facecolor="red")
+    figure.canvas.draw()
+    image = np.asarray(figure.canvas.buffer_rgba())[..., :3]
+    plt.close(figure)
+    assert tuple(image[50, 100]) == (255, 255, 255)  # in the hole, at 0, 0
+    assert tuple(image[50, 125]) == (255, 0, 0)  # at 45 E
+
+
+def _plot_grid_from_netcdf(tmp_path, model, engine, filename, middle=0):
+    """A picture of a map of the globe with a grid on it, whose values from -120 to 120 are black to
+    white, and which is red where there is none: the values, NaN where it is red."""
+    import matplotlib.image
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    if engine == "pygmt":
+        pygmt = pytest.importorskip("pygmt")
+        plot = gplately.PlotTopologies(model, plot_engine=PygmtPlotEngine())
+        palette, picture = str(tmp_path / "gray.cpt"), str(tmp_path / "map.png")
+        pygmt.makecpt(cmap="gray", series=(-120, 120), output=palette)
+        figure = pygmt.Figure()
+        figure.basemap(
+            region=[middle - 180, middle + 180, -90, 90],
+            projection=f"Q{middle}/10c",
+            frame="+gred",
+        )
+        plot.plot_grid_from_netCDF(figure, filename, cmap=palette)
+        figure.savefig(picture, dpi=100, crop=True)
+        image = matplotlib.image.imread(picture)[..., :3]
+    else:
+        import cartopy.crs as ccrs
+
+        plot = gplately.PlotTopologies(model, plot_engine=CartopyPlotEngine())
+        figure = plt.figure(figsize=(4, 2), dpi=100)
+        ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree(middle))
+        ax.set_global()
+        ax.set_facecolor("red")
+        # (Without blending the edges of a grid with what is behind it.)
+        options = dict(vmin=-120, vmax=120, interpolation="nearest")
+        plot.plot_grid_from_netCDF(ax, filename, cmap="gray", **options)
+        figure.canvas.draw()
+        image = np.asarray(figure.canvas.buffer_rgba())[..., :3] / 255.0
+        plt.close(figure)
+    is_red = image[..., 0] - image[..., 1] > 0.5
+    return np.where(is_red, np.nan, 240.0 * image[..., 1] - 120.0)
+
+
+@pytest.mark.parametrize("engine", ["cartopy", "pygmt"])
+@pytest.mark.parametrize(
+    "lons",
+    [
+        np.arange(-180.0, 181.0, 5.0),
+        np.arange(0.0, 361.0, 5.0),
+        np.arange(-177.5, 180.0, 5.0),
+        np.arange(150.0, 211.0, 5.0),
+        np.r_[0.0:360.0:5],
+    ],
+)
+def test_plot_grid_from_netcdf(tmp_path, two_plate_model, lons, engine):
+    """Global grids with their first column again at the end were an error."""
+    filename = _write_wave(tmp_path / "grid.nc", lons, np.arange(-90.0, 91.0, 5.0))
+    is_region = lons[-1] - lons[0] < 300.0
+    for middle in (0, 180):
+        if engine == "pygmt" and middle == (0 if is_region else 180):
+            continue  # GMT misplaces some of them on such a map
+        values = _plot_grid_from_netcdf(
+            tmp_path, two_plate_model, engine, filename, middle
+        )
+        height, width = values.shape
+        lon = (np.arange(width) + 0.5) * 360.0 / width + middle - 180.0
+        lat = 90.0 - (np.arange(height) + 0.5) * 180.0 / height
+        # (Not at the edge of the map, where its frame is.)
+        values, lon, lat = values[5:-5, 5:-5], lon[5:-5], lat[5:-5]
+        # Each is that of a node no more than a cell and a half away.
+        assert np.nanmax(np.abs(values - _wave(*np.meshgrid(lon, lat)))) < 14.0
+        from_180 = np.abs(np.mod(lon, 360.0) - 180.0)
+        assert np.isfinite(values[:, from_180 < (27.0 if is_region else 181.0)]).all()
+        assert np.isnan(values[:, from_180 > (38.0 if is_region else 181.0)]).all()
+
+
+@pytest.mark.parametrize("engine", ["cartopy", "pygmt"])
+def test_plot_grid_from_netcdf_with_no_coordinates(tmp_path, two_plate_model, engine):
+    """It was stretched over the globe."""
+    import xarray as xr
+
+    values = _wave(*np.meshgrid(np.arange(100.0, 161.0), np.arange(-40.0, 41.0)))
+    data_arrays = {
+        "none": xr.DataArray(values, dims=("lat", "lon"), name="z"),
+        "of other names": xr.DataArray(
+            values, {"yc": np.arange(81.0), "xc": np.arange(61.0)}, ("yc", "xc"), "z"
+        ),
+        "only one": xr.DataArray(
+            values, {"lat": np.arange(-40.0, 41.0)}, ("lat", "lon"), "z"
+        ),
+    }
+    for name, data_array in data_arrays.items():
+        filename = str(tmp_path / f"{name}.nc")
+        data_array.to_netcdf(filename)
+        with pytest.raises(
+            ValueError, match="Cannot find the longitudes and latitudes"
+        ):
+            _plot_grid_from_netcdf(tmp_path, two_plate_model, engine, filename)
+    filename = str(tmp_path / "three dimensions.nc")
+    xr.DataArray(
+        values[np.newaxis],
+        {"time": [0.0], "lat": np.arange(-40.0, 41.0), "lon": np.arange(100.0, 161.0)},
+        ("time", "lat", "lon"),
+        "z",
+    ).to_netcdf(filename)
+    with pytest.raises(ValueError, match="two-dimensional"):
+        _plot_grid_from_netcdf(tmp_path, two_plate_model, engine, filename)
+
+
+@pytest.mark.parametrize(
+    "lons, num_columns",
+    [
+        (np.arange(0.0, 361.0), 361),
+        (np.arange(0.0, 360.0), 361),
+        (np.arange(360.0, -1.0, -1.0), 361),
+        (np.arange(-300.0, 61.0), 361),
+        (np.arange(0.5, 360.0), 360),
+        (np.arange(0.0, 360.01, 0.1).astype(np.float32), 3601),
+        (np.arange(-180.0, 181.0), 361),
+        (np.arange(-180.0, 180.0), 361),
+        # With a column more at the start. (Cartopy resamples those that stick out by over half a
+        # degree.)
+        (np.arange(0.9, 360.0), None),
+        (0.15 + 0.25 * np.arange(1440), 1441),
+        (np.arange(4.5, 360.0, 5.0), None),
+        # As they are: evenly spaced, but not once they are moved round. (Cartopy resamples it.)
+        (np.arange(0.0, 360.0, 0.7), None),
+    ],
+)
+def test_cartopy_draws_global_rasters_as_they_are(lons, num_columns):
+    """One on 0 to 360 was resampled to 750 rows, on a map of the same projection."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lats = np.arange(-89.5, 90.0)
+    raster = _wave_raster(lons, lats)
+    alpha = np.broadcast_to(np.mod(raster.lons, 360.0) / 360.0, raster.shape)
+    for options in ({}, dict(shading=True), dict(alpha=alpha)):
+        figure = plt.figure(figsize=(4, 2), dpi=100)
+        ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+        ax.set_facecolor("red")
+        image = CartopyPlotEngine().plot_grid(
+            ax, raster, projection=ccrs.PlateCarree(), cmap="gray", **options
+        )
+        if num_columns is not None:
+            assert image.get_array().shape[:2] == (180, num_columns)
+            if "alpha" in options:  # in the order of the columns drawn
+                west, east = image.get_extent()[:2]
+                drawn = west + (np.arange(num_columns) + 0.5) * (
+                    (east - west) / num_columns
+                )
+                turns = np.mod(image.get_alpha()[0] - drawn / 360.0 + 0.5, 1.0) - 0.5
+                np.testing.assert_allclose(turns, 0.0, atol=1e-5)
+        np.testing.assert_allclose(ax.get_extent(), (-180.0, 180.0, -90.0, 90.0))
+        figure.canvas.draw()
+        picture = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(int)
+        plt.close(figure)
+        if "shading" not in options:
+            # Raster.plot() draws the same.
+            figure = plt.figure(figsize=(4, 2), dpi=100)
+            ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+            other = raster.plot(ax, cmap="gray", **options)
+            np.testing.assert_array_equal(other.get_array(), image.get_array())
+            np.testing.assert_array_equal(other.get_alpha(), image.get_alpha())
+            assert other.get_extent() == image.get_extent()
+            plt.close(figure)
+        if options:
+            continue
+        # Brightest where the field is highest. (Not at the edges, where the frame of the map is.)
+        lon = ((np.arange(400) + 0.5) * 0.9 - 180.0)[4:-4]
+        row = picture[100, 4:-4]
+        assert np.max(row[:, 0] - row[:, 1]) < 10
+        peak = lon[row[:, 1] == row[:, 1].max()].mean()
+        assert peak == pytest.approx(
+            np.degrees(0.5), abs=3.0 if len(lons) < 100 else 1.0
+        )
+
+
+@pytest.mark.parametrize("middle", [0, 180])
+@pytest.mark.parametrize("spacing", [1.0, 5.0])
+def test_cartopy_draws_all_of_the_globe(middle, spacing):
+    """Up to half a cell of it was left out at 180 degrees, whichever longitude the first column of
+    a global raster is on."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    offsets = (0.0, 0.4, 0.6, 0.9)
+    figure, axes = plt.subplots(
+        *(len(offsets), 3),
+        figsize=(12, 8),
+        dpi=100,
+        gridspec_kw=dict(left=0, right=1, bottom=0, top=1, wspace=0, hspace=0),
+        subplot_kw=dict(projection=ccrs.PlateCarree(middle)),
+    )
+    for offset, row in zip(offsets, axes):
+        for first, ax in zip((-180.0, 0.0, 97.0), row):
+            lons = first + spacing * (offset + np.arange(360 / spacing))
+            raster = _wave_raster(lons, np.arange(-90.0, 91.0, spacing))
+            ax.set_global()
+            ax.set_facecolor("red")
+            ax.spines["geo"].set_visible(False)
+            with warnings.catch_warnings():
+                # (That it does not resample this one, when it does not.)
+                warnings.filterwarnings("ignore", message="ignoring regrid_shape")
+                CartopyPlotEngine().plot_grid(
+                    ax, raster, ccrs.PlateCarree(), cmap="gray", regrid_shape=200
+                )
+    figure.canvas.draw()
+    picture = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(int)
+    plt.close(figure)
+    is_red = picture[..., 0] - picture[..., 1] > 30
+    # (Where one map is next to another there can be a pixel of both.)
+    maps = is_red.reshape(len(offsets), 200, 3, 400)[:, 2:-2, :, 2:-2]
+    assert not maps.any(), np.argwhere(maps.any(axis=(1, 3)))
+
+
+@pytest.mark.parametrize(
+    "lons", [np.r_[0.0:51.0:5, 310.0:361.0:5], np.arange(73) * 5.0]
+)
+def test_cartopy_shades_with_a_data_array(lons):
+    """Whose rows and columns can be in another order than those of the raster."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    import xarray as xr
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lats = np.arange(-40.0, 41.0, 5.0)
+    raster = _wave_raster(lons, lats)
+
+    def slope(some_lons):
+        return 1000.0 * np.sin(np.radians(3.0 * np.add.outer(lats, some_lons)))
+
+    shading = xr.DataArray(slope(lons), {"lat": lats, "lon": lons}, ("lat", "lon"))
+    pictures = []
+    for value in (slope(raster.lons), shading, shading.T):
+        for in_dict in (False, True):
+            figure = plt.figure()
+            ax = figure.add_subplot(projection=ccrs.Robinson())
+            options = dict(intensity=value, scale=10.0) if in_dict else value
+            image = CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), shading=options
+            )
+            pictures.append(np.ma.filled(image.get_array(), 0.0))
+            plt.close(figure)
+    for picture in pictures[1:]:
+        np.testing.assert_allclose(picture, pictures[0], atol=1e-6)
+
+
+_EQUAL_AREAS = np.degrees(np.arcsin(np.linspace(-1.0, 1.0, 61)))
+_FINER_AT_GREENWICH = np.r_[0.0:20.0:0.5, 20.0:340.0:5, 340.0:360.0:0.5]
+
+
+@pytest.mark.parametrize("how", ["plot_grid", "plot", "pygmt"])
+@pytest.mark.parametrize(
+    "lons, lats",
+    [
+        (np.arange(0.0, 360.0, 5.0), _EQUAL_AREAS),
+        (np.arange(-180.0, 180.0, 5.0), _EQUAL_AREAS[::-1]),
+        (_FINER_AT_GREENWICH, np.arange(-90.0, 91.0, 5.0)),
+        (_FINER_AT_GREENWICH, _EQUAL_AREAS),
+        # Gaussian: as good as evenly spaced, but for a strip at the poles that was left out.
+        (
+            np.arange(0.0, 360.0, 3.75),
+            np.degrees(np.arcsin(np.polynomial.legendre.leggauss(48)[0])),
+        ),
+        # A region.
+        (
+            100.0 + 50.0 * np.linspace(0.0, 1.0, 30) ** 1.5,
+            -40.0 + 60.0 * np.linspace(0.0, 1.0, 25) ** 1.5,
+        ),
+        (
+            100.0 + 50.0 * np.linspace(1.0, 0.0, 30) ** 1.5,
+            -40.0 + 60.0 * np.linspace(1.0, 0.0, 25) ** 1.5,
+        ),
+    ],
+)
+def test_unevenly_spaced_rasters_are_drawn_where_they_are(tmp_path, lons, lats, how):
+    """They were drawn as if evenly spaced."""
+    import cartopy.crs as ccrs
+    import matplotlib.image
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    raster = _wave_raster(lons, lats)
+    if how == "pygmt":
+        pygmt = pytest.importorskip("pygmt")
+        palette, picture = str(tmp_path / "gray.cpt"), str(tmp_path / "map.png")
+        with pygmt.config(COLOR_NAN="red"):
+            pygmt.makecpt(cmap="gray", series=(-120, 120), output=palette)
+        figure = pygmt.Figure()
+        figure.basemap(region="d", projection="Q0/18c", frame="+gred")
+        PygmtPlotEngine().plot_grid(figure, raster, cmap=palette)
+        figure.savefig(picture, dpi=100, crop=True)
+        image = matplotlib.image.imread(picture)[..., :3]
+    else:
+        figure = plt.figure(figsize=(7.2, 3.6), dpi=100)
+        ax = figure.add_axes((0, 0, 1, 1), projection=ccrs.PlateCarree())
+        ax.set_global()
+        ax.set_facecolor("red")
+        options = dict(cmap="gray", vmin=-120, vmax=120, interpolation="nearest")
+        if how == "plot":
+            raster.plot(ax, **options)
+        else:
+            CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), **options
+            )
+        figure.canvas.draw()
+        image = np.asarray(figure.canvas.buffer_rgba())[..., :3] / 255.0
+        plt.close(figure)
+    height, width = image.shape[:2]
+    lon = (np.arange(width) + 0.5) * 360.0 / width - 180.0
+    lat = 90.0 - (np.arange(height) + 0.5) * 180.0 / height
+    # (Not at the edge of the map, where its frame is.)
+    image, lon, lat = image[4:-4, 4:-4], lon[4:-4], lat[4:-4]
+    to_lons = np.abs(np.mod(np.subtract.outer(lon, lons) + 180.0, 360.0) - 180.0)
+    to_lats = np.abs(np.subtract.outer(lat, lats))
+    # Each pixel is that of the nearest node (unless it is as good as half way between two).
+    expected = raster.data[np.ix_(to_lats.argmin(axis=1), to_lons.argmin(axis=1))]
+    is_clear = np.logical_and.outer(
+        *(
+            np.subtract(*np.sort(distances, axis=1)[:, 1::-1].T) > 1.0
+            for distances in (to_lats, to_lons)
+        )
+    )
+    is_in = np.full(expected.shape, True)
+    if np.ptp(lons) < 300.0:
+        # (Out to the edges of its cells, but for a pixel.)
+        south, west = (
+            coords.min() - 0.5 * np.abs(np.diff(np.sort(coords)))[0] + 0.6
+            for coords in (lats, lons)
+        )
+        north, east = (
+            coords.max() + 0.5 * np.abs(np.diff(np.sort(coords)))[-1] - 0.6
+            for coords in (lats, lons)
+        )
+        lon = west + np.mod(lon - west, 360.0)
+        is_in = np.logical_and.outer((lat > south) & (lat < north), lon < east)
+    is_red = image[..., 0] - image[..., 1] > 0.3
+    assert not is_red[is_in].any()
+    different = np.abs(240.0 * image[..., 1] - 120.0 - expected)
+    assert (is_clear & is_in).mean() > (0.01 if np.ptp(lons) < 300.0 else 0.3)
+    assert (different[is_clear & is_in] < 3.0).all()
+
+
+@pytest.mark.parametrize("how", ["plot", "plot_grid", "array"])
+def test_transparency_of_a_raster_with_north_first(how):
+    """Cartopy turns over such an image if it resamples it, but not its transparency."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lons, lats = np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0)
+    alpha = np.broadcast_to((90.0 + lats[:, None]) / 180.0, (len(lats), len(lons)))
+    for projection in (ccrs.PlateCarree(), ccrs.Robinson()):
+        pictures = []
+        for step in (1, -1):
+            raster = _wave_raster(lons, lats[::step])
+            figure = plt.figure()
+            ax = figure.add_subplot(projection=projection)
+            ax.set_global()
+            if how == "plot":
+                raster.plot(ax, alpha=alpha[::step])
+            else:
+                options = dict(projection=ccrs.PlateCarree(), alpha=alpha[::step])
+                if how == "array":
+                    options["origin"] = raster.origin
+                    raster = raster.data
+                CartopyPlotEngine().plot_grid(ax, raster, **options)
+            figure.canvas.draw()
+            pictures.append(np.asarray(figure.canvas.buffer_rgba()) / 255.0)
+            plt.close(figure)
+        # (But for pixels between two rows.)
+        differs = np.abs(pictures[0] - pictures[1]).max(axis=-1) > 0.02
+        assert differs.mean() < 0.02
+
+
+def test_images_across_180_degrees_are_centred_for_cartopy():
+    """It wraps each cell of them otherwise, and takes minutes for many. The map does not zoom in."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+    from gplately.plot._raster_image import _centred_on_image
+
+    extent = (150.0, 210.0, -40.0, 20.0)
+    raster = _wave_raster(np.arange(151.0, 210.0, 2.0), np.arange(-39.0, 20.0, 2.0))
+    for projection in (
+        ccrs.PlateCarree(),
+        ccrs.PlateCarree(central_longitude=180),
+        ccrs.Robinson(),
+        ccrs.SouthPolarStereo(),
+    ):
+        figure = plt.figure()
+        ax = figure.add_subplot(projection=projection)
+        ax.set_global()
+        limits = ax.get_extent()
+        # As Cartopy draws it itself.
+        as_it_is = ax.imshow(
+            raster.data, extent=extent, origin="lower", transform=ccrs.PlateCarree()
+        ).get_array()
+        transform, new_extent = _centred_on_image(ax, ccrs.PlateCarree(), extent)
+        assert -180.0 <= new_extent[0] < new_extent[1] <= 180.0
+        assert transform != ccrs.PlateCarree() and transform != projection
+        for image in (
+            raster.plot(ax),
+            CartopyPlotEngine().plot_grid(ax, raster, projection=ccrs.PlateCarree()),
+            CartopyPlotEngine().plot_grid(
+                ax, raster.data, ccrs.PlateCarree(), extent=(151, 209, -39, 19)
+            ),
+        ):
+            is_there = ~np.ma.getmaskarray(as_it_is)
+            differs = np.ma.getmaskarray(image.get_array()) == is_there
+            assert is_there.any() and differs.mean() < 1e-3
+            differs |= is_there & (image.get_array().filled(0) != as_it_is.filled(0))
+            assert differs.mean() < 0.01 * is_there.mean()
+            assert ax.get_extent() == limits
+        plt.close(figure)
+        # One that does not go past 180 is left as it is, and one that goes past on both sides
+        # (since it goes all the way round), and one of another projection.
+        for args in (
+            (ccrs.PlateCarree(), (100.0, 180.0, -40.0, 20.0)),
+            (ccrs.PlateCarree(), (-182.5, 182.5, -40.0, 20.0)),
+            (ccrs.Mercator(), extent),
+        ):
+            assert _centred_on_image(ax, *args) == args
+        # Nor one that goes less than half a degree past it, if Cartopy draws it as it is.
+        args = (ccrs.PlateCarree(), (100.0, 180.4, -40.0, 20.0))
+        is_drawn_as_it_is = projection == ccrs.PlateCarree()
+        assert (_centred_on_image(ax, *args) == args) == is_drawn_as_it_is
+
+
+def test_evenly_spaced_nodes():
+    from gplately.plot._raster_image import evenly_spaced_nodes
+
+    for coords, is_longitude in (
+        (np.arange(-180.0, 181.0, 5.0), True),
+        (np.arange(360.0, -1.0, -5.0), True),
+        (np.arange(-87.5, 90.0, 5.0), False),
+        (np.arange(-90.0, 91.0, 5.0), False),
+        (np.arange(20.0, 50.0), False),
+        (np.array([10.0]), False),
+        (np.array([10.0, 20.0]), True),
+    ):
+        index, nodes = evenly_spaced_nodes(coords, is_longitude)
+        assert index is None
+        np.testing.assert_array_equal(nodes, coords)
+    # All the way round, with the first again at the end.
+    index, nodes = evenly_spaced_nodes(_FINER_AT_GREENWICH, True)
+    np.testing.assert_allclose((nodes[0], nodes[-1]), (-0.25, 359.75))
+    assert index[0] == index[-1] == 0
+    np.testing.assert_allclose(np.diff(nodes), nodes[1] - nodes[0])
+    np.testing.assert_array_equal(np.unique(index), np.arange(len(_FINER_AT_GREENWICH)))
+    # Out to the poles, and in the same order.
+    for lats in (_EQUAL_AREAS, _EQUAL_AREAS[::-1]):
+        index, nodes = evenly_spaced_nodes(lats, False)
+        np.testing.assert_allclose((nodes[0], nodes[-1]), lats[[0, -1]])
+        assert np.abs(lats[index] - nodes).max() < 0.51 * np.diff(_EQUAL_AREAS).max()
+    # From edge to edge, but no more than are worth it if some are very narrow.
+    index, nodes = evenly_spaced_nodes(np.array([10.0, 10.0001, 20.0, 40.0]), False)
+    assert len(nodes) == 4001 and nodes[0] == 9.99995 and nodes[-1] == 50.0
+
+
+def test_transparency_and_shading_of_an_unevenly_spaced_raster():
+    """They are arrays of its rows and columns."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    lons = np.arange(-180.0, 181.0)  # (Cartopy resamples wider cells)
+    raster = _wave_raster(lons, _EQUAL_AREAS)
+    alpha = np.broadcast_to((90.0 + _EQUAL_AREAS[:, None]) / 180.0, raster.shape)
+    for how in ("plot_grid", "plot"):
+        figure = plt.figure()
+        ax = figure.add_subplot(projection=ccrs.PlateCarree())
+        if how == "plot":
+            image = raster.plot(ax, alpha=alpha)
+        else:
+            image = CartopyPlotEngine().plot_grid(
+                ax, raster, projection=ccrs.PlateCarree(), alpha=alpha
+            )
+        drawn, south, north = image.get_alpha(), *image.get_extent()[2:]
+        assert drawn.shape == image.get_array().shape[:2]
+        half = 0.5 * (north - south) / len(drawn)
+        lats = np.linspace(south + half, north - half, len(drawn))
+        # Each is that of the nearest row.
+        nearest = np.abs(np.subtract.outer(lats, _EQUAL_AREAS))
+        from_middle = np.abs(180.0 * drawn[:, 0] - 90.0 - lats)
+        np.testing.assert_allclose(from_middle, nearest.min(axis=1), atol=1e-6)
+        # And it is drawn: white, on black.
+        image.set(cmap="gray", clim=(-1001.0, -1000.0))
+        ax.set_facecolor("black")
+        ax.spines[:].set_visible(False)
+        figure.canvas.draw()
+        inside = ax.get_window_extent()
+        picture = np.asarray(figure.canvas.buffer_rgba())[::-1, :, 0] / 255.0
+        rows = np.linspace(inside.y0, inside.y1, 9)[1:-1]
+        seen = picture[rows.astype(int), int(0.5 * (inside.x0 + inside.x1))]
+        np.testing.assert_allclose(seen, np.linspace(0, 1, 9)[1:-1], atol=0.03)
+        plt.close(figure)
+    # One colour, on slopes in the north and on the flat in the south.
+    slope = 1000.0 * np.sin(np.radians(6.0 * lons)) * (_EQUAL_AREAS[:, None] > 0.0)
+    raster = gplately.Raster(np.ones(raster.shape), lons=lons, lats=_EQUAL_AREAS)
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    image = CartopyPlotEngine().plot_grid(
+        ax, raster, projection=ccrs.PlateCarree(), shading=slope
+    )
+    differs = np.ptp(np.asarray(image.get_array()), axis=1).max(axis=-1) > 1e-3
+    lats = np.linspace(*image.get_extent()[2:], len(differs))
+    plt.close(figure)
+    # (The slope at the last row on the flat is that from it to the next.)
+    assert differs[lats > 3.0].all() and not differs[lats < -5.0].any()
+
+
+def test_pygmt_shades_an_unevenly_spaced_raster(tmp_path):
+    """With shading on its own rows, which were taken to be evenly spaced too."""
+    pygmt = pytest.importorskip("pygmt")
+    import matplotlib.image
+    from gplately.plot.pygmt_plot import PygmtPlotEngine
+
+    lons = np.arange(0.0, 360.0, 5.0)
+    raster = gplately.Raster(np.ones((61, 72)), lons=lons, lats=_EQUAL_AREAS)
+    raster.data[0] = 2.0
+    # Slopes to the north of 40 degrees, where row 50 of 61 is. (60, if they were evenly spaced.)
+    slope = 1000.0 * np.sin(np.radians(6.0 * lons)) * (_EQUAL_AREAS[:, None] > 40.0)
+    shading = gplately.Raster(slope, lons=lons, lats=_EQUAL_AREAS).to_data_array()
+    figure = pygmt.Figure()
+    figure.basemap(region="d", projection="Q0/12c", frame="+gred")
+    PygmtPlotEngine().plot_grid(figure, raster, cmap="viridis", shading=shading)
+    picture = str(tmp_path / "map.png")
+    figure.savefig(picture, dpi=80, crop=True)
+    image = matplotlib.image.imread(picture)[4:-4, 4:-4, :3]
+    differs = np.ptp(image, axis=1).max(axis=-1) > 0.05
+    lat = np.linspace(87.0, -87.0, len(differs))
+    assert differs[(lat > 45.0) & (lat < 80.0)].mean() > 0.9
+    assert not differs[(lat < 35.0) & (lat > -70.0)].any()
+
+
+def test_cartopy_draws_an_array_where_its_extent_says():
+    """Its nodes, which go from one to the other: the image is half a cell more."""
+    import cartopy.crs as ccrs
+    import matplotlib.pyplot as plt
+    from gplately.plot.cartopy_plot import CartopyPlotEngine
+
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    data = _wave(
+        *np.meshgrid(np.arange(10.0, 51.0, 10.0), np.arange(-20.0, 21.0, 10.0))
+    )
+    image = CartopyPlotEngine().plot_grid(ax, data, extent=(10, 50, -20, 20))
+    np.testing.assert_allclose(image.get_extent(), (5.0, 55.0, -25.0, 25.0))
+    plt.close(figure)

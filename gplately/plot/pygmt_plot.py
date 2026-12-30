@@ -24,6 +24,7 @@ import pygplates
 from ..grids import sample_grid
 from ..raster import Raster
 from ..geometry import geographic_circle
+from ._raster_image import evenly_spaced
 from .plot_engine import PlotEngine
 from ..utils.io_utils import to_geographic_data_array, load_data_array_from_netcdf
 
@@ -321,6 +322,7 @@ class PygmtPlotEngine(PlotEngine):
 
         # we need to convert the grid data to xarray.DataArray for pygmt.grdimage().
         if isinstance(grid, Raster):
+            grid = evenly_spaced(grid)
             data = xr.DataArray(
                 data=grid.data,
                 dims=["lat", "lon"],
@@ -355,6 +357,13 @@ class PygmtPlotEngine(PlotEngine):
                 assert (
                     pygmt is not None
                 ), "PyGMT must be available to use PygmtPlotEngine."
+                shading_raster = Raster(shading)
+                even_shading = evenly_spaced(shading_raster)
+                if even_shading is not shading_raster:
+                    # (Interpolated, so that its slopes are.)
+                    shading = shading_raster.resize(
+                        *even_shading.shape[::-1], method="linear"
+                    ).to_data_array()
                 shading = pygmt.grdgradient(grid=shading, radiance=[315, 45])
                 shading = to_geographic_data_array(shading)
                 if shading.shape != data.shape or not all(
@@ -368,7 +377,12 @@ class PygmtPlotEngine(PlotEngine):
                         lat=lat_coords.values,
                         lon=lon_coords.values,
                         grid=shading.data,
-                        extent=extent,
+                        # (Its own, which need not be that of the data.)
+                        extent=tuple(
+                            float(shading.coords[name][end])
+                            for name in ("lon", "lat")
+                            for end in (0, -1)
+                        ),
                     )
                     shading = xr.DataArray(
                         data=resampled,

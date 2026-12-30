@@ -29,6 +29,7 @@ from shapely.geometry import Point as _Point
 from shapely.geometry import Polygon as _Polygon
 from shapely.geometry.base import BaseGeometry as _BaseGeometry
 from shapely.geometry.base import BaseMultipartGeometry as _BaseMultipartGeometry
+from shapely.geometry.polygon import orient as _orient
 
 from pygplates import (
     GeometryOnSphere as _GeometryOnSphere,
@@ -153,7 +154,7 @@ def pygplates_to_shapely(
     validate : bool, default: False
         Attempt to ensure output geometry is valid by applying a buffer of 0.
     force_ccw : bool, default: False
-        Ensure the coordinates of the output geometry are counter-clockwise(only applies to polygons).
+        Ensure the coordinates of the output geometry are counter-clockwise (only applies to polygons), and those of its holes clockwise.
     explode : bool, default: False
         Convert multi-part output geometries to multiple single-part geometries.
 
@@ -243,18 +244,27 @@ def pygplates_to_shapely(
             output_geoms.append(tmp)
             output_type = _MultiLineString
         elif isinstance(i, pygplates.DateLineWrapper.LatLonPolygon):
-            tmp = np.array([j.to_lat_lon()[::-1] for j in i.get_exterior_points()])
-            # Clip near the dateline.
-            tmp[:, 0] = np.clip(
-                tmp[:, 0],
-                central_meridian - (180 - dateline_clip_threshold),
-                central_meridian + (180 - dateline_clip_threshold),
-            )
+            # Its exterior and then its holes.
+            rings = []
+            for points in (
+                i.get_exterior_points(),
+                *(
+                    i.get_interior_points(ring_index)
+                    for ring_index in range(i.get_number_of_interior_rings())
+                ),
+            ):
+                ring = np.array([j.to_lat_lon()[::-1] for j in points])
+                # Clip near the dateline.
+                ring[:, 0] = np.clip(
+                    ring[:, 0],
+                    central_meridian - (180 - dateline_clip_threshold),
+                    central_meridian + (180 - dateline_clip_threshold),
+                )
+                rings.append(ring)
             # tmp[:,1] = np.clip(tmp[:,1], -89, 89) # clip polygons near poles
-            tmp = _Polygon(tmp)
-            if force_ccw and tmp.exterior is not None and not tmp.exterior.is_ccw:
-                tmp = _Polygon(list(tmp.exterior.coords)[::-1])
-                # tmp.exterior.coords = list(tmp.exterior.coords)[::-1]
+            tmp = _Polygon(rings[0], rings[1:])
+            if force_ccw:
+                tmp = _ensure_ccw(tmp)
             if validate:
                 tmp = tmp.buffer(0.0)
             # this is for pole-clipped polygons turned into MultiPolygons
@@ -386,7 +396,7 @@ def wrap_geometries(
     validate : bool, default: False
         Attempt to ensure output geometry is valid by applying a buffer of 0.
     force_ccw : bool, default: False
-        Ensure the coordinates of the output geometry are counter-clockwise(only applies to polygons).
+        Ensure the coordinates of the output geometry are counter-clockwise (only applies to polygons), and those of its holes clockwise.
     explode : bool, default: False
         Convert multi-part output geometries to multiple single-part geometries.
 
@@ -582,10 +592,8 @@ def _contains_pygplates_geometries(i):
 
 
 def _ensure_ccw(geometry):
-    if (
-        isinstance(geometry, _Polygon)
-        and geometry.exterior is not None
-        and not geometry.exterior.is_ccw
-    ):
-        return _Polygon(list(geometry.exterior.coords)[::-1])
+    """A polygon with its exterior counter-clockwise, and its holes clockwise: Matplotlib fills
+    those that go the same way as the exterior."""
+    if isinstance(geometry, _Polygon) and not geometry.is_empty:
+        return _orient(geometry, 1.0)
     return geometry
