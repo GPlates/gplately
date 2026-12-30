@@ -1,4 +1,9 @@
 import logging
+import os
+
+# Draw without windows, before anything imports Matplotlib. (On Windows it would use Tk, which now and
+# then does not start in CI.)
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import pygplates
