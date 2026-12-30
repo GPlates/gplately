@@ -279,9 +279,7 @@ def test_upper_origin_raster_reconstruction():
     print("Saved age_grid_raster_upper_origin_50_ma.nc")
 
 
-def test_raster_reconstruction(
-    use_spatial_tree: bool = False, use_old_implementation: bool = False
-):
+def test_raster_reconstruction(use_spatial_tree: bool = False):
     anchor_pid = 0
     from gplately.auxiliary import get_gplot
 
@@ -316,7 +314,6 @@ def test_raster_reconstruction(
         fill_value="white",
         anchor_plate_id=anchor_pid,
         use_spatial_tree=use_spatial_tree,
-        use_old_implementation=use_old_implementation,
     )
 
     # plot 50 Ma
@@ -332,7 +329,6 @@ def test_raster_reconstruction(
         fill_value="white",
         anchor_plate_id=anchor_pid,
         use_spatial_tree=use_spatial_tree,
-        use_old_implementation=use_old_implementation,
     )
     # plot 200 Ma
     ax_3 = fig.add_subplot(223, projection=ccrs.PlateCarree())
@@ -348,7 +344,6 @@ def test_raster_reconstruction(
         fill_value="white",
         anchor_plate_id=anchor_pid,
         use_spatial_tree=use_spatial_tree,
-        use_old_implementation=use_old_implementation,
     )
 
     gplot = get_gplot(

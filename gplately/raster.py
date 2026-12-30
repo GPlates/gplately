@@ -766,7 +766,6 @@ class Raster(object):
         inplace=False,
         return_array: Literal[False] = False,
         use_spatial_tree: bool = False,
-        use_old_implementation: bool = False,
     ) -> "Raster": ...
 
     @overload
@@ -781,7 +780,6 @@ class Raster(object):
         inplace=False,
         return_array: Literal[True],
         use_spatial_tree: bool = False,
-        use_old_implementation: bool = False,
     ) -> np.ndarray: ...
 
     def reconstruct(
@@ -795,7 +793,6 @@ class Raster(object):
         inplace=False,
         return_array=False,
         use_spatial_tree: bool = False,
-        use_old_implementation: bool = False,
     ) -> Union["Raster", np.ndarray]:
         """Reconstruct the raster from its current time to a new time.
 
@@ -813,8 +810,7 @@ class Raster(object):
             will be used, but alternatively any valid argument to
             ``pygplates.FeaturesFunctionArgument`` can be specified here.
         threads : int or "all", default 1
-            Number of threads to use, with `use_spatial_tree` or `use_old_implementation`. (There is
-            no use for them otherwise.)
+            Number of threads to use, with `use_spatial_tree`. (There is no use for them otherwise.)
         anchor_plate_id : int, optional
             ID of the anchored plate. By default, reconstructions are made with respect to
             the anchor plate ID specified in the :class:`PlateReconstruction` object.
@@ -828,12 +824,6 @@ class Raster(object):
             current time with its plate, and takes the value of the node nearest to there. If
             ``True``, it takes the value of the raster's node that is nearest to it once they
             have all moved to the new time, which can be one on another plate.
-        use_old_implementation : bool, default False
-            Use :func:`gplately.grids.reconstruct_grid`. It differs in that it keeps the extent of
-            a regional raster, so whatever moves out of that is lost; and, if `anchor_plate_id`
-            is given, in taking a raster at a past time to be in that plate's frame already. For
-            a global raster it is otherwise the same as `use_spatial_tree`. Kept for now, in case
-            it is needed.
 
         Returns
         -------
@@ -880,112 +870,54 @@ class Raster(object):
             partitioning_features is not None
         ), "Partitioning features, such as static polygons, are required! They can be provided either in the PlateReconstruction object or as an argument to this function."
 
-        # Flag to roll back to the old implementation quickly if needed.
-        # Keep this flag here for a while until the dust settles. -- MC 2026-07-20
-        if not use_old_implementation:
-            rotation_model = None  # if this is None, the default rotation model in self.plate_reconstruction.rotation_model will be used
-            if anchor_plate_id is not None:
-                # the self._get_rotation_model_with_a_different_default_anchor_plate_id() returns None if the anchor_plate_id is the same as the default anchor plate ID in the current rotation model
-                # but it doesn't matter for the function call self._reconstruct_raster() because it will use the default rotation model in self.plate_reconstruction.rotation_model if rotation_model is None
-                rotation_model = (
-                    self._get_rotation_model_with_a_different_default_anchor_plate_id(
-                        anchor_plate_id
-                    )
+        rotation_model = None  # if this is None, the default rotation model in self.plate_reconstruction.rotation_model will be used
+        if anchor_plate_id is not None:
+            # the self._get_rotation_model_with_a_different_default_anchor_plate_id() returns None if the anchor_plate_id is the same as the default anchor plate ID in the current rotation model
+            # but it doesn't matter for the function call self._reconstruct_raster() because it will use the default rotation model in self.plate_reconstruction.rotation_model if rotation_model is None
+            rotation_model = (
+                self._get_rotation_model_with_a_different_default_anchor_plate_id(
+                    anchor_plate_id
                 )
-            _parsed_fill_value = self._parse_fill_value(fill_value)
-            _reconstructed_raster = self._reconstruct_impl(
-                to_time=to_time_f,
-                rotation_model=rotation_model,
-                partitioning_features=partitioning_features,
-                threads=threads,
-                fill_value=_parsed_fill_value,
-                use_spatial_tree=use_spatial_tree,
             )
+        _parsed_fill_value = self._parse_fill_value(fill_value)
+        _reconstructed_raster = self._reconstruct_impl(
+            to_time=to_time_f,
+            rotation_model=rotation_model,
+            partitioning_features=partitioning_features,
+            threads=threads,
+            fill_value=_parsed_fill_value,
+            use_spatial_tree=use_spatial_tree,
+        )
 
-            if inplace:
-                # (With its coordinates: a regional raster moves.)
-                self._data = _reconstructed_raster.data
-                self._lons = _reconstructed_raster.lons
-                self._lats = _reconstructed_raster.lats
-                self._invalidate_spatial_cache()
-                self._time = to_time_f
-                self.fill_value = _parsed_fill_value
-                if rotation_model is not None:
-                    # (In a copy: other objects may be using the same plate reconstruction.)
-                    self._plate_reconstruction = copy.copy(self.plate_reconstruction)
-                    self.plate_reconstruction.rotation_model = rotation_model
-                if return_array:
-                    return self.data
-                return self
-            else:
-                if return_array:
-                    if not (
-                        np.array_equal(_reconstructed_raster.lons, self.lons)
-                        and np.array_equal(_reconstructed_raster.lats, self.lats)
-                    ):
-                        warnings.warn(
-                            f"The array returned covers {_reconstructed_raster.extent}, and not {self.extent}, since a regional raster moves. "
-                            "Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned.",
-                            UserWarning,
-                            stacklevel=2,
-                        )
-                    return _reconstructed_raster.data
-                return _reconstructed_raster
+        if inplace:
+            # (With its coordinates: a regional raster moves.)
+            self._data = _reconstructed_raster.data
+            self._lons = _reconstructed_raster.lons
+            self._lats = _reconstructed_raster.lats
+            self._invalidate_spatial_cache()
+            self._time = to_time_f
+            self.fill_value = _parsed_fill_value
+            if rotation_model is not None:
+                # (In a copy: other objects may be using the same plate reconstruction.)
+                self._plate_reconstruction = copy.copy(self.plate_reconstruction)
+                self.plate_reconstruction.rotation_model = rotation_model
+            if return_array:
+                return self.data
+            return self
         else:
-            # Code below uses the old implementation for reconstruction
-            _result = self._reconstruct_grid(
-                grid=self.data,
-                partitioning_features=partitioning_features,
-                rotation_model=self.plate_reconstruction.rotation_model,
-                from_time=self.time,
-                to_time=to_time_f,
-                extent=self.extent,
-                origin=self.origin,
-                fill_value=fill_value,
-                threads=threads,
-                anchor_plate_id=anchor_plate_id,
-            )
-            # Use the new reconstructed raster data to replace the data in the current Raster object.
-            # Put anchor_plate_id into rotation_model if it is not None.
-            if inplace:
-                self.data = _result
-                self._time = to_time_f
-                if (
-                    anchor_plate_id is not None
-                    and (
-                        rot_model := self._get_rotation_model_with_a_different_default_anchor_plate_id(
-                            anchor_plate_id
-                        )
-                    )
-                    is not None
+            if return_array:
+                if not (
+                    np.array_equal(_reconstructed_raster.lons, self.lons)
+                    and np.array_equal(_reconstructed_raster.lats, self.lats)
                 ):
-                    self._plate_reconstruction = copy.copy(self.plate_reconstruction)
-                    self.plate_reconstruction.rotation_model = rot_model
-                if return_array:
-                    return _result
-                return self
-
-            # If `inplace` is False, create a new Raster object to return
-            if not return_array:
-                _result = Raster(
-                    data=_result,
-                    plate_reconstruction=copy.copy(self.plate_reconstruction),
-                    extent=self.extent,
-                    time=to_time_f,
-                    origin=self.origin,
-                )
-                if (
-                    _result.plate_reconstruction is not None
-                    and anchor_plate_id is not None
-                    and (
-                        rot_model := self._get_rotation_model_with_a_different_default_anchor_plate_id(
-                            anchor_plate_id
-                        )
+                    warnings.warn(
+                        f"The array returned covers {_reconstructed_raster.extent}, and not {self.extent}, since a regional raster moves. "
+                        "Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned.",
+                        UserWarning,
+                        stacklevel=2,
                     )
-                    is not None
-                ):
-                    _result.plate_reconstruction.rotation_model = rot_model
-            return _result
+                return _reconstructed_raster.data
+            return _reconstructed_raster
 
     def plot(self, ax_or_fig=None, projection=None, use_gmt=False, **kwargs):
         """Plot the raster data using either matplotlib or pygmt.
@@ -2056,7 +1988,7 @@ class Raster(object):
 
         With `use_spatial_tree`, step D gives an output node the value of the node of this raster
         that is nearest to it once they have all moved to `to_time`, which can be on another
-        plate. (The old implementation, :func:`gplately.grids.reconstruct_grid`, does that too.)
+        plate. (:func:`gplately.grids.reconstruct_grid` does that too.)
 
         None of this converts the raster to longitudes of -180 to 180. Rotations are in 3D, and
         sampling finds a point whichever way its longitude is written. Only finding the plate of
@@ -3490,10 +3422,5 @@ class Raster(object):
     # TODO: sort out this issue later
     def _write_netcdf_grid(self, *args, **kwargs):
         from .grids import write_netcdf_grid as _impl
-
-        return _impl(*args, **kwargs)
-
-    def _reconstruct_grid(self, *args, **kwargs):
-        from .grids import reconstruct_grid as _impl
 
         return _impl(*args, **kwargs)

@@ -2322,28 +2322,18 @@ def test_reconstruct_to_an_array_warns_if_its_coordinates_change(two_plate_model
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         assert globe.reconstruct(50, return_array=True).shape == globe.shape
-        # These keep its coordinates, or give them.
-        old = dict(return_array=True, use_old_implementation=True)
-        assert region.reconstruct(50, **old).shape == region.shape
+        # These give its coordinates.
         region.reconstruct(50)
         region.reconstruct(50, return_array=True, inplace=True)
     assert region.extent == (135.0, 185.0, -30.0, 20.0)
 
 
-@pytest.mark.parametrize("use_old_implementation", [False, True])
-def test_reconstruct_in_place_leaves_the_plate_reconstruction_alone(
-    two_plate_model, use_old_implementation
-):
+def test_reconstruct_in_place_leaves_the_plate_reconstruction_alone(two_plate_model):
     """Another anchor plate changed that of everything that uses the plate reconstruction."""
     raster = _wave_raster(
         np.arange(-180.0, 181.0, 5.0), np.arange(-90.0, 91.0, 5.0), two_plate_model
     )
-    raster.reconstruct(
-        50,
-        anchor_plate_id=1,
-        inplace=True,
-        use_old_implementation=use_old_implementation,
-    )
+    raster.reconstruct(50, anchor_plate_id=1, inplace=True)
     model = raster.plate_reconstruction.rotation_model
     assert model.get_default_anchor_plate_id() == 1
     assert two_plate_model.rotation_model.get_default_anchor_plate_id() == 0
