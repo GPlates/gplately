@@ -162,19 +162,26 @@ def evenly_spaced(raster):
     columns, lons = evenly_spaced_nodes(raster.lons, is_longitude=True)
     if rows is None and columns is None:
         return raster
+    # (GMT draws a grid from its first node to its last along both axes, or out to the edges of
+    # its cells along both. So this goes from edge to edge of the cells of both, unless it has
+    # no edge.)
+    if rows is None:
+        rows, lats = evenly_spaced_nodes(raster.lats, False, or_none=False)
+    if columns is None and not goes_all_the_way_round(raster.lons):
+        columns, lons = evenly_spaced_nodes(raster.lons, True, or_none=False)
     data = raster.data if rows is None else raster.data[rows]
     data = data if columns is None else data[:, columns]
     return raster.__class__(data, lons=lons, lats=lats)
 
 
-def evenly_spaced_nodes(coords, is_longitude):
+def evenly_spaced_nodes(coords, is_longitude, or_none=True):
     """How to draw the longitudes or latitudes of a raster that are not evenly spaced, as those of
     an image and of a grid of GMT are.
 
     Returns the index of the row or column that each of some evenly spaced nodes takes its values
     from, and their coordinates: in the same order as `coords`, from one edge of the raster to the
     other (or all the way round), and close enough together for its narrowest cells. Or None and
-    `coords`, if those can be drawn as they are.
+    `coords`, if those can be drawn as they are (and `or_none`).
 
     A raster reaches a pole that is less than a cell from its last row, as it does if it is
     sampled. So Gaussian latitudes, which are as good as evenly spaced, are not drawn as they are.
@@ -183,7 +190,7 @@ def evenly_spaced_nodes(coords, is_longitude):
     if len(coords) < 2:
         return None, coords
     if coords[0] > coords[-1]:
-        index, nodes = evenly_spaced_nodes(coords[::-1], is_longitude)
+        index, nodes = evenly_spaced_nodes(coords[::-1], is_longitude, or_none)
         if index is not None:
             index = len(coords) - 1 - index[::-1]
         return index, nodes[::-1]
@@ -203,7 +210,7 @@ def evenly_spaced_nodes(coords, is_longitude):
         )
         first = -90.0 if first + 90.0 < 0.499 * steps[0] else first
         last = 90.0 if 90.0 - last < 0.499 * steps[-1] else last
-    if _is_evenly_spaced(coords) and not is_short_of_a_pole:
+    if or_none and _is_evenly_spaced(coords) and not is_short_of_a_pole:
         return None, coords
     # Two for its narrowest cell, or up to eight if that is not many. But no more than is worth
     # drawing, if some cells are very narrow.

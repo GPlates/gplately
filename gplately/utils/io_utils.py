@@ -41,7 +41,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 import xarray as xr
 
-from .longitude_convert import upwrap_antimeridian_wraparound
+from .longitude_convert import join_ends_of_region, unwrap_longitudes
 
 logger = logging.getLogger("gplately")
 
@@ -305,26 +305,17 @@ def to_geographic_data_array(data_array):
     if "lon" not in ret_da.coords or "lat" not in ret_da.coords:
         raise ValueError("Input data array must contain 'lon' and 'lat' coordinates.")
 
-    # Put the longitudes on -180 to 180, in increasing order. But not those of a region across the
-    # dateline (170 to 200, say): they would be in two pieces, which GMT stretches over the globe.
-    lon = np.array(ret_da.coords["lon"].values, dtype=float)
-    if lon.size > 1 and np.all(np.diff(lon) < 0):
-        ret_da = ret_da.isel(lon=slice(None, None, -1))
-        lon = lon[::-1]
-    wrapped_lon = (lon + 180.0) % 360.0 - 180.0
-    if np.any(np.diff(wrapped_lon) < 0):
-        try:
-            # (Those that wrap there, such as 170, 180 and -170, go on past it.)
-            lon = upwrap_antimeridian_wraparound(lon.copy())
-            is_region = lon[-1] - lon[0] < 360.0 - 1.01 * np.mean(np.diff(lon))
-        except ValueError:
-            is_region = False  # they are not in order, even so
-        if is_region:
-            wrapped_lon = lon
-    if not np.array_equal(wrapped_lon, ret_da.coords["lon"].values):
-        ret_da = ret_da.assign_coords(lon=("lon", wrapped_lon))
-        if np.any(np.diff(wrapped_lon) < 0):
-            ret_da = ret_da.sortby("lon")
+    # GMT takes any range of longitudes, such as 0 to 360 or 170 to 200, but they have to be in
+    # increasing order, and in one piece: those that wrap at the dateline (170, 180, -170) are
+    # unwrapped, rather than sorted, or GMT would stretch a region in two pieces over the globe.
+    lon = unwrap_longitudes(ret_da.coords["lon"].values).astype(float)
+    columns, joined_lon = join_ends_of_region(lon)
+    if columns is not None:
+        ret_da, lon = ret_da.isel(lon=columns), joined_lon
+    if not np.array_equal(lon, ret_da.coords["lon"].values):
+        ret_da = ret_da.assign_coords(lon=("lon", lon))
+    if not np.all(np.diff(lon) > 0):
+        ret_da = ret_da.sortby("lon")
 
     ret_da.coords["lon"].attrs.update(
         {
