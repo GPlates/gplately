@@ -72,7 +72,7 @@ def _ensure_pygmt():
 # - It stretches a grid that is on another turn than the map, or across its edge: `_place_on_globe`.
 # - It draws one end of a grid that goes nearly all the way round, or never returns: `_columns_on_map`.
 # - It shears a grid on a map that is not a whole number of cells wide: `_is_garbled_by_gmt`
-#   (https://github.com/GenericMappingTools/gmt/issues/9425).
+#   (https://github.com/GenericMappingTools/gmt/issues/9425, fixed after GMT 6.7.0).
 # - It leaves gaps at edges of a map that are curved, unless the grid goes past them, does not read a
 #   single row or column, and draws nothing in Mercator if a row is at a pole: `_part_on_map`.
 # - It has the slopes of the steps between split cells for its shading: `_shading_of_split_cells`.
@@ -224,8 +224,8 @@ def _place_on_globe(lons, west, half_a_cell):
 
 
 def _is_garbled_by_gmt(past_map, size_of_map, spacing, is_pixel_registered):
-    """Whether GMT 6.5 draws each row of a grid a column further along than the last, on a map of a
-    region. `past_map` is how far the grid goes past the edges of the map, on either side (less
+    """Whether GMT 6.5 to 6.7 draws each row of a grid a column further along than the last, on a map of
+    a region. `past_map` is how far the grid goes past the edges of the map, on either side (less
     than 0 where it ends on it), and `size_of_map` how far it is from one edge to the other: in
     degrees of longitude, or of latitude (for which it is the number of rows that goes wrong).
 
