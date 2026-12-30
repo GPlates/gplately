@@ -308,9 +308,9 @@ def reset_warn_once():
     """Forget which "once per process" warnings were already emitted."""
     from gplately.plot import utils as plot_utils
 
-    getattr(plot_utils, "_WARNED_ONCE", set()).clear()
+    plot_utils._WARNED_ONCE.clear()
     yield
-    getattr(plot_utils, "_WARNED_ONCE", set()).clear()
+    plot_utils._WARNED_ONCE.clear()
 
 
 def _changed_warnings(caught, name):
@@ -318,7 +318,8 @@ def _changed_warnings(caught, name):
         w
         for w in caught
         if issubclass(w.category, UserWarning)
-        and f"The '{name}' function has been changed" in str(w.message)
+        and f"The '{name}' " in str(w.message)
+        and "has been changed since" in str(w.message)
     ]
 
 
@@ -344,4 +345,29 @@ def test_PlotTopologies_plot_ridges_warns_once(gplot, reset_warn_once):
         gplot.plot_ridges(ax)
         gplot.plot_ridges(ax)
         assert len(_changed_warnings(caught, "plot_ridges")) == 1
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    "name, access",
+    [
+        ("ridges", lambda gplot, ax: gplot.ridges),
+        ("transforms", lambda gplot, ax: gplot.transforms),
+        ("get_transforms", lambda gplot, ax: gplot.get_transforms()),
+        ("plot_transforms", lambda gplot, ax: gplot.plot_transforms(ax)),
+    ],
+)
+def test_PlotTopologies_changed_behaviour_warns_once(
+    gplot, reset_warn_once, name, access
+):
+    gplot.time = 0
+    fig = plt.figure()
+    ax = fig.add_subplot(projection=ccrs.PlateCarree())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        access(gplot, ax)
+        assert len(_changed_warnings(caught, name)) == 1  # first access warns
+        access(gplot, ax)  # different line, same process
+        access(gplot, ax)
+        assert len(_changed_warnings(caught, name)) == 1
     plt.close(fig)
