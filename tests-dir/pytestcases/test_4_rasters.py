@@ -947,6 +947,36 @@ def test_sample_grid_images_keep_their_data_type():
     assert sample_grid(lon, lat, image).dtype == image.dtype
 
 
+def test_sample_grid_rounds_to_the_nearest_integer():
+    """Interpolated values were cut off to integers rather than rounded: rounding in the
+    coordinates made 104.99999 of 105, and so 104, even at the grid's own nodes."""
+    from gplately.grids import sample_grid
+
+    lon, lat = np.linspace(-180.0, 180.0, 3601), np.array([-90.0, 0.0, 90.0])
+    grid = np.tile(np.arange(3601, dtype=np.int16), (3, 1))
+    point_lon = -180.0 + 0.3 * np.arange(1201)
+    for method in ("nearest", "linear", "cubic"):
+        values = sample_grid(point_lon, 0.0, grid, method=method)
+        assert values.dtype == np.int16
+        # (The dateline is not smooth, which a spline makes something of.)
+        within = slice(20, -20) if method == "cubic" else slice(None)
+        np.testing.assert_array_equal(values[within], np.arange(0, 3601, 3)[within])
+
+    # The same integers where a point is outside the grid, though as floating-point numbers.
+    region, extent = np.array([[0, 10], [0, 10]], dtype=np.uint8), (0, 10, 0, 10)
+    np.testing.assert_array_equal(
+        sample_grid(np.array([2.6, 50.0]), np.array([5.0, 5.0]), region, extent=extent),
+        [3.0, np.nan],
+    )
+    # A spline that goes beyond the integers there are stops at them (-3 was 253).
+    step = np.repeat(np.array([[0, 0, 0, 0, 255, 255, 255, 255]], np.uint8), 8, axis=0)
+    values = sample_grid(
+        np.linspace(0.0, 7.0, 71), 3.5, step, method="cubic", extent=(0, 7, 0, 7)
+    )
+    assert values.dtype == np.uint8
+    assert (values[:31] < 30).all() and (values[40:] > 225).all()
+
+
 def test_raster_interpolate_is_sample_grid():
     """Raster.interpolate() had a copy of the sampling, with the same wrapping."""
     from gplately.grids import sample_grid
@@ -995,6 +1025,38 @@ def test_raster_interpolate_is_sample_grid():
         gplately.Raster(data=data).interpolate(
             np.array([0.0]), np.array([90.0 + 1e-10])
         )
+
+
+@pytest.mark.parametrize("inplace", [False, True])
+def test_resample_has_no_value_outside_a_regional_raster(inplace):
+    """The last column at 14 is outside a raster that ends at 13. A raster of integers
+    became one of floating-point numbers there only in place, and otherwise had zeros.
+    """
+    data = np.arange(1, 13, dtype=np.int16).reshape(3, 4)
+    extent = (10.0, 13.0, 1.0, 3.0)
+    raster = gplately.Raster(data, extent=extent)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # "invalid value encountered in cast"
+        resampled = raster.resample(2.0, 2.0, inplace=inplace)
+    assert (resampled is raster) == inplace
+    assert resampled.extent == (10.0, 14.0, 1.0, 3.0)
+    np.testing.assert_array_equal(resampled.data, [[1, 3, np.nan], [9, 11, np.nan]])
+
+    # Integers stay integers where there is a value everywhere.
+    raster = gplately.Raster(data, extent=extent)
+    resampled = raster.resample(1.0, 2.0, inplace=inplace)
+    assert resampled.data.dtype == np.int16
+    np.testing.assert_array_equal(resampled.data, data[::2])
+
+    # An image stays an image (its colours would be 0 to 1 in one of floating-point numbers).
+    for channels in (3, 4):
+        image = np.full((3, 4, channels), 200, dtype=np.uint8)
+        resampled = gplately.Raster(image, extent=extent).resample(
+            2.0, 2.0, inplace=inplace
+        )
+        assert resampled.data.dtype == np.uint8
+        np.testing.assert_array_equal(resampled.data[:, :2], 200)
+        np.testing.assert_array_equal(resampled.data[:, 2], 0)
 
 
 # ========================================= <gplately.read_netcdf_grid> =========================================
@@ -1049,37 +1111,287 @@ def test_read_netcdf_grid_has_nan_under_the_mask(tmp_path, fill_value, longitude
 
 
 def test_read_netcdf_grid_realigned_keeps_its_mask(tmp_path):
-    """A grid on longitudes of 0 to 360 is realigned to -180 to 180: its mask was dropped
-    on the way. And of a grid with no column at 180 (a pixel-registered one), the column
-    put in at -180, between the last and the first, had half of one's value where the
-    other was missing."""
+    """A grid on longitudes of 0 to 360 is realigned to -180 to 180, with its mask."""
     lon = np.arange(5.0, 360.0, 10.0)
     lat = np.arange(-85.0, 90.0, 10.0)
     values = np.full((lat.size, lon.size), 80.0)
     missing = np.zeros(values.shape, dtype=bool)
     missing[5:8, 10:20] = True
-    missing[3, 0] = True  # beside the dateline (of the realigned grid), at 5 E ...
-    missing[4, -1] = True  # ... and at 355 E
-    missing[9, 17] = True  # at 175 E, the last column once realigned
+    missing[3, 0] = True  # at 5 E ...
+    missing[4, -1] = True  # ... at 355 E
+    missing[9, 17] = True  # and at 175 E, the last column once realigned
     for fill_value in (-9999.0, None):
         filename = _write_grid_with_fill_value(
             tmp_path / "grid.nc", lon, lat, values, missing, fill_value
         )
         grid, grid_lon, _ = gplately.read_netcdf_grid(filename, return_grids=True)
         assert np.ma.isMaskedArray(grid)
-        np.testing.assert_array_equal(grid_lon[:3], [-180.0, -175.0, -165.0])
+        np.testing.assert_array_equal(grid_lon, np.arange(-175.0, 180.0, 10.0))
         # The columns as they were, 185 E first: masked where missing, with NaN under it.
         realigned = np.hstack([missing[:, 18:], missing[:, :18]])
-        np.testing.assert_array_equal(np.ma.getmaskarray(grid)[:, 1:], realigned)
-        np.testing.assert_array_equal(np.isnan(np.asarray(grid))[:, 1:], realigned)
-        np.testing.assert_array_equal(np.isnan(grid.filled())[:, 1:], realigned)
-        # The column put in at -180 is between 175 E and 185 E: no value where either has
-        # none (it had 40.0 there), and 80.0 otherwise.
-        between = missing[:, 17] | missing[:, 18]
-        assert between.sum() == 4
-        np.testing.assert_array_equal(np.ma.getmaskarray(grid)[:, 0], between)
-        np.testing.assert_array_equal(np.asarray(grid)[~between, 0], 80.0)
-        assert np.isnan(np.asarray(grid)[between, 0]).all()
+        np.testing.assert_array_equal(np.ma.getmaskarray(grid), realigned)
+        np.testing.assert_array_equal(np.isnan(np.asarray(grid)), realigned)
+        np.testing.assert_array_equal(np.isnan(grid.filled()), realigned)
+
+
+def _wave(lon, lat):
+    """A field on the globe, the same 360 degrees of longitude on."""
+    lon, lat = (np.radians(np.asarray(x, dtype=float)) for x in (lon, lat))
+    return 100.0 * np.cos(lat) * np.cos(lon - 0.5) + 50.0 * np.sin(lat)
+
+
+def _write_wave(path, lon, lat, dtype="f8"):
+    values = _wave(*np.meshgrid(lon, lat))
+    return _write_grid_with_fill_value(
+        path, lon, lat, values, np.zeros(values.shape, dtype=bool), None, dtype
+    )
+
+
+@pytest.mark.parametrize(
+    "file_lon, expected_lon",
+    [
+        # Global: 0 to 360, without 360, and starting elsewhere.
+        (np.arange(0.0, 361.0, 10.0), np.arange(-180.0, 181.0, 10.0)),
+        (np.arange(0.0, 360.0, 10.0), np.arange(-180.0, 181.0, 10.0)),
+        (np.arange(-30.0, 331.0, 10.0), np.arange(-180.0, 181.0, 10.0)),
+        # Global with no column at 180: pixel-registered, and with a repeated column. (A
+        # column was put in at -180, half a cell before the next.)
+        (np.arange(5.0, 360.0, 10.0), np.arange(-175.0, 180.0, 10.0)),
+        (np.arange(-5.0, 356.0, 10.0), np.arange(-175.0, 180.0, 10.0)),
+        # 0.1 degree pixels at 32 bits, which are not quite evenly spaced.
+        (
+            np.arange(0.05, 360.0, 0.1).astype(np.float32),
+            np.linspace(-179.95, 179.95, 3600),
+        ),
+        # Regional, all beyond 180, and starting there. (The second got a column at 180 too.)
+        (np.arange(200.0, 301.0, 10.0), np.arange(-160.0, -59.0, 10.0)),
+        (np.arange(180.0, 301.0, 10.0), np.arange(-180.0, -59.0, 10.0)),
+        # Regional across the dateline. (It was in two pieces, at either end of -180 to 180.)
+        (np.arange(100.0, 201.0, 10.0), np.arange(100.0, 201.0, 10.0)),
+        (np.arange(105.0, 200.0, 10.0), np.arange(105.0, 200.0, 10.0)),
+        # Regional across Greenwich, stored as two pieces: in one. (It got a column at -180.)
+        (
+            np.concatenate(
+                (np.arange(0.0, 101.0, 10.0), np.arange(260.0, 360.0, 10.0))
+            ),
+            np.arange(-100.0, 101.0, 10.0),
+        ),
+        # Regional across both, so stored as two pieces too.
+        (
+            np.concatenate((np.arange(0.0, 191.0, 10.0), [340.0, 350.0])),
+            np.arange(-20.0, 191.0, 10.0),
+        ),
+        (
+            np.concatenate(([0.0, 10.0], np.arange(100.0, 360.0, 10.0))),
+            np.arange(100.0, 371.0, 10.0),
+        ),
+    ],
+)
+@pytest.mark.parametrize("north_first", [False, True])
+def test_read_netcdf_grid_realigns_longitudes(
+    tmp_path, file_lon, expected_lon, north_first
+):
+    """Longitudes beyond 180 are put between -180 and 180 where the grid is in one piece
+    there, evenly spaced, and every value stays at its own longitude and latitude."""
+    lat = np.arange(-40.0, 41.0, 20.0)
+    filename = _write_wave(
+        tmp_path / "grid.nc", file_lon, lat[::-1] if north_first else lat
+    )
+    grid, grid_lon, grid_lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    np.testing.assert_allclose(grid_lon, expected_lon, atol=2e-5)
+    np.testing.assert_array_equal(grid_lat, lat)
+    np.testing.assert_allclose(
+        grid, _wave(*np.meshgrid(grid_lon, grid_lat)), atol=1e-10
+    )
+
+
+@pytest.mark.parametrize(
+    "file_lon", [np.arange(0.5, 360.0), np.arange(0.0, 361.0), np.arange(-179.5, 180.0)]
+)
+def test_global_grids_read_and_sampled_at_their_own_longitudes(tmp_path, file_lon):
+    """The extent of a grid as read_netcdf_grid() returns it is all sample_grid() needs. (A
+    pixel-registered grid on 0 to 360 was up to half a cell out: 0.6 here.)"""
+    from gplately.grids import sample_grid
+
+    filename = _write_wave(tmp_path / "grid.nc", file_lon, np.arange(-90.0, 91.0))
+    grid, lon, lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    rng = np.random.default_rng(0)
+    point_lon, point_lat = rng.uniform(-180, 360, 2000), rng.uniform(-90, 90, 2000)
+    np.testing.assert_allclose(
+        sample_grid(
+            point_lon, point_lat, grid, extent=(lon[0], lon[-1], lat[0], lat[-1])
+        ),
+        _wave(point_lon, point_lat),
+        atol=0.02,
+    )
+
+
+def test_regional_grid_across_the_dateline_read_and_sampled(tmp_path):
+    from gplately.grids import sample_grid
+
+    filename = _write_wave(
+        tmp_path / "grid.nc", np.arange(100.0, 201.0), np.arange(-40.0, 41.0)
+    )
+    grid, lon, lat = gplately.read_netcdf_grid(filename, return_grids=True)
+    # (-150 is 210, and 0 is on the other side of the globe.)
+    point_lon = np.array([100.0, 150.0, 180.0, -180.0, 190.0, -170.0, -150.0, 0.0])
+    expected = np.where(np.arange(8) < 6, _wave(point_lon, 0.0), np.nan)
+    np.testing.assert_allclose(
+        sample_grid(
+            point_lon, np.zeros(8), grid, extent=(lon[0], lon[-1], lat[0], lat[-1])
+        ),
+        expected,
+        atol=1e-10,
+    )
+    # Resampled as it is read, too.
+    grid, lon, lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, resample=(5.0, 5.0)
+    )
+    np.testing.assert_array_equal(lon, np.arange(100.0, 201.0, 5.0))
+    np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=1e-10)
+
+
+@pytest.mark.parametrize("spacing", [None, 5.0])
+@pytest.mark.parametrize(
+    "file_lon, file_lat, extent",
+    [
+        # As the command always labelled its output.
+        (np.arange(0.0, 361.0), np.arange(-90.0, 91.0), (-180, 180, -90, 90)),
+        # North first: written upside down.
+        (np.arange(-180.0, 181.0), np.arange(90.0, -91.0, -1.0), (-180, 180, 90, -90)),
+        # Regional, and pixel-registered: stretched over the globe.
+        (np.arange(10.0, 51.0), np.arange(-40.0, 1.0), (10, 50, -40, 0)),
+        (np.arange(100.0, 201.0), np.arange(-40.0, 1.0), (100, 200, -40, 0)),
+        (
+            np.arange(2.5, 360.0, 5),
+            np.arange(-87.5, 90, 5),
+            (-177.5, 177.5, -87.5, 87.5),
+        ),
+    ],
+)
+def test_regrid_command_keeps_the_coordinates(
+    tmp_path, file_lon, file_lat, extent, spacing
+):
+    """'gplately regrid' wrote every grid as if its extent were -180 to 180 and -90 to 90."""
+    import netCDF4
+
+    from gplately.commands.regrid import _batch_regrid_netcdf4
+
+    filename = _write_wave(tmp_path / "in.nc", file_lon, file_lat)
+    _batch_regrid_netcdf4(
+        filename,
+        str(tmp_path / "out.nc"),
+        resample=None if spacing is None else (spacing, spacing),
+    )
+    with netCDF4.Dataset(str(tmp_path / "out.nc")) as cdf:
+        lon, lat, values = (np.asarray(cdf[name][:]) for name in ("lon", "lat", "z"))
+    if spacing is not None:
+        assert np.diff(lon) == pytest.approx(spacing)
+        # (Resampling puts the south first.)
+        extent = (*extent[:2], *sorted(extent[2:]))
+    np.testing.assert_allclose((lon[0], lon[-1], lat[0], lat[-1]), extent)
+    np.testing.assert_allclose(values, _wave(*np.meshgrid(lon, lat)), atol=1e-10)
+
+
+@pytest.mark.parametrize("spacing", [0.25, 0.5, 5.0])
+@pytest.mark.parametrize(
+    "file_lon, file_lat",
+    [
+        (np.arange(0.5, 360.0), np.arange(-89.5, 90.0)),
+        (np.arange(-179.5, 180.0), np.arange(-89.5, 90.0)),
+        (np.arange(-179.5, 180.0), np.arange(89.5, -90.0, -1.0)),
+        (np.arange(-180.0, 180.0), np.arange(-90.0, 91.0)),
+    ],
+)
+def test_global_grids_resampled_as_they_are_read_are_still_global(
+    tmp_path, file_lon, file_lat, spacing
+):
+    """A pixel-registered global grid was resampled at nodes from its first to its last (from
+    -179.5 to 179.5): at a finer spacing, that leaves a gap of several cells at the dateline
+    and the poles. It is another pixel-registered grid now, that spans the globe."""
+    from gplately.grids import sample_grid
+
+    filename = _write_wave(tmp_path / "grid.nc", file_lon, file_lat)
+    grid, lon, lat = gplately.read_netcdf_grid(
+        filename, return_grids=True, resample=(spacing, spacing)
+    )
+    assert np.diff(lon) == pytest.approx(spacing)
+    assert np.diff(lat) == pytest.approx(spacing)
+    assert lon.size == 360 / spacing
+    if file_lat.size == 180:
+        assert (lon[0], lat[0]) == (-180 + spacing / 2, -90 + spacing / 2)
+        assert (lon[-1], lat[-1]) == (180 - spacing / 2, 90 - spacing / 2)
+    else:
+        assert (lon[0], lat[0], lat[-1]) == (-180.0, -90.0, 90.0)
+    # Each node has the value of the nearest node of the grid read, a cell away at most.
+    np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=2.0)
+    everywhere = sample_grid(
+        np.linspace(-180.0, 180.0, 50),
+        np.linspace(-90.0, 90.0, 50),
+        grid,
+        extent=(lon[0], lon[-1], lat[0], lat[-1]),
+    )
+    assert np.isfinite(everywhere).all()
+
+
+def _regrid(*arguments):
+    """'gplately regrid' with these arguments."""
+    import argparse
+
+    from gplately.commands import regrid
+
+    parser = argparse.ArgumentParser()
+    regrid.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["regrid", *(str(argument) for argument in arguments)])
+    args.func(args)
+
+
+@pytest.mark.parametrize("jobs", [(), ("-j", 1), ("-j", 2)])
+def test_regrid_command_on_a_directory(tmp_path, jobs):
+    """The output directory did not have to exist for one grid, but did for a directory of
+    them; and '-j' was refused by multiprocessing, as a string."""
+    (tmp_path / "in").mkdir()
+    for name in ("a.nc", "b.nc"):
+        _write_wave(
+            tmp_path / "in" / name, np.arange(10.0, 51.0), np.arange(-40.0, 1.0)
+        )
+    _regrid(tmp_path / "in", tmp_path / "out", *jobs)
+    for name in ("a.nc", "b.nc"):
+        grid, lon, lat = gplately.read_netcdf_grid(
+            str(tmp_path / "out" / name), return_grids=True
+        )
+        assert (lon[0], lon[-1], lat[0], lat[-1]) == (10.0, 50.0, -40.0, 0.0)
+        np.testing.assert_allclose(grid, _wave(*np.meshgrid(lon, lat)), atol=1e-10)
+
+
+def test_regrid_command_rounds_only_floating_point_grids(tmp_path):
+    """netCDF refuses to round integers to a number of significant digits: it said only
+    "NetCDF: Invalid argument"."""
+    lon, lat = np.arange(10.0, 51.0), np.arange(-40.0, 1.0)
+    values = np.arange(41 * 41).reshape(41, 41)
+    for name, integers in (("mask", values % 2), ("integers", values)):
+        filename = _write_grid_with_fill_value(
+            tmp_path / f"{name}.nc", lon, lat, integers, False, None, dtype="i4"
+        )
+        _regrid(filename, tmp_path / f"{name}_out.nc", "-d", 2)
+        grid = gplately.read_netcdf_grid(str(tmp_path / f"{name}_out.nc"))
+        np.testing.assert_array_equal(np.asarray(grid), integers)
+    _regrid(
+        _write_wave(tmp_path / "wave.nc", lon, lat), tmp_path / "wave_out.nc", "-d", 2
+    )
+    grid = np.asarray(gplately.read_netcdf_grid(str(tmp_path / "wave_out.nc")))
+    expected = _wave(*np.meshgrid(lon, lat))
+    assert 0 < np.max(np.abs(grid - expected) / np.abs(expected)) < 0.05
+
+
+def test_regrid_command_refuses_unevenly_spaced_grids(tmp_path):
+    """The coordinates written are evenly spaced: this region across the dateline, stored at
+    either end of -180 to 180, was stretched over the globe."""
+    lon = np.concatenate((np.arange(-180.0, -159.0), np.arange(100.0, 181.0)))
+    filename = _write_wave(tmp_path / "grid.nc", lon, np.arange(-40.0, 1.0))
+    with pytest.raises(ValueError, match="not evenly spaced"):
+        _regrid(filename, tmp_path / "out.nc")
+    assert not (tmp_path / "out.nc").exists()
 
 
 def test_read_netcdf_grid_leaves_integer_grids_as_they_are(tmp_path):
