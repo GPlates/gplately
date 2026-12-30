@@ -18,6 +18,7 @@
 from importlib.resources import files
 import logging
 import re
+import warnings
 
 import pygplates
 import cartopy.crs as ccrs
@@ -613,3 +614,19 @@ def shapelify_features(features, central_meridian=0.0, tessellate_degrees=None):
         )
         for i in geometries
     ]
+
+
+_WARNED_ONCE: set = set()
+
+
+def _warn_once(message, category, stacklevel):
+    """Like :func:`warnings.warn`, but emit each distinct message at most once per process.
+
+    ``stacklevel`` is relative to the caller of this function, as if it called
+    :func:`warnings.warn` directly.
+    """
+    key = (str(message), category)
+    if key in _WARNED_ONCE:
+        return
+    _WARNED_ONCE.add(key)
+    warnings.warn(message, category, stacklevel=stacklevel + 1)

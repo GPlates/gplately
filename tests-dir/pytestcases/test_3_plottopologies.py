@@ -1,5 +1,7 @@
 import inspect
+import warnings
 
+import cartopy.crs as ccrs
 import matplotlib.pyplot as plt  # pyright: ignore[reportMissingModuleSource]
 import numpy as np
 import pytest  # pyright: ignore[reportMissingImports]
@@ -299,3 +301,47 @@ def test_plotting_functions_take_the_arguments_of_2_0(gplot, tmp_path):
     speeds = np.hypot(arrows.U, arrows.V)
     assert speeds[speeds > 0] == pytest.approx(1.0)
     plt.close(figure)
+
+
+@pytest.fixture
+def reset_warn_once():
+    """Forget which "once per process" warnings were already emitted."""
+    from gplately.plot import utils as plot_utils
+
+    getattr(plot_utils, "_WARNED_ONCE", set()).clear()
+    yield
+    getattr(plot_utils, "_WARNED_ONCE", set()).clear()
+
+
+def _changed_warnings(caught, name):
+    return [
+        w
+        for w in caught
+        if issubclass(w.category, UserWarning)
+        and f"The '{name}' function has been changed" in str(w.message)
+    ]
+
+
+def test_PlotTopologies_get_ridges_warns_once(gplot, reset_warn_once):
+    gplot.time = 0
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        gplot.get_ridges()
+        assert len(_changed_warnings(caught, "get_ridges")) == 1  # first call warns
+        gplot.get_ridges()  # different line, same process
+        gplot.get_ridges()
+        assert len(_changed_warnings(caught, "get_ridges")) == 1
+
+
+def test_PlotTopologies_plot_ridges_warns_once(gplot, reset_warn_once):
+    gplot.time = 0
+    fig = plt.figure()
+    ax = fig.add_subplot(projection=ccrs.PlateCarree())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        gplot.plot_ridges(ax)
+        assert len(_changed_warnings(caught, "plot_ridges")) == 1
+        gplot.plot_ridges(ax)
+        gplot.plot_ridges(ax)
+        assert len(_changed_warnings(caught, "plot_ridges")) == 1
+    plt.close(fig)

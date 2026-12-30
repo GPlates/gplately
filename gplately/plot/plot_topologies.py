@@ -49,7 +49,7 @@ from ..gpml import _load_FeatureCollection
 from ..raster import Raster
 from .cartopy_plot import DEFAULT_CARTOPY_PROJECTION, CartopyPlotEngine
 from .plot_engine import PlotEngine
-from .utils import _meridian_from_ax, PLOT_DOCSTRING, GET_DATE_DOCSTRING
+from .utils import _meridian_from_ax, _warn_once, PLOT_DOCSTRING, GET_DATE_DOCSTRING
 
 from ..deprecated import deprecated_functions as _deprecated_funs
 from ..utils.io_utils import load_data_array_from_netcdf
@@ -340,7 +340,7 @@ class PlotTopologies(object):
 
         :type: iterable/list of `pygplates.Feature`_
         """
-        warnings.warn(
+        _warn_once(
             "The 'ridges' property has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'ridges' property still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
@@ -358,7 +358,7 @@ class PlotTopologies(object):
 
         :type: iterable/list of `pygplates.Feature`_
         """
-        warnings.warn(
+        _warn_once(
             "The 'transforms' property has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'transforms' property still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
@@ -782,7 +782,7 @@ class PlotTopologies(object):
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
         """
-        warnings.warn(
+        _warn_once(
             "The 'get_ridges' function has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'get_ridges' function still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
@@ -811,7 +811,7 @@ class PlotTopologies(object):
             which allows you to plot all topological sections with different styles.
         """
 
-        warnings.warn(
+        _warn_once(
             "The 'plot_ridges' function has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'plot_ridges' function still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
@@ -1556,7 +1556,7 @@ class PlotTopologies(object):
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
         """
-        warnings.warn(
+        _warn_once(
             "The 'get_transforms' function has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'get_transforms' function still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
@@ -1584,7 +1584,7 @@ class PlotTopologies(object):
             which allows you to plot all topological sections with different styles.
         """
 
-        warnings.warn(
+        _warn_once(
             "The 'plot_transforms' function has been changed since GPlately 1.3.0. "
             "You need to check your workflow to make sure the new 'plot_transforms' function still suits your purpose. "
             "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
