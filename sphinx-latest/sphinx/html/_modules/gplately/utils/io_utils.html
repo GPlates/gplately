@@ -120,10 +120,13 @@
 <span class="c1"># pyright: reportMissingModuleSource=false</span>
 
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pygplates</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">shapely.geometry</span><span class="w"> </span><span class="kn">import</span> <span class="n">shape</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">shapely.geometry.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">BaseGeometry</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">xarray</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">xr</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">.longitude_convert</span><span class="w"> </span><span class="kn">import</span> <span class="n">upwrap_antimeridian_wraparound</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
 
@@ -266,7 +269,25 @@
     <span class="k">return</span> <span class="n">buffer_func</span><span class="p">(</span><span class="n">geoms</span><span class="p">,</span> <span class="n">buffer</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">load_data_array_from_netcdf</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">var_name</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="c1"># The common names of longitudes and latitudes, in lower case. The first of them that there is.</span>
+<span class="n">LONGITUDE_NAMES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"lon"</span><span class="p">,</span> <span class="s2">"lons"</span><span class="p">,</span> <span class="s2">"longitude"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">,</span> <span class="s2">"east"</span><span class="p">,</span> <span class="s2">"easting"</span><span class="p">,</span> <span class="s2">"eastings"</span><span class="p">)</span>
+<span class="n">LATITUDE_NAMES</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"lat"</span><span class="p">,</span> <span class="s2">"lats"</span><span class="p">,</span> <span class="s2">"latitude"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"north"</span><span class="p">,</span> <span class="s2">"northing"</span><span class="p">,</span> <span class="s2">"northings"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">name_of_coordinate</span><span class="p">(</span><span class="n">variables</span><span class="p">,</span> <span class="n">common_names</span><span class="p">,</span> <span class="n">num_dims</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,)):</span>
+<span class="w">    </span><span class="sd">"""The first of these common names (in any case) among some variables of a netCDF file, or</span>
+<span class="sd">    coordinates of a DataArray: a dict of them by their names. Of those with so many dimensions: one</span>
+<span class="sd">    has a value for each row or column, and not for each cell, or for a single place. Or None.</span>
+<span class="sd">    """</span>
+    <span class="n">names</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="nb">str</span><span class="p">(</span><span class="n">name</span><span class="p">)</span><span class="o">.</span><span class="n">lower</span><span class="p">():</span> <span class="n">name</span>
+        <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">variable</span> <span class="ow">in</span> <span class="n">variables</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">variable</span><span class="o">.</span><span class="n">ndim</span> <span class="ow">in</span> <span class="n">num_dims</span>
+    <span class="p">}</span>
+    <span class="k">return</span> <span class="nb">next</span><span class="p">((</span><span class="n">names</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">common_names</span> <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">names</span><span class="p">),</span> <span class="kc">None</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">load_data_array_from_netcdf</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">var_name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">coordinate_names</span><span class="o">=</span><span class="p">()):</span>
 <span class="w">    </span><span class="sd">"""Load an xarray.DataArray object from a netCDF file.</span>
 
 <span class="sd">    Parameters</span>
@@ -276,6 +297,8 @@
 <span class="sd">    var_name : str, optional</span>
 <span class="sd">        The variable name of the raster data in the netCDF file.</span>
 <span class="sd">        If not provided, the program will try the best to guess.</span>
+<span class="sd">    coordinate_names : sequence of str, optional</span>
+<span class="sd">        The names of the longitudes and latitudes in the file, if they are not common ones.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -288,18 +311,37 @@
     <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
         <span class="c1"># Fallback for NetCDF files with multiple variables.</span>
         <span class="n">dataset</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">open_dataset</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">decode_times</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+        <span class="c1"># Those that are not named after their dimensions, lon(nx) and lat(ny), are data to xarray.</span>
+        <span class="n">names</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">LONGITUDE_NAMES</span><span class="p">,</span> <span class="o">*</span><span class="n">LATITUDE_NAMES</span><span class="p">,</span> <span class="o">*</span><span class="n">coordinate_names</span><span class="p">)</span>
+        <span class="n">dataset</span> <span class="o">=</span> <span class="n">dataset</span><span class="o">.</span><span class="n">set_coords</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="n">name</span>
+                <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">variable</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">data_vars</span><span class="o">.</span><span class="n">items</span><span class="p">()</span>
+                <span class="k">if</span> <span class="n">variable</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="p">(</span><span class="n">name</span> <span class="ow">in</span> <span class="n">names</span> <span class="ow">or</span> <span class="n">name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="ow">in</span> <span class="n">names</span><span class="p">)</span>
+            <span class="p">]</span>
+        <span class="p">)</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">has_its_own</span><span class="p">(</span><span class="n">data_array</span><span class="p">):</span>
+            <span class="c1"># Two dimensions, and longitudes and latitudes for them.</span>
+            <span class="n">has</span> <span class="o">=</span> <span class="p">{</span><span class="n">name</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">data_array</span><span class="o">.</span><span class="n">coords</span><span class="p">}</span> <span class="o">|</span> <span class="nb">set</span><span class="p">(</span><span class="n">data_array</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span>
+            <span class="k">return</span> <span class="n">data_array</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span> <span class="ow">and</span> <span class="p">(</span>
+                <span class="nb">len</span><span class="p">(</span><span class="n">data_array</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span>
+                <span class="ow">or</span> <span class="p">(</span><span class="n">has</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="n">LONGITUDE_NAMES</span><span class="p">)</span> <span class="ow">and</span> <span class="n">has</span> <span class="o">&amp;</span> <span class="nb">set</span><span class="p">(</span><span class="n">LATITUDE_NAMES</span><span class="p">))</span>
+                <span class="ow">or</span> <span class="p">(</span><span class="nb">any</span><span class="p">(</span><span class="n">coordinate_names</span><span class="p">)</span> <span class="ow">and</span> <span class="n">has</span><span class="o">.</span><span class="n">issuperset</span><span class="p">(</span><span class="n">coordinate_names</span><span class="p">))</span>
+            <span class="p">)</span>
+
         <span class="k">if</span> <span class="n">var_name</span> <span class="ow">and</span> <span class="n">var_name</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">data_vars</span><span class="p">:</span>
             <span class="n">raster_xr</span> <span class="o">=</span> <span class="n">dataset</span><span class="p">[</span><span class="n">var_name</span><span class="p">]</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"z"</span><span class="p">,</span> <span class="s2">"data"</span><span class="p">,</span> <span class="s2">"values"</span><span class="p">]:</span>
                 <span class="k">if</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">data_vars</span><span class="p">:</span>
                     <span class="n">raster_xr</span> <span class="o">=</span> <span class="n">dataset</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
-                    <span class="k">if</span> <span class="n">raster_xr</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">raster_xr</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">has_its_own</span><span class="p">(</span><span class="n">raster_xr</span><span class="p">):</span>
                         <span class="k">return</span> <span class="n">raster_xr</span>
 
             <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">dataset</span><span class="o">.</span><span class="n">data_vars</span><span class="p">:</span>
                 <span class="n">raster_xr</span> <span class="o">=</span> <span class="n">dataset</span><span class="p">[</span><span class="n">name</span><span class="p">]</span>
-                <span class="k">if</span> <span class="n">raster_xr</span><span class="o">.</span><span class="n">ndim</span> <span class="o">==</span> <span class="mi">2</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">raster_xr</span><span class="o">.</span><span class="n">coords</span><span class="p">)</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">has_its_own</span><span class="p">(</span><span class="n">raster_xr</span><span class="p">):</span>
                     <span class="k">return</span> <span class="n">raster_xr</span>
     <span class="k">assert</span> <span class="p">(</span>
         <span class="n">raster_xr</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
@@ -348,10 +390,26 @@
     <span class="k">if</span> <span class="s2">"lon"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span> <span class="ow">or</span> <span class="s2">"lat"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">:</span>
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input data array must contain 'lon' and 'lat' coordinates."</span><span class="p">)</span>
 
-    <span class="c1"># Normalize longitudes to [-180, 180) and sort so GMT receives a valid region.</span>
-    <span class="n">wrapped_lon</span> <span class="o">=</span> <span class="p">((</span><span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="s2">"lon"</span><span class="p">]</span> <span class="o">+</span> <span class="mf">180.0</span><span class="p">)</span> <span class="o">%</span> <span class="mf">360.0</span><span class="p">)</span> <span class="o">-</span> <span class="mf">180.0</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">wrapped_lon</span><span class="o">.</span><span class="n">equals</span><span class="p">(</span><span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="s2">"lon"</span><span class="p">]):</span>
-        <span class="n">ret_da</span> <span class="o">=</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">assign_coords</span><span class="p">(</span><span class="n">lon</span><span class="o">=</span><span class="n">wrapped_lon</span><span class="p">)</span><span class="o">.</span><span class="n">sortby</span><span class="p">(</span><span class="s2">"lon"</span><span class="p">)</span>
+    <span class="c1"># Put the longitudes on -180 to 180, in increasing order. But not those of a region across the</span>
+    <span class="c1"># dateline (170 to 200, say): they would be in two pieces, which GMT stretches over the globe.</span>
+    <span class="n">lon</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="s2">"lon"</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">lon</span><span class="o">.</span><span class="n">size</span> <span class="o">&gt;</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">lon</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="n">ret_da</span> <span class="o">=</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">isel</span><span class="p">(</span><span class="n">lon</span><span class="o">=</span><span class="nb">slice</span><span class="p">(</span><span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">))</span>
+        <span class="n">lon</span> <span class="o">=</span> <span class="n">lon</span><span class="p">[::</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span>
+    <span class="n">wrapped_lon</span> <span class="o">=</span> <span class="p">(</span><span class="n">lon</span> <span class="o">+</span> <span class="mf">180.0</span><span class="p">)</span> <span class="o">%</span> <span class="mf">360.0</span> <span class="o">-</span> <span class="mf">180.0</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">wrapped_lon</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="c1"># (Those that wrap there, such as 170, 180 and -170, go on past it.)</span>
+            <span class="n">lon</span> <span class="o">=</span> <span class="n">upwrap_antimeridian_wraparound</span><span class="p">(</span><span class="n">lon</span><span class="o">.</span><span class="n">copy</span><span class="p">())</span>
+            <span class="n">is_region</span> <span class="o">=</span> <span class="n">lon</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">lon</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mf">360.0</span> <span class="o">-</span> <span class="mf">1.01</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">lon</span><span class="p">))</span>
+        <span class="k">except</span> <span class="ne">ValueError</span><span class="p">:</span>
+            <span class="n">is_region</span> <span class="o">=</span> <span class="kc">False</span>  <span class="c1"># they are not in order, even so</span>
+        <span class="k">if</span> <span class="n">is_region</span><span class="p">:</span>
+            <span class="n">wrapped_lon</span> <span class="o">=</span> <span class="n">lon</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">array_equal</span><span class="p">(</span><span class="n">wrapped_lon</span><span class="p">,</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="s2">"lon"</span><span class="p">]</span><span class="o">.</span><span class="n">values</span><span class="p">):</span>
+        <span class="n">ret_da</span> <span class="o">=</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">assign_coords</span><span class="p">(</span><span class="n">lon</span><span class="o">=</span><span class="p">(</span><span class="s2">"lon"</span><span class="p">,</span> <span class="n">wrapped_lon</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diff</span><span class="p">(</span><span class="n">wrapped_lon</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+            <span class="n">ret_da</span> <span class="o">=</span> <span class="n">ret_da</span><span class="o">.</span><span class="n">sortby</span><span class="p">(</span><span class="s2">"lon"</span><span class="p">)</span>
 
     <span class="n">ret_da</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="s2">"lon"</span><span class="p">]</span><span class="o">.</span><span class="n">attrs</span><span class="o">.</span><span class="n">update</span><span class="p">(</span>
         <span class="p">{</span>

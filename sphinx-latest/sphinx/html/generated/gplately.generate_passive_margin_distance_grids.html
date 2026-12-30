@@ -154,7 +154,7 @@ backward through time.</p></li>
 <li><p><strong>age_grid_filenames_and_times</strong> (<em>sequence</em><em> of </em><em>(</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>)</em>) – <code class="docutils literal notranslate"><span class="pre">(age_grid_filename,</span> <span class="pre">reconstruction_time)</span></code> pairs. Each age grid gives the age (Ma) of
 the ocean crust at its reconstruction time; NaN (or masked) cells are treated as
 non-ocean and excluded. An age grid must be global (360 degrees of longitude,
-and latitudes to within half a cell of both poles; gridline- or pixel-registered):
+and latitudes to less than a cell from both poles; gridline- or pixel-registered):
 a regional one is refused. Times must not be negative.</p></li>
 <li><p><strong>grid_spacing</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em>, </em><em>default: 0.1</em>) – Spacing (degrees) of the returned (and written) mean-distance grids. It must
 divide 180 degrees into a whole number of intervals, as must

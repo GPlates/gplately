@@ -1594,7 +1594,7 @@
 <span class="sd">        ``(age_grid_filename, reconstruction_time)`` pairs. Each age grid gives the age (Ma) of</span>
 <span class="sd">        the ocean crust at its reconstruction time; NaN (or masked) cells are treated as</span>
 <span class="sd">        non-ocean and excluded. An age grid must be global (360 degrees of longitude,</span>
-<span class="sd">        and latitudes to within half a cell of both poles; gridline- or pixel-registered):</span>
+<span class="sd">        and latitudes to less than a cell from both poles; gridline- or pixel-registered):</span>
 <span class="sd">        a regional one is refused. Times must not be negative.</span>
 <span class="sd">    grid_spacing : float, default: 0.1</span>
 <span class="sd">        Spacing (degrees) of the returned (and written) mean-distance grids. It must</span>

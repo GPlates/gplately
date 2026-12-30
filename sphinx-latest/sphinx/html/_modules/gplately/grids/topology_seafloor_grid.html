@@ -446,7 +446,7 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">_map_res_to_node_percentage</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">continent_mask_filename</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Determine which percentage to use to scale the continent mask resolution at max time."""</span>
         <span class="n">maskY</span><span class="p">,</span> <span class="n">maskX</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-            <span class="n">continent_mask_filename</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_max_time</span><span class="p">)</span>
+            <span class="n">continent_mask_filename</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_max_time</span><span class="p">),</span> <span class="n">realign</span><span class="o">=</span><span class="kc">True</span>
         <span class="p">)</span><span class="o">.</span><span class="n">shape</span>  <span class="c1"># pyright: ignore[reportAttributeAccessIssue]</span>
 
         <span class="n">mask_deg</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">extent</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">extent</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">/</span> <span class="p">(</span><span class="n">maskX</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>  <span class="c1"># extent / spacing</span>
@@ -2096,7 +2096,7 @@
     <span class="c1"># in the uniform grid defined above. This is important if we</span>
     <span class="c1"># pass our own continental mask to TopologySeafloorGrid</span>
     <span class="n">cont_mask</span> <span class="o">=</span> <span class="n">read_netcdf_grid</span><span class="p">(</span>
-        <span class="n">continent_mask_filename</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">time</span><span class="p">),</span> <span class="n">resize</span><span class="o">=</span><span class="p">(</span><span class="n">resX</span><span class="p">,</span> <span class="n">resY</span><span class="p">)</span>
+        <span class="n">continent_mask_filename</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">time</span><span class="p">),</span> <span class="n">realign</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">resize</span><span class="o">=</span><span class="p">(</span><span class="n">resX</span><span class="p">,</span> <span class="n">resY</span><span class="p">)</span>
     <span class="p">)</span>
 
     <span class="c1"># The fill value to use for masking out continents.</span>

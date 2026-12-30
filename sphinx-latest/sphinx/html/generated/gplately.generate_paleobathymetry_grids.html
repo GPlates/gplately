@@ -369,7 +369,8 @@ grid is (see <a class="reference internal" href="gplately.generate_passive_margi
 returned dict, to avoid a second, potentially large, disk read).</p>
 <p>The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those
 pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the
-same nodes. <code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.read_netcdf_grid()</span></code> reads both onto -180 to 180.</p>
+same nodes. <code class="xref py py-func docutils literal notranslate"><span class="pre">gplately.read_netcdf_grid()</span></code> reads both onto -180 to 180 with
+<code class="docutils literal notranslate"><span class="pre">realign=True</span></code>.</p>
 </p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>

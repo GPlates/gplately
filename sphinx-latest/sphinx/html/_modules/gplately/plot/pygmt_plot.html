@@ -109,6 +109,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">..grids</span><span class="w"> </span><span class="kn">import</span> <span class="n">sample_grid</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..raster</span><span class="w"> </span><span class="kn">import</span> <span class="n">Raster</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..geometry</span><span class="w"> </span><span class="kn">import</span> <span class="n">geographic_circle</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._raster_image</span><span class="w"> </span><span class="kn">import</span> <span class="n">evenly_spaced</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">.plot_engine</span><span class="w"> </span><span class="kn">import</span> <span class="n">PlotEngine</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..utils.io_utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">to_geographic_data_array</span><span class="p">,</span> <span class="n">load_data_array_from_netcdf</span>
 
@@ -422,6 +423,7 @@
 
         <span class="c1"># we need to convert the grid data to xarray.DataArray for pygmt.grdimage().</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">Raster</span><span class="p">):</span>
+            <span class="n">grid</span> <span class="o">=</span> <span class="n">evenly_spaced</span><span class="p">(</span><span class="n">grid</span><span class="p">)</span>
             <span class="n">data</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span>
                 <span class="n">data</span><span class="o">=</span><span class="n">grid</span><span class="o">.</span><span class="n">data</span><span class="p">,</span>
                 <span class="n">dims</span><span class="o">=</span><span class="p">[</span><span class="s2">"lat"</span><span class="p">,</span> <span class="s2">"lon"</span><span class="p">],</span>
@@ -456,6 +458,13 @@
                 <span class="k">assert</span> <span class="p">(</span>
                     <span class="n">pygmt</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
                 <span class="p">),</span> <span class="s2">"PyGMT must be available to use PygmtPlotEngine."</span>
+                <span class="n">shading_raster</span> <span class="o">=</span> <span class="n">Raster</span><span class="p">(</span><span class="n">shading</span><span class="p">)</span>
+                <span class="n">even_shading</span> <span class="o">=</span> <span class="n">evenly_spaced</span><span class="p">(</span><span class="n">shading_raster</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">even_shading</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">shading_raster</span><span class="p">:</span>
+                    <span class="c1"># (Interpolated, so that its slopes are.)</span>
+                    <span class="n">shading</span> <span class="o">=</span> <span class="n">shading_raster</span><span class="o">.</span><span class="n">resize</span><span class="p">(</span>
+                        <span class="o">*</span><span class="n">even_shading</span><span class="o">.</span><span class="n">shape</span><span class="p">[::</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">method</span><span class="o">=</span><span class="s2">"linear"</span>
+                    <span class="p">)</span><span class="o">.</span><span class="n">to_data_array</span><span class="p">()</span>
                 <span class="n">shading</span> <span class="o">=</span> <span class="n">pygmt</span><span class="o">.</span><span class="n">grdgradient</span><span class="p">(</span><span class="n">grid</span><span class="o">=</span><span class="n">shading</span><span class="p">,</span> <span class="n">radiance</span><span class="o">=</span><span class="p">[</span><span class="mi">315</span><span class="p">,</span> <span class="mi">45</span><span class="p">])</span>
                 <span class="n">shading</span> <span class="o">=</span> <span class="n">to_geographic_data_array</span><span class="p">(</span><span class="n">shading</span><span class="p">)</span>
                 <span class="k">if</span> <span class="n">shading</span><span class="o">.</span><span class="n">shape</span> <span class="o">!=</span> <span class="n">data</span><span class="o">.</span><span class="n">shape</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">all</span><span class="p">(</span>
@@ -469,7 +478,12 @@
                         <span class="n">lat</span><span class="o">=</span><span class="n">lat_coords</span><span class="o">.</span><span class="n">values</span><span class="p">,</span>
                         <span class="n">lon</span><span class="o">=</span><span class="n">lon_coords</span><span class="o">.</span><span class="n">values</span><span class="p">,</span>
                         <span class="n">grid</span><span class="o">=</span><span class="n">shading</span><span class="o">.</span><span class="n">data</span><span class="p">,</span>
-                        <span class="n">extent</span><span class="o">=</span><span class="n">extent</span><span class="p">,</span>
+                        <span class="c1"># (Its own, which need not be that of the data.)</span>
+                        <span class="n">extent</span><span class="o">=</span><span class="nb">tuple</span><span class="p">(</span>
+                            <span class="nb">float</span><span class="p">(</span><span class="n">shading</span><span class="o">.</span><span class="n">coords</span><span class="p">[</span><span class="n">name</span><span class="p">][</span><span class="n">end</span><span class="p">])</span>
+                            <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"lon"</span><span class="p">,</span> <span class="s2">"lat"</span><span class="p">)</span>
+                            <span class="k">for</span> <span class="n">end</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+                        <span class="p">),</span>
                     <span class="p">)</span>
                     <span class="n">shading</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span>
                         <span class="n">data</span><span class="o">=</span><span class="n">resampled</span><span class="p">,</span>

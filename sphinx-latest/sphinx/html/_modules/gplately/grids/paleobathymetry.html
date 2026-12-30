@@ -568,7 +568,8 @@
 
 <span class="sd">        The grids Steps 1-4 write have longitudes from -180 to 180 and 64-bit values; those</span>
 <span class="sd">        pyBacktrack writes in Step 5 have longitudes from 0 to 360 and 32-bit values, on the</span>
-<span class="sd">        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180.</span>
+<span class="sd">        same nodes. :func:`gplately.read_netcdf_grid` reads both onto -180 to 180 with</span>
+<span class="sd">        ``realign=True``.</span>
 <span class="sd">    """</span>
     <span class="n">distance_output_dir</span> <span class="o">=</span> <span class="p">(</span>
         <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">output_directory</span><span class="p">,</span> <span class="s2">"Distances"</span><span class="p">)</span> <span class="k">if</span> <span class="n">output_directory</span> <span class="k">else</span> <span class="kc">None</span>
