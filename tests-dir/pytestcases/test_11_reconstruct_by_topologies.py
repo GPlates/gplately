@@ -80,12 +80,12 @@ def _section(feature):
     return section
 
 
-def _plate_feature(name, plate_id, sections):
+def _plate_feature(name, plate_id, sections, valid_time=(30.0, 0.0)):
     feature = pygplates.Feature.create_topological_feature(
         pygplates.FeatureType.gpml_topological_closed_plate_boundary,
         pygplates.GpmlTopologicalPolygon(sections),
         name=name,
-        valid_time=(30.0, 0.0),
+        valid_time=valid_time,
     )
     feature.set_reconstruction_plate_id(plate_id)
     return feature
@@ -95,6 +95,7 @@ def _two_plate_model(
     rotation_model,
     trench_valid_time=(30.0, 0.0),
     trench_feature_type=pygplates.FeatureType.gpml_subduction_zone,
+    plate_a_valid_time=(30.0, 0.0),
 ):
     """Returns the features of the two plates (and their sections), and the sections by name."""
     sections = {
@@ -115,7 +116,10 @@ def _two_plate_model(
         "SB": _line_feature(rotation_model, "SB", 2, _densify((-20, -10), (-20, 50))),
     }
     plate_a = _plate_feature(
-        "A", 1, [_section(sections[name]) for name in ("W", "NA", "T", "SA")]
+        "A",
+        1,
+        [_section(sections[name]) for name in ("W", "NA", "T", "SA")],
+        valid_time=plate_a_valid_time,
     )
     plate_b = _plate_feature(
         "B", 2, [_section(sections[name]) for name in ("T", "NB", "E", "SB")]
@@ -211,6 +215,103 @@ def test_trench_without_rotation_at_next_time_moves_by_its_previous_motion(
     )
     active = _reconstruct(rotation_model, features, LONS)
     _assert_moved(active, {-30.0: -29.0, -5.0: -4.0, -3.5: -2.5, 0.5: -1.5, 5.0: 3.0})
+
+
+def _plate_a_rotations(lon_moved_in_step):
+    """Plate A moves east at 1 degree/Myr until 10 Ma, then by this many degrees over the 10 to 9 Ma step."""
+    return [
+        "1 0.0 90.0 0.0 0.0 0",
+        "1 9.0 90.0 0.0 {} 0".format(-10.0 + lon_moved_in_step),
+        "1 10.0 90.0 0.0 -10.0 0",
+        "1 30.0 90.0 0.0 -30.0 0",
+    ] + FIXED_TRENCH_ROTATIONS[2:]
+
+
+def test_plate_that_has_ended_is_trusted_if_its_rotation_is_plausible(tmp_path):
+    # Plate A's topology ends at 9.5 Ma, but its rotations carry on sensibly (2 degrees/Myr, after 1 degree/Myr), as those
+    # of a plate that merges into another do. So they're used, rather than continuing its previous motion.
+    rotation_model = _rotation_model(tmp_path, _plate_a_rotations(2.0))
+    features, _ = _two_plate_model(rotation_model, plate_a_valid_time=(30.0, 9.5))
+    active = _reconstruct(rotation_model, features, LONS)
+    _assert_moved(active, {-30.0: -28.0, -5.0: -3.0, -3.5: -1.5, -2.5: -0.5, 0.5: 0.5, 5.0: 5.0})
+
+
+@pytest.mark.parametrize("network_with_plate_id_of_a", [False, True])
+def test_plate_that_has_ended_is_extrapolated_if_its_rotation_is_implausible(
+    tmp_path, network_with_plate_id_of_a
+):
+    # Plate A's topology ends at 9.5 Ma, and its rotations then jump 20 degrees (as in some models, since nobody need have
+    # checked them). So it continues its previous motion (1 degree/Myr) instead.
+    rotation_model = _rotation_model(tmp_path, _plate_a_rotations(20.0))
+    features, sections = _two_plate_model(rotation_model, plate_a_valid_time=(30.0, 9.5))
+    if network_with_plate_id_of_a:
+        # A deforming network that appears after plate A ends, and has its plate ID, doesn't mean plate A carries on.
+        network = pygplates.Feature.create_topological_feature(
+            pygplates.FeatureType.gpml_topological_network,
+            pygplates.GpmlTopologicalNetwork(
+                [_section(sections[name]) for name in ("T", "NB", "E", "SB")]
+            ),
+            name="N",
+            valid_time=(9.5, 0.0),
+        )
+        network.set_reconstruction_plate_id(1)
+        features.append(network)
+        # The network resolves at the next time.
+        snapshot = pygplates.TopologicalSnapshot(features, rotation_model, 9.0)
+        assert len(snapshot.get_resolved_topologies(pygplates.ResolveTopologyType.network)) == 1
+    active = _reconstruct(rotation_model, features, LONS)
+    _assert_moved(
+        active,
+        {-30.0: -29.0, -5.0: -4.0, -3.5: -2.5, -2.5: -1.5, -1.5: -0.5, 0.5: 0.5, 5.0: 5.0},
+    )
+
+
+def test_plate_that_carries_on_keeps_its_rotation_however_fast(tmp_path):
+    # The same jump, but plate A carries on, so it's the rotation model's own motion (which moves its boundaries too).
+    rotation_model = _rotation_model(tmp_path, _plate_a_rotations(20.0))
+    features, _ = _two_plate_model(rotation_model)
+    active = _reconstruct(rotation_model, features, LONS)
+    _assert_moved(active, {-30.0: -10.0, 0.5: 0.5, 5.0: 5.0})
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        pygplates.PolylineOnSphere([(0, 0), (10, 5), (20, 30)]),
+        # Its last point is the antipode of its first, so says nothing about the rotation around the first.
+        pygplates.PolylineOnSphere([(0, 0), (30, 90), (0, 180)]),
+        pygplates.MultiPointOnSphere([(0, 0), (0, 0), (10, 5)]),
+        pygplates.PolygonOnSphere(
+            [(0, 0), (0, 20), (20, 20), (20, 0)], [[(5, 5), (5, 10), (10, 10)]]
+        ),
+    ],
+)
+def test_extrapolated_geometry_keeps_its_shape(geometry):
+    # A stage rotation whose pole is close to the geometry, so that it spins (moving each point of it along its own great
+    # circle would distort it).
+    stage_rotation = pygplates.FiniteRotation((5, 5), 0.5)
+    extrapolated = ReconstructByTopologies._NextTimePlacement.extrapolate_geometry(
+        geometry, stage_rotation * geometry
+    )
+    expected = stage_rotation * (stage_rotation * geometry)
+    assert type(extrapolated) is type(geometry)
+    assert all(
+        pygplates.GeometryOnSphere.distance(point, expected_point) < 1e-5
+        for point, expected_point in zip(extrapolated.get_points(), expected.get_points())
+    )
+    if isinstance(geometry, pygplates.PolygonOnSphere):
+        assert extrapolated.get_number_of_interior_rings() == 1
+
+
+@pytest.mark.parametrize("moved", [0.0, 1e-9, 1e-5, 10.0])
+def test_extrapolated_point_continues_along_its_great_circle(moved):
+    # Including a point that hasn't moved, or has barely moved.
+    previous, current = pygplates.PointOnSphere(0, 0), pygplates.PointOnSphere(0, moved)
+    extrapolated = ReconstructByTopologies._NextTimePlacement.extrapolate_geometry(
+        previous, current
+    )
+    # (pyGPlates treats points within a few metres of each other as the same.)
+    assert extrapolated.to_lat_lon() == pytest.approx((0.0, 2 * moved), abs=2e-4)
 
 
 def test_smallest_of_overlapping_plates_wins(tmp_path):
