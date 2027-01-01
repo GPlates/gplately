@@ -107,6 +107,7 @@ And these give something else, without an error:
 * `Raster.clip_by_extent()` returns the right coordinates for rasters that do not start at -180 and -90.
 * Resampling or resizing a pixel-registered global `Raster` gives another, rather than one with a gap at the dateline and the poles.
 * `PlateReconstruction.total_continental_arc_length()` accepts a filename again, and `reconstruct_grid()` takes the coordinates of a file from the file.
+* Python shows the deprecation warnings of `PlotTopologies.get_ridges_and_transforms()`, and of the old arguments of `Raster` (`filename`, `array` and `PlateReconstruction_object`) and `SeafloorGrid` (`PlateReconstruction_object`, `PlotTopologies_object` and `zval_names`). They were hidden by default, since they were of a line in GPlately rather than of the line that calls it.
 
 ### Other Changes
 

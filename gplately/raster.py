@@ -213,7 +213,7 @@ class Raster(object):
             warnings.warn(
                 "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. A global one can be put on -180 to 180 with Raster.to_longitude_signed_180().",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=2,  # this, the caller
             )
         data, plate_reconstruction = self._handle_deprecated_args(
             data, plate_reconstruction, kwargs
@@ -914,7 +914,7 @@ class Raster(object):
                         f"The array returned covers {_reconstructed_raster.extent}, and not {self.extent}, since a regional raster moves. "
                         "Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned.",
                         UserWarning,
-                        stacklevel=2,
+                        stacklevel=2,  # this, the caller
                     )
                 return _reconstructed_raster.data
             return _reconstructed_raster
@@ -2911,6 +2911,7 @@ class Raster(object):
             warnings.warn(
                 "`PlateReconstruction_object` keyword argument is deprecated, use `plate_reconstruction` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _plate_reconstruction = kwargs.pop("PlateReconstruction_object")
 
@@ -2923,6 +2924,7 @@ class Raster(object):
             warnings.warn(
                 "The `filename` keyword argument is deprecated, use `data` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _data = kwargs.pop("filename")
 
@@ -2930,6 +2932,7 @@ class Raster(object):
             warnings.warn(
                 "The `array` keyword argument is deprecated, use `data` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _data = kwargs.pop("array")
 

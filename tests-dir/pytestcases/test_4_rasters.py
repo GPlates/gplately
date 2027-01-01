@@ -6083,3 +6083,18 @@ def test_rasters_do_not_warn_when_there_is_nothing_to_do(two_plate_model, caplog
         assert not np.shares_memory(other.data, raster.data)
     assert raster.to_longitude_signed_180(inplace=True) is raster
     assert [r.message for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_deprecated_arguments_warn_of_the_line_that_calls(tmp_path, two_plate_model):
+    # Python only shows a DeprecationWarning that is of a line of the user's script, by default.
+    lons, lats = np.arange(110.0, 161.0, 5.0), np.arange(-20.0, 21.0, 5.0)
+    filename = _write_wave(tmp_path / "grid.nc", lons, lats)
+    for kwargs in (
+        {"filename": filename},
+        {"array": np.ones((19, 37))},
+        {"data": np.ones((19, 37)), "PlateReconstruction_object": two_plate_model},
+    ):
+        name = list(kwargs)[-1]
+        with pytest.warns(DeprecationWarning, match=name) as warned:
+            gplately.Raster(**kwargs)
+        assert [w.filename for w in warned if name in str(w.message)] == [__file__]

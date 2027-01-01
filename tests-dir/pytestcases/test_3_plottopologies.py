@@ -334,3 +334,32 @@ def test_ridges_and_transforms_do_not_warn(gplot, use):
         warnings.simplefilter("error", UserWarning)
         use(gplot, ax)
     plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "name, use",
+    [
+        ("ridge_transforms", lambda gplot, ax: gplot.ridge_transforms),
+        ("misc_transforms", lambda gplot, ax: gplot.misc_transforms),
+        (
+            "get_ridges_and_transforms",
+            lambda gplot, ax: gplot.get_ridges_and_transforms(),
+        ),
+        ("get_misc_transforms", lambda gplot, ax: gplot.get_misc_transforms()),
+        (
+            "plot_ridges_and_transforms",
+            lambda gplot, ax: gplot.plot_ridges_and_transforms(ax),
+        ),
+        ("plot_misc_transforms", lambda gplot, ax: gplot.plot_misc_transforms(ax)),
+        ("plot_plate_id", lambda gplot, ax: gplot.plot_plate_id(ax, 701)),
+    ],
+)
+def test_deprecation_warnings_are_of_the_line_that_calls(gplot, name, use):
+    # Python only shows a DeprecationWarning that is of a line of the user's script, by default.
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    with pytest.warns(DeprecationWarning, match=name) as warned:
+        use(gplot, ax)
+    # (Matplotlib and others can warn too.)
+    assert [w.filename for w in warned if name in str(w.message)] == [__file__]
+    plt.close(figure)
