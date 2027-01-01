@@ -4177,8 +4177,10 @@ def test_pygmt_draws_a_global_grid_first(tmp_path, raster):
     assert picture.shape[1] / picture.shape[0] == pytest.approx(2.0, rel=0.03)
     # A colour everywhere, and no white, black or gray. (But at the edge of the paper.)
     assert np.ptp(picture[2:-2, 2:-2], axis=-1).min() > 0.1
+    # (Not exactly: PyGMT 0.20 gives a west of -179.99999999999997 for "32 bits".)
     west, east, south, north = figure.region
-    assert (south, north) == (-90.0, 90.0) and west in (-180.0, 0.0)
+    assert (south, north) == pytest.approx((-90.0, 90.0))
+    assert west == pytest.approx(-180.0) or west == pytest.approx(0.0)
     assert east - west == pytest.approx(360.0)
 
 
