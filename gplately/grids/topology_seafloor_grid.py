@@ -1466,8 +1466,11 @@ class TopologySeafloorGrid(object):
                 #       And note that (1) does not really apply here either, because the initial ocean seed points all exist at the
                 #       start time 'from_time=max_time' and all MOR seed points created at 'from_time' also exist at 'from_time'.
                 #
+                # Store as 32-bit integers to save memory/disk-space.
                 active_point_indices = (
-                    topology_reconstruction.get_current_active_point_indices()
+                    topology_reconstruction.get_current_active_point_indices().astype(
+                        np.int32
+                    )
                 )
 
                 # Store the active reconstructed seed point locations and their active point indices for the current time.
