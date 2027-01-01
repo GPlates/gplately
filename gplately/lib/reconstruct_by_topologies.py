@@ -398,7 +398,7 @@ class ReconstructByTopologies(object):
             map_curr_resolved_topology_to_active_point_indices.keys()
         )
 
-        # Decides which plates can't be trusted to place things at the next time (and extrapolates what they move).
+        # Decides which plates to extrapolate to the next time (and extrapolates what they move).
         next_time_placement = self._NextTimePlacement(
             self.plate_reconstruction,
             curr_topological_snapshot,
@@ -519,8 +519,8 @@ class ReconstructByTopologies(object):
 
             # How to move the topology's points to the next time.
             #
-            # If its plate (or, for a deforming network, the plate of any of its boundary sections) can't be trusted at the
-            # next time then each point instead continues its motion over the previous time step for one more step:
+            # If its plate (or, for a deforming network, any of its boundary sections) should be extrapolated to the
+            # next time then each point continues its motion over the previous time step for one more step:
             # by the plate's stage rotation (rigid plate), or along each point's own previous motion (deforming network,
             # whose deformation pyGPlates calculates from the plates of its nearby vertices).
             #
@@ -531,7 +531,7 @@ class ReconstructByTopologies(object):
                 curr_resolved_topology, pygplates.ResolvedTopologicalNetwork  # type: ignore
             ):
                 extrapolate_each_point = (
-                    next_time_placement.is_topology_boundary_untrusted(
+                    next_time_placement.should_extrapolate_topology_boundary(
                         curr_resolved_topology
                     )
                 )
@@ -541,7 +541,7 @@ class ReconstructByTopologies(object):
                         None
                     )
                 )
-                if plate_id is not None and next_time_placement.is_plate_untrusted(
+                if plate_id is not None and next_time_placement.should_extrapolate_plate(
                     plate_id
                 ):
                     extrapolation_rotation = (
@@ -717,9 +717,10 @@ class ReconstructByTopologies(object):
         ] = False
 
     class _NextTimePlacement(object):
-        """Decides which plates can't be trusted to place things at the next time, and extrapolates what they would move.
+        """Decides which plates to extrapolate to the next time (instead of using their rotations there), and extrapolates them.
 
-        A plate's rotation at the next time is not trusted if:
+        What an extrapolated plate moves (its points, and its boundary sections) continues its motion over the previous time step
+        (from the previous time to the current time) for one more step. This is for plates that can't be left to pyGPlates because:
 
         1. the rotation model has no rotation for the plate at the next time (pyGPlates then uses the identity rotation, ie,
            places it at its present-day position), or
@@ -738,9 +739,8 @@ class ReconstructByTopologies(object):
         kms per Myr, at times where many plates change motion at once) are the rotation model's own motion, which moves a
         plate's points and its boundary sections together.
 
-        Anything that an untrusted plate moves is instead extrapolated: it continues its motion over the previous time step
-        (from the previous time to the current time) for one more step. So a plate with no rotation at either of those times
-        is left to pyGPlates, since it has no motion to continue.
+        Either way, a plate can only be extrapolated if it has a motion to continue (a rotation at both the previous and current
+        times). Otherwise it's left to pyGPlates.
         """
 
         IMPLAUSIBLE_MOTION_RATIO = 3.0
@@ -777,8 +777,8 @@ class ReconstructByTopologies(object):
                 )
             )
 
-            # Cache of whether each plate (that has been asked about) is untrusted at the next time.
-            self._is_plate_untrusted = {}
+            # Cache of whether each plate (that has been asked about) should be extrapolated.
+            self._should_extrapolate_plate = {}
 
         @staticmethod
         def _get_rigid_plate_boundaries(topological_snapshot):
@@ -800,24 +800,23 @@ class ReconstructByTopologies(object):
                     )
             return rigid_plate_boundaries
 
-        def is_plate_untrusted(self, plate_id):
-            """Whether the rotation of the plate at the next time can't be trusted (see the class docstring).
+        def should_extrapolate_plate(self, plate_id):
+            """Whether to extrapolate what the plate moves, rather than use its rotation at the next time (see the class).
 
-            If so, what the plate moves is extrapolated. So this is False for a plate with no motion over the previous step:
-            not because its rotation is known to be good, but because there's no motion to continue in its place.
+            A plate with no motion over the previous step can't be extrapolated.
             """
-            is_untrusted = self._is_plate_untrusted.get(plate_id)
-            if is_untrusted is None:
+            should_extrapolate = self._should_extrapolate_plate.get(plate_id)
+            if should_extrapolate is None:
                 has_ended = (
                     plate_id in self._curr_rigid_plate_boundaries
                     and plate_id not in self._next_rigid_plate_ids
                 )
-                is_untrusted = self._has_previous_motion(plate_id) and (
+                should_extrapolate = self._has_previous_motion(plate_id) and (
                     not self._has_rotation(plate_id, self.next_time)
                     or (has_ended and self._is_motion_implausible(plate_id))
                 )
-                self._is_plate_untrusted[plate_id] = is_untrusted
-            return is_untrusted
+                self._should_extrapolate_plate[plate_id] = should_extrapolate
+            return should_extrapolate
 
         def _has_rotation(self, plate_id, time):
             """Whether the rotation model has a rotation for the plate at the time."""
@@ -883,28 +882,28 @@ class ReconstructByTopologies(object):
                 plate_ids = (feature.get_reconstruction_plate_id(None),)
             return [plate_id for plate_id in plate_ids if plate_id is not None]
 
-        def is_feature_untrusted(self, feature):
-            """Whether any plate that moves the (topological section) feature is untrusted at the next time.
+        def should_extrapolate_feature(self, feature):
+            """Whether to extrapolate the (topological section) feature, because a plate that moves it should be.
 
-            If so, the feature is extrapolated, which needs a previous motion for *all* the plates that move it.
+            That needs a motion over the previous step for *all* the plates that move it (eg, both plates of a mid-ocean ridge).
             """
             plate_ids = self.get_feature_plate_ids(feature)
             return any(
-                self.is_plate_untrusted(plate_id) for plate_id in plate_ids
+                self.should_extrapolate_plate(plate_id) for plate_id in plate_ids
             ) and all(self._has_previous_motion(plate_id) for plate_id in plate_ids)
 
-        def is_topology_boundary_untrusted(self, resolved_topology):
-            """Whether the plate of any boundary section of the resolved topology is untrusted at the next time."""
+        def should_extrapolate_topology_boundary(self, resolved_topology):
+            """Whether any boundary section of the resolved topology should be extrapolated."""
             for boundary_sub_segment in resolved_topology.get_boundary_sub_segments():
                 # A topological *line* section is moved by the features of its own sub-segments.
                 line_sub_segments = boundary_sub_segment.get_sub_segments()
                 if line_sub_segments:
                     if any(
-                        self.is_feature_untrusted(line_sub_segment.get_feature())
+                        self.should_extrapolate_feature(line_sub_segment.get_feature())
                         for line_sub_segment in line_sub_segments
                     ):
                         return True
-                elif self.is_feature_untrusted(boundary_sub_segment.get_feature()):
+                elif self.should_extrapolate_feature(boundary_sub_segment.get_feature()):
                     return True
             return False
 
@@ -987,9 +986,9 @@ class ReconstructByTopologies(object):
         def get_next_points_of_present_day_feature(self, feature):
             """The points, at the next time, of a feature holding a single geometry (at present day).
 
-            Extrapolated if a plate moving it is untrusted at the next time, otherwise reconstructed to the next time.
+            Extrapolated if it should be, otherwise reconstructed to the next time.
             """
-            if self.is_feature_untrusted(feature):
+            if self.should_extrapolate_feature(feature):
                 next_geometry = self.extrapolate_geometry(
                     self._reconstruct_single_geometry(feature, self.previous_time),
                     self._reconstruct_single_geometry(feature, self.current_time),
@@ -1101,9 +1100,9 @@ class ReconstructByTopologies(object):
                                 # Line section must be a ReconstructedFeatureGeometry (ie, can't be ResolvedTopologicalLine)
                                 # since a topological line cannot have sections that are also topological lines.
 
-                                # If a plate moving the feature can't be trusted at 'next_time' then use a copy of the feature
+                                # If the feature should be extrapolated to 'next_time' then use a copy of the feature
                                 # holding its geometry extrapolated to 'next_time'.
-                                if self._next_time_placement.is_feature_untrusted(
+                                if self._next_time_placement.should_extrapolate_feature(
                                     curr_line_section_feature
                                 ):
                                     curr_line_section_geometry_property_name = (
@@ -1204,9 +1203,9 @@ class ReconstructByTopologies(object):
 
                     else:  # boundary section is a ReconstructedFeatureGeometry ...
 
-                        # If a plate moving the feature can't be trusted at 'next_time' then use a copy of the feature
+                        # If the feature should be extrapolated to 'next_time' then use a copy of the feature
                         # holding its geometry extrapolated to 'next_time'.
-                        if self._next_time_placement.is_feature_untrusted(
+                        if self._next_time_placement.should_extrapolate_feature(
                             curr_boundary_section_feature
                         ):
                             curr_boundary_section_geometry_property_name = (
@@ -1453,7 +1452,7 @@ class ReconstructByTopologies(object):
                         self.curr_time,
                     )
 
-                    # Move it to 'next_time' (reconstructed, or extrapolated if a plate moving it can't be trusted there).
+                    # Move it to 'next_time' (reconstructed, or extrapolated if it should be).
                     next_boundary_sub_segment_points = self.next_time_placement.get_next_points_of_present_day_feature(
                         curr_boundary_sub_segment_feature
                     )
@@ -1516,7 +1515,7 @@ class ReconstructByTopologies(object):
                     self.curr_time,
                 )
 
-                # Move each to 'next_time' (reconstructed, or extrapolated if a plate moving it can't be trusted there),
+                # Move each to 'next_time' (reconstructed, or extrapolated if it should be),
                 # and add its (potentially reversed) points to the next polygon boundary.
                 for feature_index, feature in enumerate(
                     curr_boundary_sub_sub_segment_features

@@ -243,7 +243,7 @@ def _plate_a_rotations(lon_moved_in_step):
     ] + FIXED_TRENCH_ROTATIONS[2:]
 
 
-def test_plate_that_has_ended_is_trusted_if_its_rotation_is_plausible(tmp_path):
+def test_plate_that_has_ended_is_not_extrapolated_if_its_rotation_is_plausible(tmp_path):
     # Plate A's topology ends at 9.5 Ma, but its rotations carry on sensibly (2 degrees/Myr, after 1 degree/Myr), as those
     # of a plate that merges into another do. So they're used, rather than continuing its previous motion.
     rotation_model = _rotation_model(tmp_path, _plate_a_rotations(2.0))
