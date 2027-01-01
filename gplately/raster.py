@@ -213,7 +213,7 @@ class Raster(object):
             warnings.warn(
                 "The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. A global one can be put on -180 to 180 with Raster.to_longitude_signed_180().",
                 DeprecationWarning,
-                stacklevel=2,
+                stacklevel=2,  # this, the caller
             )
         data, plate_reconstruction = self._handle_deprecated_args(
             data, plate_reconstruction, kwargs
@@ -351,7 +351,7 @@ class Raster(object):
             # (This sets the time: it reconstructs from the time the raster has until then.)
             self.reconstruct(new_time_f, inplace=True)
         else:
-            logger.warning(
+            logger.debug(
                 f"The given reconstruction time {new_time_f} Ma is the same as the current time {self._time} Ma. Nothing will be done."
             )
 
@@ -914,7 +914,7 @@ class Raster(object):
                         f"The array returned covers {_reconstructed_raster.extent}, and not {self.extent}, since a regional raster moves. "
                         "Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned.",
                         UserWarning,
-                        stacklevel=2,
+                        stacklevel=2,  # this, the caller
                     )
                 return _reconstructed_raster.data
             return _reconstructed_raster
@@ -1355,7 +1355,7 @@ class Raster(object):
             )
         if nx > 3601 or ny > 1801:
             logger.warning(
-                f"The resulting grid after resampling would have shape ({ny}, {nx}). It may take too long to reconstruct. Consider using smaller spacings."
+                f"The resampled grid is large: its shape is ({ny}, {nx}). It can take a long time to resample and reconstruct. Larger spacings give a smaller grid."
             )
         lonq, latq = np.meshgrid(lons, lats)
 
@@ -1872,10 +1872,10 @@ class Raster(object):
     def to_longitude_signed_180(self, inplace=False):
         """Convert a grid's longitude coordinates to the [-180, 180] convention."""
         if self.longitude_convention == LongitudeConvention.SIGNED_180:
-            logger.warning(
-                "The raster is already in the [-180, 180] longitude convention. No conversion is performed. Returning the original raster object."
+            logger.debug(
+                "The raster is already in the [-180, 180] longitude convention. No conversion is performed."
             )
-            return self
+            return self if inplace else self.copy()
         _grid_data, _lons = _convert_longitude(
             self.data,
             self.lons,
@@ -2033,9 +2033,8 @@ class Raster(object):
         # it means user wants to reconstruct the raster data using a different anchor plate ID or
         # even a different compatible rotation model, we go ahead and reconstruct it.
         if rotation_model is None and math.isclose(to_time, from_time):
-            warnings.warn(
-                "Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged",
-                UserWarning,
+            logger.debug(
+                "Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged"
             )
             return self.copy()
 
@@ -2912,6 +2911,7 @@ class Raster(object):
             warnings.warn(
                 "`PlateReconstruction_object` keyword argument is deprecated, use `plate_reconstruction` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _plate_reconstruction = kwargs.pop("PlateReconstruction_object")
 
@@ -2924,6 +2924,7 @@ class Raster(object):
             warnings.warn(
                 "The `filename` keyword argument is deprecated, use `data` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _data = kwargs.pop("filename")
 
@@ -2931,6 +2932,7 @@ class Raster(object):
             warnings.warn(
                 "The `array` keyword argument is deprecated, use `data` instead",
                 DeprecationWarning,
+                stacklevel=3,  # this, __init__(), the caller
             )
             _data = kwargs.pop("array")
 

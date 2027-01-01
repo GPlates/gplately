@@ -107,10 +107,13 @@ And these give something else, without an error:
 * `Raster.clip_by_extent()` returns the right coordinates for rasters that do not start at -180 and -90.
 * Resampling or resizing a pixel-registered global `Raster` gives another, rather than one with a gap at the dateline and the poles.
 * `PlateReconstruction.total_continental_arc_length()` accepts a filename again, and `reconstruct_grid()` takes the coordinates of a file from the file.
+* Python shows the deprecation warnings of `PlotTopologies.get_ridges_and_transforms()`, and of the old arguments of `Raster` (`filename`, `array` and `PlateReconstruction_object`) and `SeafloorGrid` (`PlateReconstruction_object`, `PlotTopologies_object` and `zval_names`). They were hidden by default, since they were of a line in GPlately rather than of the line that calls it.
 
 ### Other Changes
 
 * The `realign` argument of `Raster` is deprecated, since `Raster` works on any longitudes. A global one can be put on -180 to 180 with `Raster.to_longitude_signed_180()`.
+* `PlotTopologies` no longer warns that its ridges and transforms changed in GPlately 2.0.0 ([#502](https://github.com/GPlates/gplately/issues/502)), which it did each time they were plotted or looked up. The change itself is under "Breaking Changes" in the [2.0.0 release notes](release-notes-2.0.0.md).
+* `Raster` and `reconstruct_grid()` no longer warn when there is nothing to do: reconstructing to the time that the raster is already at (as a loop over times from 0 Ma does), or converting one that is already on longitudes of -180 to 180. They return a copy then, where `reconstruct_grid()` and `Raster.to_longitude_signed_180()` returned what they were given.
 * `ContinentContouring`'s first parameter is renamed from `rotaton_model_or_features` (a misspelling) to `rotation_model_or_features`. Code that passes it by name needs the new name.
 * Adds joblib and psutil as dependencies, used by the paleobathymetry workflow to run in parallel within a memory limit.
 * Requires pyGPlates 1.1.0 or later. With conda, GPlately now needs Python 3.12 or later (conda-forge's rasterio can't be installed with pyGPlates 1.1 on earlier Pythons); with pip, Python 3.10 or later, as before.

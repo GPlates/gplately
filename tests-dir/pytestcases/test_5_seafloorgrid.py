@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from netCDF4 import Dataset
+from conftest import gplately_plot_topologies_object as gplot
 from conftest import gplately_seafloorgrid_object as seafloorgrid
 from conftest import gridding_times, logger
 
@@ -193,3 +194,19 @@ def test_deprecated_SeafloorGrid_alias():
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         from gplately import TopologySeafloorGrid  # noqa: F401
+
+
+def test_deprecated_arguments_warn_of_the_line_that_calls(gplot, tmp_path):
+    # Python only shows a DeprecationWarning that is of a line of the user's script, by default.
+    with pytest.warns(DeprecationWarning) as warned:
+        gplately.TopologySeafloorGrid(
+            PlateReconstruction_object=gplot.plate_reconstruction,
+            PlotTopologies_object=gplot,
+            zval_names=["SPREADING_RATE"],
+            max_time=1,
+            min_time=0,
+            ridge_time_step=1,
+            save_directory=str(tmp_path),
+        )
+    for name in ("PlateReconstruction_object", "PlotTopologies_object", "zval_names"):
+        assert [w.filename for w in warned if name in str(w.message)] == [__file__]

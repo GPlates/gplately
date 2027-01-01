@@ -155,6 +155,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlateReconstruction_object` argument has been deprecated, use `plate_reconstruction` instead",
                     DeprecationWarning,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
                 # See if 'plate_reconstruction' is also specified (as first positional argument or a keyword argument).
                 if len(args) >= 1 or "plate_reconstruction" in kwargs:
@@ -185,6 +186,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlotTopologies_object` argument has been deprecated, use `continent_polygon_features` instead",
                     DeprecationWarning,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
                 # Get the features from the PlotTopologies object
                 # (not the reconstructed geometries at a specific time, as it was previously used for).
@@ -202,6 +204,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`zval_names` keyword argument has been deprecated, it is no longer used",
                     DeprecationWarning,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
 
             init(self, *args, **kwargs)
@@ -872,7 +875,7 @@ class TopologySeafloorGrid(object):
             extent=(-180, 180, -90, 90),
             fill_value=False,
         )
-        logger.warning(
+        logger.info(
             f"Finished building a continental mask at {time} Ma using ptt's 'Continent Contouring'!"
             + " For more information about 'Continent Contouring', visit https://github.com/EarthByte/continent-contouring."
         )
@@ -1863,7 +1866,7 @@ SEAFLOOR_GRID_DEPRECATION_MESSAGE = (
 
 def __getattr__(name):
     if name == "SeafloorGrid":
-        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
+        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)  # this, the caller
         return TopologySeafloorGrid
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

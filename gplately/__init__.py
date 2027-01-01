@@ -203,7 +203,9 @@ def __getattr__(name):
         from .grids.topology_seafloor_grid import SEAFLOOR_GRID_DEPRECATION_MESSAGE
 
         warnings.warn(
-            SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2
+            SEAFLOOR_GRID_DEPRECATION_MESSAGE,
+            DeprecationWarning,
+            stacklevel=2,  # this, the caller
         )
         return TopologySeafloorGrid
     # 'gplately.oceans' is in 'sys.modules' (above), but importing it that way doesn't make it an attribute.
