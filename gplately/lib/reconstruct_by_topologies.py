@@ -17,7 +17,7 @@
 import logging
 import math
 import os
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 import pygplates
@@ -68,11 +68,16 @@ class ReconstructByTopologies(object):
         point_begin_times: Union[np.ndarray, list, None] = None,
         point_end_times: Union[np.ndarray, list, None] = None,
         continent_mask_filepath_format=None,
+        uncovered_points_warning_times: Optional[set] = None,
     ):
         """
         continent_mask_filepath_format: str
             The format of the file path of the continental mask grids that is converted to a
             file path using ``continent_mask_filepath_format.format(time)``.
+        uncovered_points_warning_times: set, optional
+            The times at which a warning has already been logged about points that fell outside all topologies. There's no
+            further warning at those times, and any new ones are added to the set. So reconstructions that share a set warn
+            once about the gap at a time, rather than once each.
         """
 
         self.plate_reconstruction = plate_reconstruction
@@ -138,6 +143,11 @@ class ReconstructByTopologies(object):
                 )
 
         self._continent_mask_filepath_format = continent_mask_filepath_format
+
+        # Note: Don't replace an *empty* set (it's the caller's, to share).
+        if uncovered_points_warning_times is None:
+            uncovered_points_warning_times = set()
+        self._uncovered_points_warning_times = uncovered_points_warning_times
 
     def reconstruct(self):
         # Initialise the reconstruction.
@@ -355,12 +365,18 @@ class ReconstructByTopologies(object):
                 curr_active_point_resolved_topology
             ].append(curr_point_index)
 
-        # Warn if enough points fell outside all resolved topologies that it isn't just a crack between topologies.
+        # Warn if enough points fell outside all resolved topologies that it isn't just a crack between topologies
+        # (unless there's already been a warning at this time).
+        #
+        # Note: Reconstructions sharing these times can begin at different times, so their current times can differ by rounding.
+        warning_time = round(float(current_time), 6)
         if (
             num_uncovered_points > self.UNCOVERED_POINTS_WARNING_MIN_COUNT
             and num_uncovered_points
             > self.UNCOVERED_POINTS_WARNING_FRACTION * num_curr_active_points
+            and warning_time not in self._uncovered_points_warning_times
         ):
+            self._uncovered_points_warning_times.add(warning_time)
             logger.warning(
                 "Reconstructing from %g to %g Ma: deactivated %d of %d active points (%.2f%%) that fell outside all topologies "
                 "at %g Ma. The topologies leave a gap there, which may be an error in the plate model.",

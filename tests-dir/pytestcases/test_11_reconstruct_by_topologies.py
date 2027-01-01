@@ -378,6 +378,85 @@ def test_a_few_points_outside_all_topologies_are_not_warned_about(tmp_path, capl
     )
 
 
+def _uncovered_points_warnings(caplog):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "fell outside all topologies" in record.getMessage()
+    ]
+
+
+def test_reconstructions_sharing_warning_times_warn_once_about_a_gap(tmp_path, caplog):
+    rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
+    features, _ = _two_plate_model(rotation_model)
+    plate_reconstruction = gplately.PlateReconstruction(
+        rotation_model, topology_features=features
+    )
+    # Latitude 40 is outside both plates.
+    points = [pygplates.PointOnSphere(40, lon) for lon in range(-10, 10)]
+
+    def num_warnings(begin_time, **kwargs):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="gplately"):
+            ReconstructByTopologies(
+                plate_reconstruction, begin_time, begin_time - 1, 1.0, points, **kwargs
+            ).reconstruct()
+        return len(_uncovered_points_warnings(caplog))
+
+    warning_times = set()
+    assert num_warnings(10.0, uncovered_points_warning_times=warning_times) == 1
+    assert num_warnings(10.0, uncovered_points_warning_times=warning_times) == 0
+    # The same time, other than rounding.
+    assert num_warnings(10.0 + 1e-9, uncovered_points_warning_times=warning_times) == 0
+    # The gap at another time.
+    assert num_warnings(9.0, uncovered_points_warning_times=warning_times) == 1
+    assert warning_times == {10.0, 9.0}
+    # Reconstructions that don't share the times always warn.
+    assert num_warnings(10.0) == 1
+    assert num_warnings(10.0) == 1
+
+
+def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
+    # Plates A and B spread apart (A moves west at 1 degree/Myr) until both end at 9.5 Ma, leaving the whole globe uncovered.
+    rotation_model = _rotation_model(
+        tmp_path,
+        ["1 0.0 90.0 0.0 0.0 0", "1 30.0 90.0 0.0 30.0 0"] + FIXED_TRENCH_ROTATIONS[2:],
+    )
+    features, _ = _two_plate_model(
+        rotation_model, trench_feature_type=pygplates.FeatureType.gpml_mid_ocean_ridge
+    )
+    plate_a, plate_b = features[-2:]
+    for plate in (plate_a, plate_b):
+        plate.set_valid_time(30.0, 9.5)
+    continent = pygplates.Feature()
+    continent.set_reconstruction_plate_id(2)
+    continent.set_geometry(pygplates.PolygonOnSphere([(5, 25), (5, 30), (10, 30), (10, 25)]))
+
+    grid = gplately.TopologySeafloorGrid(
+        gplately.PlateReconstruction(rotation_model, topology_features=features),
+        max_time=11,
+        min_time=8,
+        ridge_time_step=1,
+        save_directory=str(tmp_path / "grids"),
+        grid_spacing=1.0,
+        refinement_levels=3,
+        continent_polygon_features=[continent],
+        nprocs=1,
+    )
+    # The initial seed points (covering the globe) meet the gap around the two plates at 11 Ma, and those left meet the gap
+    # at 9 Ma. The ridge seed points created at 10 Ma also meet the gap at 9 Ma, but that has already been warned about.
+    # The second run warns again.
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="gplately"):
+            grid.reconstruct_by_topologies()
+        messages = _uncovered_points_warnings(caplog)
+        assert [message.split(":")[0] for message in messages] == [
+            "Reconstructing from 11 to 10 Ma",
+            "Reconstructing from 9 to 8 Ma",
+        ]
+
+
 def test_topology_that_cannot_be_rebuilt_deactivates_only_its_points(tmp_path, caplog):
     rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
     features, sections = _two_plate_model(rotation_model)

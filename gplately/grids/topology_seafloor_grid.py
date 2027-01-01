@@ -48,6 +48,14 @@ from ..raster import Raster
 
 logger = logging.getLogger("gplately")
 
+# The times at which this process has warned, in the current gridding run, about seed points that fell outside all topologies.
+#
+# The seed points created at each time are reconstructed separately, and all those that exist at the time of a gap in the
+# topologies meet it. So they share these times, to avoid warning about the same gap once for each time seed points were created.
+#
+# Note: This is not an attribute of TopologySeafloorGrid because a worker process gets a new copy of that with each chunk of work.
+_uncovered_seed_points_warning_times = set()
+
 
 class TopologySeafloorGrid(object):
     """Generate grids that track data atop global ocean basin points (which emerge from mid-ocean ridges) through geological time.
@@ -1212,6 +1220,10 @@ class TopologySeafloorGrid(object):
 
         logger.info("Reconstructing ocean seed points using topologies...")
 
+        # Each run warns again about the gaps in the topologies (it might use a different plate model).
+        # Worker processes are created below, so they also start without any times.
+        _uncovered_seed_points_warning_times.clear()
+
         # At each time (between `min_time` and `max_time`) generate seed points (for that time) and reconstruct them to `min_time`.
         #
         # When time is `max_time` the seed points will be the *initial* ocean seed points, and
@@ -1406,6 +1418,7 @@ class TopologySeafloorGrid(object):
             point_begin_times=appearance_times,
             # This filename string should not have a time formatted into it - this is taken care of later...
             continent_mask_filepath_format=self.continent_mask_filepath,
+            uncovered_points_warning_times=_uncovered_seed_points_warning_times,
         )
 
         # Initialise the reconstruction.
