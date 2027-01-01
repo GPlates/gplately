@@ -217,6 +217,22 @@ def test_trench_without_rotation_at_next_time_moves_by_its_previous_motion(
     _assert_moved(active, {-30.0: -29.0, -5.0: -4.0, -3.5: -2.5, 0.5: -1.5, 5.0: 3.0})
 
 
+def test_plate_without_a_previous_motion_is_not_extrapolated(tmp_path):
+    # Two steps past the end of plate A's rotations (at 9.5 Ma). The first step continues its previous motion. In the second,
+    # it has no rotation at the current time either, so there's no motion over the previous step to continue: pyGPlates
+    # places it (at its present-day position, at both times), and its points and boundaries stay where they are.
+    rotation_model = _rotation_model(
+        tmp_path,
+        ["1 9.5 90.0 0.0 -9.5 0", "1 30.0 90.0 0.0 -30.0 0"]
+        + FIXED_TRENCH_ROTATIONS[2:],
+    )
+    features, _ = _two_plate_model(rotation_model)
+    # Plate A's western boundary is at longitude -30 when placed at its present-day position.
+    lons = [-25.0, -15.0, -5.0, -0.5, 5.0]
+    active = _reconstruct(rotation_model, features, lons, begin=9.0, end=8.0)
+    _assert_moved(active, {lon: lon for lon in lons})
+
+
 def _plate_a_rotations(lon_moved_in_step):
     """Plate A moves east at 1 degree/Myr until 10 Ma, then by this many degrees over the 10 to 9 Ma step."""
     return [

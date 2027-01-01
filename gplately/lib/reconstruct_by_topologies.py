@@ -412,7 +412,7 @@ class ReconstructByTopologies(object):
                 # One unusual topology shouldn't abort the whole reconstruction (which may be hours into a gridding run).
                 # Its points get deactivated below, as for a topology that cannot be resolved at the next time.
                 #
-                # Note: Any section features already added for it are harmless (nothing references them).
+                # Note: Any section features already added for it are harmless (only other topologies that share them use them).
                 curr_resolved_topology_failures[curr_resolved_topology] = (
                     "its boundary could not be rebuilt for the next time ({}: {})".format(
                         type(error).__name__, error
@@ -557,7 +557,7 @@ class ReconstructByTopologies(object):
                         curr_active_point, next_time
                     )
                 # This should not be None because the currently active point has previously been determined to be inside
-                # the current resolved topology (in the previous time step). But if it is, the point can't be moved, so deactivate it.
+                # the current resolved topology. But if it is, the point can't be moved, so deactivate it.
                 if next_active_point is None:
                     self._point_is_currently_active[point_index] = False
                     continue
@@ -723,7 +723,8 @@ class ReconstructByTopologies(object):
         plate's points and its boundary sections together.
 
         Anything that an untrusted plate moves is instead extrapolated: it continues its motion over the previous time step
-        (from the previous time to the current time) for one more step.
+        (from the previous time to the current time) for one more step. So a plate with no rotation at either of those times
+        is left to pyGPlates, since it has no motion to continue.
         """
 
         IMPLAUSIBLE_MOTION_RATIO = 3.0
@@ -747,7 +748,8 @@ class ReconstructByTopologies(object):
             # the next time.
             #
             # Note: The next step resolves the topologies at this next time anyway (as its current time),
-            #       and PlateReconstruction keeps the last snapshot it resolved, so this costs no extra resolve.
+            #       and PlateReconstruction keeps the last snapshot it resolved, so this costs one extra resolve in a whole
+            #       reconstruction (at its end time).
             self._curr_rigid_plate_boundaries = self._get_rigid_plate_boundaries(
                 curr_topological_snapshot
             )
@@ -786,23 +788,31 @@ class ReconstructByTopologies(object):
             """Whether the rotation of the plate at the next time can't be trusted (see the class docstring)."""
             is_untrusted = self._is_plate_untrusted.get(plate_id)
             if is_untrusted is None:
-                has_rotation = (
-                    self.rotation_model.get_rotation(
-                        self.next_time,
-                        plate_id,
-                        use_identity_for_missing_plate_ids=False,
-                    )
-                    is not None
-                )
                 has_ended = (
                     plate_id in self._curr_rigid_plate_boundaries
                     and plate_id not in self._next_rigid_plate_ids
                 )
-                is_untrusted = not has_rotation or (
-                    has_ended and self._is_motion_implausible(plate_id)
+                is_untrusted = self._has_previous_motion(plate_id) and (
+                    not self._has_rotation(plate_id, self.next_time)
+                    or (has_ended and self._is_motion_implausible(plate_id))
                 )
                 self._is_plate_untrusted[plate_id] = is_untrusted
             return is_untrusted
+
+        def _has_rotation(self, plate_id, time):
+            """Whether the rotation model has a rotation for the plate at the time."""
+            return (
+                self.rotation_model.get_rotation(
+                    time, plate_id, use_identity_for_missing_plate_ids=False
+                )
+                is not None
+            )
+
+        def _has_previous_motion(self, plate_id):
+            """Whether the plate has a motion over the previous step (to continue, or to compare with)."""
+            return self._has_rotation(plate_id, self.previous_time) and self._has_rotation(
+                plate_id, self.current_time
+            )
 
         def _is_motion_implausible(self, plate_id):
             """Whether the plate's rotation over this step moves its boundary implausibly far, given the previous step."""
@@ -854,11 +864,14 @@ class ReconstructByTopologies(object):
             return [plate_id for plate_id in plate_ids if plate_id is not None]
 
         def is_feature_untrusted(self, feature):
-            """Whether any plate that moves the (topological section) feature is untrusted at the next time."""
+            """Whether any plate that moves the (topological section) feature is untrusted at the next time.
+
+            If so, the feature is extrapolated, which needs a previous motion for *all* the plates that move it.
+            """
+            plate_ids = self.get_feature_plate_ids(feature)
             return any(
-                self.is_plate_untrusted(plate_id)
-                for plate_id in self.get_feature_plate_ids(feature)
-            )
+                self.is_plate_untrusted(plate_id) for plate_id in plate_ids
+            ) and all(self._has_previous_motion(plate_id) for plate_id in plate_ids)
 
         def is_topology_boundary_untrusted(self, resolved_topology):
             """Whether the plate of any boundary section of the resolved topology is untrusted at the next time."""
@@ -980,8 +993,8 @@ class ReconstructByTopologies(object):
             # Reconstruct it by plate ID. Remove the reconstruction method (rather than set it to 'ByPlateId') since many
             # feature types don't allow that property (eg, gpml:Fault, gpml:Coastline, gpml:Suture), and absent it means 'ByPlateId'.
             pinned_feature.remove(pygplates.PropertyName.gpml_reconstruction_method)  # type: ignore
-            # Note: Don't verify against the information model. The feature already has a geometry with this property name,
-            #       but files can hold property names that the feature type doesn't list.
+            # Note: Don't verify any of these against the information model. In particular, the feature already has a geometry
+            #       with this property name, but files can hold property names that the feature type doesn't list.
             pinned_feature.set_reconstruction_plate_id(
                 self.anchor_plate_id,
                 verify_information_model=pygplates.VerifyInformationModel.no,  # type: ignore
