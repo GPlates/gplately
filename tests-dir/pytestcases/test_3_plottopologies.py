@@ -1,5 +1,7 @@
 import inspect
+import warnings
 
+import cartopy.crs as ccrs
 import matplotlib.pyplot as plt  # pyright: ignore[reportMissingModuleSource]
 import numpy as np
 import pytest  # pyright: ignore[reportMissingImports]
@@ -298,4 +300,37 @@ def test_plotting_functions_take_the_arguments_of_2_0(gplot, tmp_path):
     np.testing.assert_array_equal(arrows.U, named.U)
     speeds = np.hypot(arrows.U, arrows.V)
     assert speeds[speeds > 0] == pytest.approx(1.0)
+    plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda gplot, ax: gplot.ridges,
+        lambda gplot, ax: gplot.transforms,
+        lambda gplot, ax: gplot.get_ridges(),
+        lambda gplot, ax: gplot.get_transforms(),
+        lambda gplot, ax: gplot.plot_ridges(ax),
+        lambda gplot, ax: gplot.plot_transforms(ax),
+        lambda gplot, ax: gplot.get_all_topological_sections(),
+        lambda gplot, ax: gplot.plot_all_topological_sections(ax),
+    ],
+    ids=[
+        "ridges",
+        "transforms",
+        "get_ridges",
+        "get_transforms",
+        "plot_ridges",
+        "plot_transforms",
+        "get_all_topological_sections",
+        "plot_all_topological_sections",
+    ],
+)
+def test_ridges_and_transforms_do_not_warn(gplot, use):
+    # They warned, on every call, that they had changed in 2.0.0 (issue #502).
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        use(gplot, ax)
     plt.close(figure)
