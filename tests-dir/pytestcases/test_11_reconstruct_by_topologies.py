@@ -238,7 +238,8 @@ def test_plate_without_a_previous_motion_is_not_extrapolated(tmp_path):
 def test_plate_with_a_rotation_at_the_current_time_only_is_not_extrapolated(tmp_path):
     # Plate B (and its trench) has rotations from 10.5 to 9.5 Ma only: it has a rotation at 10 Ma, but none at 11 or 9 Ma. So it
     # has no motion over the previous step, and pyGPlates places the trench at its present-day position (longitude 5) at 9 Ma.
-    # (Continuing the apparent motion from present day to 10 Ma would place it at longitude -5, consuming points on A.)
+    # (Continuing its apparent motion over the previous step, from its present-day position at 11 Ma to longitude 0 at 10 Ma,
+    # would place it at longitude -5, consuming points on A.)
     rotation_model = _rotation_model(
         tmp_path,
         FIXED_TRENCH_ROTATIONS[:2] + ["2 9.5 90.0 0.0 -5.0 0", "2 10.5 90.0 0.0 -5.0 0"],
@@ -405,7 +406,9 @@ def test_a_few_points_outside_all_topologies_are_not_warned_about(tmp_path, capl
 
 
 @pytest.mark.parametrize("lons_outside_mask", [[-20.0], [35.0], [-20.0, 35.0]])
-def test_points_outside_a_regional_continent_mask_use_its_nearest_edge(tmp_path, lons_outside_mask):
+def test_points_east_or_west_of_a_regional_continent_mask_use_its_nearest_edge(
+    tmp_path, lons_outside_mask
+):
     rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
     features, _ = _two_plate_model(rotation_model)
     # The mask covers longitudes -10 to 30 (every 1 degree), and is continent from 15 to 30.
@@ -427,6 +430,31 @@ def test_points_outside_a_regional_continent_mask_use_its_nearest_edge(tmp_path,
     if -20.0 in lons_outside_mask:
         expected[-20.0] = -19.0
     _assert_moved(active, expected)
+
+
+@pytest.mark.parametrize("lat, expected_lons", [(-10.0, [-5.0, 10.0]), (10.0, [])])
+def test_points_north_or_south_of_a_regional_continent_mask_use_its_nearest_edge(
+    tmp_path, lat, expected_lons
+):
+    rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
+    features, _ = _two_plate_model(rotation_model)
+    # The mask covers latitudes -5 to 5 (every 1 degree), and is continent from 1 to 5.
+    mask = np.zeros((11, 81), dtype="i1")
+    mask[6:, :] = 1
+    mask_filepath_format = str(tmp_path / "mask_{:0.2f}Ma.nc")
+    for time in (10.0, 9.0):
+        write_netcdf_grid(
+            mask_filepath_format.format(time), mask, extent=(-40, 40, -5, 5), fill_value=False
+        )
+    active = _reconstruct(
+        rotation_model,
+        features,
+        [-5.0, 10.0],
+        lat=lat,
+        continent_mask_filepath_format=mask_filepath_format,
+    )
+    # The mask's southern edge is ocean, and its northern edge is continent.
+    assert sorted(active) == expected_lons
 
 
 def _uncovered_points_warnings(caplog):
