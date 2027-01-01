@@ -3,13 +3,11 @@
 
 # matplotlib.use("QtAgg")
 
-import os
 import sys
 
 from gplately.mapping.cartopy_plot import _create_a_basic_cartopy_ax
 from gplately.mapping.pygmt_plot import PygmtPlotEngine
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 # pyright: reportMissingImports=false
 
 import cartopy.crs as ccrs  # pyright: ignore[reportMissingImports]

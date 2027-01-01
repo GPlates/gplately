@@ -34,13 +34,10 @@ Usage
     python test_rotate_grid.py
 """
 
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 
 import numpy as np
 import requests

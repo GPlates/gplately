@@ -222,11 +222,7 @@ as encoded by a plate reconstruction model.
 
 .. code-block:: python
    :linenos:
-   :emphasize-lines: 11, 20
-
-   import os
-
-   os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
+   :emphasize-lines: 7, 16
 
    from gplately import TopologySeafloorGrid, auxiliary
 

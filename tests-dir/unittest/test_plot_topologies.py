@@ -3,7 +3,6 @@
 
 # matplotlib.use("QtAgg")
 
-import os
 import sys
 
 from gplately.mapping.cartopy_plot import _create_a_basic_cartopy_ax
@@ -14,7 +13,6 @@ import pygmt
 # pyright: reportMissingImports=false
 # pyright: reportMissingModuleSource=false
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import matplotlib.pyplot as plt
 from common import MODEL_REPO_DIR, save_fig
 

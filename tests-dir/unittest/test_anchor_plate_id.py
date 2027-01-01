@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import os
 import sys
 
 import cartopy.crs as ccrs
@@ -8,7 +7,6 @@ import matplotlib.pyplot as plt
 from common import MODEL_REPO_DIR, save_fig
 from plate_model_manager import PlateModelManager
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import gplately
 
 print(gplately.__file__)

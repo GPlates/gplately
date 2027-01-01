@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-import os
 import sys
 
 # pyright: reportMissingImports=false
 # pyright: reportMissingModuleSource=false
 import xarray as xr
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
-
 from gplately.auxiliary import get_gplot
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
 from common import MODEL_REPO_DIR, save_fig, _get_topo_raster

@@ -1,4 +1,6 @@
 import math
+import os
+import subprocess
 import sys
 import warnings
 
@@ -573,3 +575,19 @@ def test_ptt_subduction_convergence_over_time_rejects(
             time_increment,
         )
     assert not list(tmp_path.iterdir())
+
+
+def test_version_is_all_that_is_printed(tmp_path):
+    # A development version printed a warning each time it was imported (issue #253).
+    result = subprocess.run(
+        [sys.executable, "-m", "gplately", "--version"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        # (Debug logging is printed.)
+        env={k: v for k, v in os.environ.items() if k != "GPLATELY_DEBUG"},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split() == [gplately.__version__]
+    assert "development version" not in result.stderr
