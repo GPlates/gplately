@@ -872,7 +872,7 @@ class TopologySeafloorGrid(object):
             extent=(-180, 180, -90, 90),
             fill_value=False,
         )
-        logger.warning(
+        logger.info(
             f"Finished building a continental mask at {time} Ma using ptt's 'Continent Contouring'!"
             + " For more information about 'Continent Contouring', visit https://github.com/EarthByte/continent-contouring."
         )

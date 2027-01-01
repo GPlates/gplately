@@ -1,4 +1,5 @@
 import copy
+import logging
 import os
 import warnings
 from contextlib import nullcontext
@@ -3157,7 +3158,8 @@ def test_reconstruct_grid_to_the_same_time_reads_the_file(tmp_path, two_plate_mo
 
     lons, lats = np.arange(110.0, 161.0, 5.0), np.arange(-20.0, 21.0, 5.0)
     filename = _write_wave(tmp_path / "grid.nc", lons, lats)
-    with pytest.warns(UserWarning, match="same as the original time"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # (It warned that it had nothing to do.)
         grid = reconstruct_grid(
             filename,
             two_plate_model.static_polygons,
@@ -6042,3 +6044,42 @@ def test_cartopy_draws_an_array_where_its_extent_says():
     image = CartopyPlotEngine().plot_grid(ax, data, extent=(10, 50, -20, 20))
     np.testing.assert_allclose(image.get_extent(), (5.0, 55.0, -25.0, 25.0))
     plt.close(figure)
+
+
+def test_reconstruct_grid_to_the_same_time_returns_a_copy(two_plate_model):
+    """It returned the grid itself, so changing the result changed what it was given."""
+    from gplately.grids import reconstruct_grid
+
+    for grid in (np.ones((5, 5)), np.ma.masked_equal(np.eye(5), 0.0)):
+        copied = reconstruct_grid(
+            grid, two_plate_model.static_polygons, two_plate_model.rotation_model, 0
+        )
+        assert type(copied) is type(grid)
+        np.testing.assert_array_equal(copied, grid)
+        np.testing.assert_array_equal(np.ma.getmask(copied), np.ma.getmask(grid))
+        assert not np.shares_memory(copied, grid)
+
+
+def test_rasters_do_not_warn_when_there_is_nothing_to_do(two_plate_model, caplog):
+    """A loop over times that starts at the raster's own, say, is not a mistake."""
+    raster = gplately.Raster(
+        np.ones((19, 37)), plate_reconstruction=two_plate_model, extent="global"
+    )
+    # The "gplately" logger does not propagate to the root logger.
+    gplately_logger = logging.getLogger("gplately")
+    gplately_logger.addHandler(caplog.handler)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            reconstructed = raster.reconstruct(0)
+            raster.time = 0
+            converted = raster.to_longitude_signed_180()
+    finally:
+        gplately_logger.removeHandler(caplog.handler)
+    # These are copies: changing one does not change the raster that it is of.
+    for other in (reconstructed, converted):
+        np.testing.assert_array_equal(other.data, raster.data)
+        assert other is not raster
+        assert not np.shares_memory(other.data, raster.data)
+    assert raster.to_longitude_signed_180(inplace=True) is raster
+    assert [r.message for r in caplog.records if r.levelno >= logging.WARNING] == []

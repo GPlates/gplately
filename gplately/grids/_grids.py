@@ -1562,11 +1562,10 @@ def reconstruct_grid(
             origin = None
 
     if math.isclose(to_time, from_time):
-        warnings.warn(
-            "Reconstruction time is the same as the original time; returning input grid unchanged",
-            UserWarning,
+        logger.debug(
+            "Reconstruction time is the same as the original time; returning a copy of the input grid"
         )
-        return grid
+        return np.array(grid, subok=True)  # (A masked array stays one.)
     assert rotation_model is not None, "`rotation_model` cannot be None."
 
     # Convert grid data to numpy array. This will make a copy of the input grid.

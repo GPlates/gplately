@@ -351,7 +351,7 @@ class Raster(object):
             # (This sets the time: it reconstructs from the time the raster has until then.)
             self.reconstruct(new_time_f, inplace=True)
         else:
-            logger.warning(
+            logger.debug(
                 f"The given reconstruction time {new_time_f} Ma is the same as the current time {self._time} Ma. Nothing will be done."
             )
 
@@ -1355,7 +1355,7 @@ class Raster(object):
             )
         if nx > 3601 or ny > 1801:
             logger.warning(
-                f"The resulting grid after resampling would have shape ({ny}, {nx}). It may take too long to reconstruct. Consider using smaller spacings."
+                f"The resampled grid is large: its shape is ({ny}, {nx}). It can take a long time to resample and reconstruct. Larger spacings give a smaller grid."
             )
         lonq, latq = np.meshgrid(lons, lats)
 
@@ -1872,10 +1872,10 @@ class Raster(object):
     def to_longitude_signed_180(self, inplace=False):
         """Convert a grid's longitude coordinates to the [-180, 180] convention."""
         if self.longitude_convention == LongitudeConvention.SIGNED_180:
-            logger.warning(
-                "The raster is already in the [-180, 180] longitude convention. No conversion is performed. Returning the original raster object."
+            logger.debug(
+                "The raster is already in the [-180, 180] longitude convention. No conversion is performed."
             )
-            return self
+            return self if inplace else self.copy()
         _grid_data, _lons = _convert_longitude(
             self.data,
             self.lons,
@@ -2033,9 +2033,8 @@ class Raster(object):
         # it means user wants to reconstruct the raster data using a different anchor plate ID or
         # even a different compatible rotation model, we go ahead and reconstruct it.
         if rotation_model is None and math.isclose(to_time, from_time):
-            warnings.warn(
-                "Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged",
-                UserWarning,
+            logger.debug(
+                "Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged"
             )
             return self.copy()
 
