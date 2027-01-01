@@ -546,7 +546,7 @@ class ReconstructByTopologies(object):
                         curr_active_point, next_time_placement.previous_time
                     )
                     next_active_point = (
-                        next_time_placement.extrapolate_point(
+                        next_time_placement.extrapolate_geometry(
                             previous_active_point, curr_active_point
                         )
                         if previous_active_point is not None
@@ -703,22 +703,31 @@ class ReconstructByTopologies(object):
     class _NextTimePlacement(object):
         """Decides which plates can't be trusted to place things at the next time, and extrapolates what they would move.
 
-        A plate's rotation at the next time is not trusted if the plate had a resolved topology at the current time but has
-        none at the next time (the plate has ended, so nobody need have checked its rotations beyond that), or if the
-        rotation model has no rotation for it at the next time (pyGPlates then uses the identity rotation, ie, places it at
-        its present-day position). In some models such a rotation jumps thousands of kms in one step (eg, the Paleotethys
-        plate at 275 Ma in Merdith2021 and Zahirovic2022), throwing the plate's points, and its boundary sections, across
-        other plates.
+        A plate's rotation at the next time is not trusted if:
 
-        Note: A topology *feature* ending before the next time is not a trigger. Models routinely split a persistent plate
-        into a series of short-lived topology features, so a feature ends at nearly every step while its plate carries on
-        (at 1 Myr steps, about 3,600 times in 1000 steps of Merdith2021, with a jump in only 8 of them). And the jumps of a
-        plate that carries on (up to a few hundred kms per Myr, at times where many plates change motion at once) are
-        the rotation model's own motion, which moves a plate's points and its boundary sections together.
+        1. the rotation model has no rotation for the plate at the next time (pyGPlates then uses the identity rotation, ie,
+           places it at its present-day position), or
+        2. the plate has ended (it has a rigid topology at the current time but none at the next time, so nobody need have
+           checked its rotations beyond that), *and* its rotation over the step is implausible: it moves the plate more than
+           ``IMPLAUSIBLE_MOTION_RATIO`` times as far as over the previous step, and faster than
+           ``IMPLAUSIBLE_MOTION_KMS_PER_MYR``.
 
-        Anything that such a plate moves is instead extrapolated: it continues its motion over the previous time step
+        In some models such a rotation jumps thousands of kms in one step (eg, the Paleotethys plate at 275 Ma in Merdith2021
+        and Zahirovic2022), throwing the plate's points, and its boundary sections, across other plates. Having a rotation
+        doesn't make it a sensible one, so this can't be left to the first test.
+
+        But the rotations of most ended plates carry on sensibly (eg, those of a plate that merges into another then follow
+        it), so a plate having ended is not enough on its own. Nor is a topology *feature* ending: models routinely split a
+        persistent plate into a series of short-lived features. And the jumps of a plate that carries on (up to a few hundred
+        kms per Myr, at times where many plates change motion at once) are the rotation model's own motion, which moves a
+        plate's points and its boundary sections together.
+
+        Anything that an untrusted plate moves is instead extrapolated: it continues its motion over the previous time step
         (from the previous time to the current time) for one more step.
         """
+
+        IMPLAUSIBLE_MOTION_RATIO = 3.0
+        IMPLAUSIBLE_MOTION_KMS_PER_MYR = 150.0
 
         def __init__(
             self,
@@ -734,15 +743,19 @@ class ReconstructByTopologies(object):
             self.current_time = current_time
             self.next_time = next_time
 
-            # The plates that have resolved topologies at the current and next times.
-            self._curr_topology_plate_ids = self._get_topology_plate_ids(
-                curr_topological_snapshot
-            )
+            # The boundaries of the plates that have rigid topologies at the current time, and the plates that have them at
+            # the next time.
+            #
             # Note: The next step resolves the topologies at this next time anyway (as its current time),
             #       and PlateReconstruction keeps the last snapshot it resolved, so this costs no extra resolve.
-            self._next_topology_plate_ids = self._get_topology_plate_ids(
-                plate_reconstruction.topological_snapshot(
-                    next_time, include_topological_slab_boundaries=False
+            self._curr_rigid_plate_boundaries = self._get_rigid_plate_boundaries(
+                curr_topological_snapshot
+            )
+            self._next_rigid_plate_ids = set(
+                self._get_rigid_plate_boundaries(
+                    plate_reconstruction.topological_snapshot(
+                        next_time, include_topological_slab_boundaries=False
+                    )
                 )
             )
 
@@ -750,36 +763,78 @@ class ReconstructByTopologies(object):
             self._is_plate_untrusted = {}
 
         @staticmethod
-        def _get_topology_plate_ids(topological_snapshot):
-            plate_ids = set()
+        def _get_rigid_plate_boundaries(topological_snapshot):
+            """The resolved boundaries of each rigid plate (by plate ID).
+
+            Deforming networks are left out. A network's plate ID moves nothing (neither its boundary sections nor the points
+            inside it), so it needn't name a plate, and could make a plate that has ended look as if it carries on.
+            """
+            rigid_plate_boundaries = {}
             for resolved_topology in topological_snapshot.get_resolved_topologies(
                 pygplates.ResolveTopologyType.boundary  # type: ignore
-                | pygplates.ResolveTopologyType.network  # type: ignore
             ):
                 plate_id = resolved_topology.get_feature().get_reconstruction_plate_id(
                     None
                 )
                 if plate_id is not None:
-                    plate_ids.add(plate_id)
-            return plate_ids
+                    rigid_plate_boundaries.setdefault(plate_id, []).append(
+                        resolved_topology.get_resolved_boundary()
+                    )
+            return rigid_plate_boundaries
 
         def is_plate_untrusted(self, plate_id):
             """Whether the rotation of the plate at the next time can't be trusted (see the class docstring)."""
             is_untrusted = self._is_plate_untrusted.get(plate_id)
             if is_untrusted is None:
-                is_untrusted = (
-                    plate_id in self._curr_topology_plate_ids
-                    and plate_id not in self._next_topology_plate_ids
-                ) or (
+                has_rotation = (
                     self.rotation_model.get_rotation(
                         self.next_time,
                         plate_id,
                         use_identity_for_missing_plate_ids=False,
                     )
-                    is None
+                    is not None
+                )
+                has_ended = (
+                    plate_id in self._curr_rigid_plate_boundaries
+                    and plate_id not in self._next_rigid_plate_ids
+                )
+                is_untrusted = not has_rotation or (
+                    has_ended and self._is_motion_implausible(plate_id)
                 )
                 self._is_plate_untrusted[plate_id] = is_untrusted
             return is_untrusted
+
+        def _is_motion_implausible(self, plate_id):
+            """Whether the plate's rotation over this step moves its boundary implausibly far, given the previous step."""
+            points = [
+                point
+                for boundary in self._curr_rigid_plate_boundaries[plate_id]
+                for point in boundary.get_exterior_ring_points()
+            ]
+
+            def mean_displacement_in_kms(time):
+                # From the current time to 'time' (the distance is the same in the other direction).
+                rotation = self.rotation_model.get_rotation(
+                    time, plate_id, self.current_time
+                )
+                return (
+                    pygplates.Earth.mean_radius_in_kms  # type: ignore
+                    * sum(
+                        pygplates.GeometryOnSphere.distance(point, rotation * point)  # type: ignore
+                        for point in points
+                    )
+                    / len(points)
+                )
+
+            next_displacement = mean_displacement_in_kms(self.next_time)
+            return (
+                next_displacement
+                > self.IMPLAUSIBLE_MOTION_KMS_PER_MYR
+                * abs(self.next_time - self.current_time)
+                and next_displacement
+                > self.IMPLAUSIBLE_MOTION_RATIO
+                * mean_displacement_in_kms(self.previous_time)
+            )
 
         @staticmethod
         def get_feature_plate_ids(feature):
@@ -827,27 +882,33 @@ class ReconstructByTopologies(object):
             )
 
         @staticmethod
-        def extrapolate_point(previous_point, current_point):
-            """Continue a point's motion from the previous to the current time for one more step (along a great circle)."""
-            if previous_point == current_point:
-                return current_point
-            return pygplates.FiniteRotation(previous_point, current_point) * current_point  # type: ignore
+        def extrapolate_geometry(previous_geometry, current_geometry):
+            """Continue a geometry's motion, from the previous to the current time, for one more step."""
+            previous_points = previous_geometry.get_points()
+            current_points = current_geometry.get_points()
+            # The geometry moves rigidly (however it's reconstructed), so two of its points give its rotation.
+            #
+            # Use its first point, and the one whose distance from that is nearest 90 degrees. A point close to the first
+            # one, or to its antipode, says little about the rotation around the first one.
+            def distance_from_first_point_or_its_antipode(index):
+                distance = pygplates.GeometryOnSphere.distance(  # type: ignore
+                    current_points[0], current_points[index]
+                )
+                return min(distance, math.pi - distance)
 
-        def extrapolate_geometry(self, previous_geometry, current_geometry):
-            """Extrapolate each vertex of a geometry (the same geometry at the previous and current times)."""
-            if isinstance(current_geometry, pygplates.PointOnSphere):  # type: ignore
-                return self.extrapolate_point(previous_geometry, current_geometry)
-            if isinstance(current_geometry, pygplates.PolygonOnSphere):  # type: ignore
-                previous_points = previous_geometry.get_exterior_ring_points()
-                current_points = current_geometry.get_exterior_ring_points()
-            else:
-                previous_points = previous_geometry.get_points()
-                current_points = current_geometry.get_points()
-            next_points = [
-                self.extrapolate_point(previous_point, current_point)
-                for previous_point, current_point in zip(previous_points, current_points)
-            ]
-            return type(current_geometry)(next_points)
+            other_index = max(
+                range(len(current_points)),
+                key=distance_from_first_point_or_its_antipode,
+            )
+            # Note: If the two points coincide (a single point, or a geometry only a few metres long) then this is the
+            #       rotation along the great circle from the previous to the current position.
+            rotation = pygplates.FiniteRotation.create_segment_rotation(  # type: ignore
+                previous_points[0],
+                previous_points[other_index],
+                current_points[0],
+                current_points[other_index],
+            )
+            return rotation * current_geometry
 
         def _reconstruct_geometry(self, feature, geometry_property_name, time):
             """Reconstruct the feature's first geometry with the property name to the time (even outside its valid time)."""
