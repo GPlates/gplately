@@ -111,7 +111,7 @@ class TopologySeafloorGrid(object):
         :alt: NewRidgePoints
 
     Reconstruction by topologies involves determining which points are active and inactive (collided with a continent or subducted at a trench)
-    for each reconstruction time step. This is done using a hidden object in :class:`PlateReconstruction` called ``ReconstructByTopologies``.
+    for each reconstruction time step. This is done by the internal class ``gplately.lib.reconstruct_by_topologies.ReconstructByTopologies``.
 
     With each reconstruction time step, points from mid-ocean ridges (which have more accurate spreading rates and attributed valid times) will spread across
     the ocean floor. Eventually, points will be pushed into continental boundaries or subduction zones, where they are deleted. Ideally, all initial ocean points

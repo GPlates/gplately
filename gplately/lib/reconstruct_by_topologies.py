@@ -46,14 +46,14 @@ class ReconstructByTopologies(object):
     And this doesn't require plate boundaries to be labelled as converging (ie, subduction zones).
     """
 
-    # A warning is logged when, in one time step, more than this fraction of the active points fall outside all
-    # topologies (and get deactivated), and more than this number of them do. Cracks between topologies (a point or two,
-    # common in some models) stay below both, as does a crack among a small set of points (such as the seed points created at
-    # one time along the ridges), whereas a real gap does not (eg, an inverted topology in one model leaves over 10% of the
-    # globe uncovered for two time steps).
+    # A warning is logged when the number of active points that fall outside all topologies in one time step (and so get
+    # deactivated) exceeds *both* of these limits: this fraction of the active points, and this count. A real gap exceeds both
+    # (eg, an inverted topology in one model leaves over 10% of the globe uncovered for two time steps). Cracks between
+    # topologies (a point or two, common in some models) don't exceed the count, even if they exceed the fraction because
+    # there are few active points (such as the seed points created at one time along the ridges).
     #
-    # So the warning adapts to how densely the points cover the globe. With 10,000 points or more, the fraction decides. With
-    # fewer, the number does: the gap has to be larger the sparser the points are (eg, over about 1% of 1,000 points).
+    # The larger limit decides. That's the fraction if there are over 10,000 active points (eg, a warning needs over 50 of
+    # 50,000 points to fall outside), otherwise the count (eg, over 10 of 1,000 points).
     UNCOVERED_POINTS_WARNING_FRACTION = 0.001
     UNCOVERED_POINTS_WARNING_MIN_COUNT = 10
 
@@ -1300,14 +1300,14 @@ class ReconstructByTopologies(object):
     class _NextTopologicalBoundary(object):
         """The next resolved topology boundary.
 
-        If the next resolved topology is NOT consistent with the current resolved topology then we need to replace
+        If the next resolved topology is NOT consistent with the current resolved topology then we need to
         replace any inconsistent boundary sub-segments of the next resolved topology with the equivalent ones in the
         current resolved topology (but moved to the next time). For each inconsistent boundary sub-segment, this involves
         taking the boundary sub-segment of the *current* resolved topology and moving it to the *next* time, and using that
-        (instead of the boundary sub-segment of the *next* resolved topology). This is not as ideal as actually resolving the
+        (instead of the boundary sub-segment of the *next* resolved topology). This is not as ideal as actually resolving
         all the *unclipped* boundary sections of the current topology at the *next* time, which would produce a more accurate
         plate boundary for the next resolved topology. But the inconsistency forces us to take an alternative approach.
-        However this case shouldn't happen very often.
+        However this is the exception (about 5% of topologies, over the time steps of 11 plate models).
 
         The next resolved topology is not consistent with the current resolved topology if its boundary sections don't have
         the same number of intersections with neighbouring sections. For example, a boundary section of the current resolved topology
