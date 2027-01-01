@@ -14,7 +14,7 @@
 - [x] New function to create a `Raster` object from scattered points ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance `Raster.copy()` function ([#419](https://github.com/GPlates/gplately/pull/419))
 - [x] Enhance how `fill_value` is handled in `Raster` ([#419](https://github.com/GPlates/gplately/pull/419))
-- [ ] Improve seed point reconstruction in seafloor gridding ([#413](https://github.com/GPlates/gplately/pull/413)) — milestone: release 2.1 (still open/draft; depends on pyGPlates ≥ 1.1)
+- [x] Improve seed point reconstruction in seafloor gridding ([#413](https://github.com/GPlates/gplately/pull/413))
 - [ ] ~~Deform continental polygons in seafloor gridding ([#414](https://github.com/GPlates/gplately/pull/414)) — milestone: release 2.1 (still open/draft; depends on #413)~~ Not in this release.
 - [ ] Paleobathymetry workflow, ported from EarthByte's paleobathymetry workflows and their dependencies ([#448](https://github.com/GPlates/gplately/issues/448)) — the port is [#449](https://github.com/GPlates/gplately/pull/449), with follow-up work in [#457](https://github.com/GPlates/gplately/issues/457)
 - [x] Support regional raster reconstruction ([#417](https://github.com/GPlates/gplately/issues/417))
@@ -65,6 +65,7 @@ Code written for GPlately 2.0 may need these changes:
 
 And these give something else, without an error:
 
+* The seafloor age and spreading rate grids of `TopologySeafloorGrid` (`SeafloorGrid` in 2.0) differ, since seed points are now deactivated in another way (see *New Features* below).
 * A regional `Raster` has another shape and extent once it is reconstructed, those of the region that its cells move to. So have its data with `return_array=True` (there is a warning), and its longitudes and latitudes change with `inplace=True`: use the `lons` and `lats` of the `Raster` that is returned. The same goes for `Raster.rotate_reference_frames()`.
 * Setting `Raster.time` reconstructs the raster, where it only changed the time.
 * The `data` of a `Raster` of a file is an array with NaN where values are missing, and not a masked array. So integers are floating-point if the file has a missing value for them. Integers that are all 0 or 1 stay integers, rather than become booleans.
@@ -82,7 +83,7 @@ And these give something else, without an error:
 * New `Raster.from_points()` constructor (create a raster from scattered data points).
 * Enhanced `Raster.copy()` and `fill_value` handling.
 * Seafloor gridding has two classes, each with a `generate()` method: `TopologySeafloorGrid` (by reconstructing seed points with topologies) and the new `IsochronSeafloorGrid` (by interpolating between isochrons). `TopologySeafloorGrid` is the former `SeafloorGrid`, which remains as a deprecated alias (also importable from `gplately.oceans`).
-* *(pending)* Improved seafloor seed-point reconstruction algorithm — naturally deactivates seed points at convergent boundaries without empirical velocity/distance thresholds ([#413](https://github.com/GPlates/gplately/pull/413)).
+* Improved seafloor seed-point reconstruction algorithm — naturally deactivates seed points at convergent boundaries without empirical velocity/distance thresholds ([#413](https://github.com/GPlates/gplately/pull/413)).
   * There is now one reconstruction method, so these are deprecated: the `subduction_collision_parameters` argument of `TopologySeafloorGrid` and the `use_topological_model` argument of `TopologySeafloorGrid.generate()` (both ignored), and `TopologySeafloorGrid.reconstruct_by_topological_model()` (now an alias of `reconstruct_by_topologies()`).
   * A seed point that falls outside all topologies (a gap in the plate model) is now deactivated, rather than kept where it is; a warning is logged when a time step loses more than a few such points, since a large gap is usually an error in the plate model.
   * `gplately.lib.reconstruct_by_topologies.reconstruct_points_by_topologies()` (internal and undocumented) now takes a `PlateReconstruction` in place of a rotation model and topology features, and no longer takes `point_plate_ids` or `detect_collisions`. The function with the old signature remains in `gplately.ptt.utils.reconstruct_by_topologies`.
