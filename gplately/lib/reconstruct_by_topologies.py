@@ -51,6 +51,9 @@ class ReconstructByTopologies(object):
     # common in some models) stay below both, as does a crack among a small set of points (such as the seed points created at
     # one time along the ridges), whereas a real gap does not (eg, an inverted topology in one model leaves over 10% of the
     # globe uncovered for two time steps).
+    #
+    # So the warning adapts to how densely the points cover the globe. With 10,000 points or more, the fraction decides. With
+    # fewer, the number does: the gap has to be larger the sparser the points are (eg, over about 1% of 1,000 points).
     UNCOVERED_POINTS_WARNING_FRACTION = 0.001
     UNCOVERED_POINTS_WARNING_MIN_COUNT = 10
 
