@@ -913,6 +913,10 @@ This function converts the feature(s) into a set of Shapely geometries and put t
 If you need to plot gap-free topological plate boundaries, see <a class="reference internal" href="#gplately.PlotTopologies.plot_all_topological_sections" title="gplately.PlotTopologies.plot_all_topological_sections"><code class="xref py py-meth docutils literal notranslate"><span class="pre">plot_all_topological_sections()</span></code></a>,
 which allows you to plot all topological sections with different styles.</p>
 </div>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features are included. Earlier versions used an algorithm
+to separate ridges from transforms within them.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1032,6 +1036,10 @@ which allows you to plot all topological sections with different styles.</p>
 <p>This function only returns the reconstructed transforms as polylines.
 If you need to plot gap-free topological plate boundaries, see <a class="reference internal" href="#gplately.PlotTopologies.plot_all_topological_sections" title="gplately.PlotTopologies.plot_all_topological_sections"><code class="xref py py-meth docutils literal notranslate"><span class="pre">plot_all_topological_sections()</span></code></a>,
 which allows you to plot all topological sections with different styles.</p>
+</div>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:Transform</span></code> features are included. Earlier versions used an algorithm
+to find transforms within the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features.</p>
 </div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -1565,6 +1573,10 @@ for a full list of plate IDs.</p></li>
 If you need to plot gap-free topological plate boundaries, see <a class="reference internal" href="#gplately.PlotTopologies.plot_all_topological_sections" title="gplately.PlotTopologies.plot_all_topological_sections"><code class="xref py py-meth docutils literal notranslate"><span class="pre">plot_all_topological_sections()</span></code></a>,
 which allows you to plot all topological sections with different styles.</p>
 </div>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features are included. Earlier versions used an algorithm
+to separate ridges from transforms within them.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1677,6 +1689,10 @@ See Matplotlib keyword arguments <a class="reference external" href="https://mat
 If you need to plot gap-free topological plate boundaries, see <a class="reference internal" href="#gplately.PlotTopologies.plot_all_topological_sections" title="gplately.PlotTopologies.plot_all_topological_sections"><code class="xref py py-meth docutils literal notranslate"><span class="pre">plot_all_topological_sections()</span></code></a>,
 which allows you to plot all topological sections with different styles.</p>
 </div>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:Transform</span></code> features are included. Earlier versions used an algorithm
+to find transforms within the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1750,6 +1766,10 @@ which allows you to plot all topological sections with different styles.</p>
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">ridges</span></span><a class="headerlink" href="#gplately.PlotTopologies.ridges" title="Link to this definition"></a></dt>
 <dd><p>Mid-ocean ridge features (all the features which are labelled as <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> in the model).
 A list containing ridge and transform boundary sections of type <cite>pygplates.FeatureType.gpml_mid_ocean_ridge</cite>.</p>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features are included. Earlier versions used an algorithm
+to separate ridges from transforms within them.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>iterable/list of <a class="reference external" href="https://www.gplates.org/docs/pygplates/generated/pygplates.feature#pygplates.Feature">pygplates.Feature</a></p>
@@ -1807,7 +1827,11 @@ A list containing assorted topologies like:</p>
 <dt class="sig sig-object py" id="gplately.PlotTopologies.transforms">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">transforms</span></span><a class="headerlink" href="#gplately.PlotTopologies.transforms" title="Link to this definition"></a></dt>
 <dd><p>Transform boundary features (all the features which are labelled as <code class="docutils literal notranslate"><span class="pre">gpml:Transform</span></code> in the model).
-A list containing transform boundary sections of type <cite>pygplates.FeatureType.gpml_transforms</cite>.</p>
+A list containing transform boundary sections of type <cite>pygplates.FeatureType.gpml_transform</cite>.</p>
+<div class="versionchanged">
+<p><span class="versionmodified changed">Changed in version 2.0.0: </span>All the <code class="docutils literal notranslate"><span class="pre">gpml:Transform</span></code> features are included. Earlier versions used an algorithm
+to find transforms within the <code class="docutils literal notranslate"><span class="pre">gpml:MidOceanRidge</span></code> features.</p>
+</div>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>iterable/list of <a class="reference external" href="https://www.gplates.org/docs/pygplates/generated/pygplates.feature#pygplates.Feature">pygplates.Feature</a></p>

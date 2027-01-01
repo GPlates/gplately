@@ -302,7 +302,7 @@
             <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                 <span class="s2">"The `realign` argument of Raster is deprecated: rasters can have longitudes of -180 to 180, 0 to 360 or any others. A global one can be put on -180 to 180 with Raster.to_longitude_signed_180()."</span><span class="p">,</span>
                 <span class="ne">DeprecationWarning</span><span class="p">,</span>
-                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>  <span class="c1"># this, the caller</span>
             <span class="p">)</span>
         <span class="n">data</span><span class="p">,</span> <span class="n">plate_reconstruction</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_handle_deprecated_args</span><span class="p">(</span>
             <span class="n">data</span><span class="p">,</span> <span class="n">plate_reconstruction</span><span class="p">,</span> <span class="n">kwargs</span>
@@ -441,7 +441,7 @@
             <span class="c1"># (This sets the time: it reconstructs from the time the raster has until then.)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">reconstruct</span><span class="p">(</span><span class="n">new_time_f</span><span class="p">,</span> <span class="n">inplace</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
-            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
                 <span class="sa">f</span><span class="s2">"The given reconstruction time </span><span class="si">{</span><span class="n">new_time_f</span><span class="si">}</span><span class="s2"> Ma is the same as the current time </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">_time</span><span class="si">}</span><span class="s2"> Ma. Nothing will be done."</span>
             <span class="p">)</span>
 
@@ -1012,7 +1012,7 @@
                         <span class="sa">f</span><span class="s2">"The array returned covers </span><span class="si">{</span><span class="n">_reconstructed_raster</span><span class="o">.</span><span class="n">extent</span><span class="si">}</span><span class="s2">, and not </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">extent</span><span class="si">}</span><span class="s2">, since a regional raster moves. "</span>
                         <span class="s2">"Without `return_array`, its longitudes and latitudes are the `lons` and `lats` of the Raster that is returned."</span><span class="p">,</span>
                         <span class="ne">UserWarning</span><span class="p">,</span>
-                        <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                        <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>  <span class="c1"># this, the caller</span>
                     <span class="p">)</span>
                 <span class="k">return</span> <span class="n">_reconstructed_raster</span><span class="o">.</span><span class="n">data</span>
             <span class="k">return</span> <span class="n">_reconstructed_raster</span></div>
@@ -1474,7 +1474,7 @@
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">nx</span> <span class="o">&gt;</span> <span class="mi">3601</span> <span class="ow">or</span> <span class="n">ny</span> <span class="o">&gt;</span> <span class="mi">1801</span><span class="p">:</span>
             <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-                <span class="sa">f</span><span class="s2">"The resulting grid after resampling would have shape (</span><span class="si">{</span><span class="n">ny</span><span class="si">}</span><span class="s2">, </span><span class="si">{</span><span class="n">nx</span><span class="si">}</span><span class="s2">). It may take too long to reconstruct. Consider using smaller spacings."</span>
+                <span class="sa">f</span><span class="s2">"The resampled grid is large: its shape is (</span><span class="si">{</span><span class="n">ny</span><span class="si">}</span><span class="s2">, </span><span class="si">{</span><span class="n">nx</span><span class="si">}</span><span class="s2">). It can take a long time to resample and reconstruct. Larger spacings give a smaller grid."</span>
             <span class="p">)</span>
         <span class="n">lonq</span><span class="p">,</span> <span class="n">latq</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">meshgrid</span><span class="p">(</span><span class="n">lons</span><span class="p">,</span> <span class="n">lats</span><span class="p">)</span>
 
@@ -2024,10 +2024,10 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">to_longitude_signed_180</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">inplace</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Convert a grid's longitude coordinates to the [-180, 180] convention."""</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">longitude_convention</span> <span class="o">==</span> <span class="n">LongitudeConvention</span><span class="o">.</span><span class="n">SIGNED_180</span><span class="p">:</span>
-            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-                <span class="s2">"The raster is already in the [-180, 180] longitude convention. No conversion is performed. Returning the original raster object."</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
+                <span class="s2">"The raster is already in the [-180, 180] longitude convention. No conversion is performed."</span>
             <span class="p">)</span>
-            <span class="k">return</span> <span class="bp">self</span>
+            <span class="k">return</span> <span class="bp">self</span> <span class="k">if</span> <span class="n">inplace</span> <span class="k">else</span> <span class="bp">self</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
         <span class="n">_grid_data</span><span class="p">,</span> <span class="n">_lons</span> <span class="o">=</span> <span class="n">_convert_longitude</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">data</span><span class="p">,</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">lons</span><span class="p">,</span>
@@ -2189,9 +2189,8 @@
         <span class="c1"># it means user wants to reconstruct the raster data using a different anchor plate ID or</span>
         <span class="c1"># even a different compatible rotation model, we go ahead and reconstruct it.</span>
         <span class="k">if</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">to_time</span><span class="p">,</span> <span class="n">from_time</span><span class="p">):</span>
-            <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-                <span class="s2">"Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged"</span><span class="p">,</span>
-                <span class="ne">UserWarning</span><span class="p">,</span>
+            <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
+                <span class="s2">"Reconstruction time is the same as the original time and no other rotation model is provided; returning input grid unchanged"</span>
             <span class="p">)</span>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
 
@@ -3068,6 +3067,7 @@
             <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                 <span class="s2">"`PlateReconstruction_object` keyword argument is deprecated, use `plate_reconstruction` instead"</span><span class="p">,</span>
                 <span class="ne">DeprecationWarning</span><span class="p">,</span>
+                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>  <span class="c1"># this, __init__(), the caller</span>
             <span class="p">)</span>
             <span class="n">_plate_reconstruction</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"PlateReconstruction_object"</span><span class="p">)</span>
 
@@ -3080,6 +3080,7 @@
             <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                 <span class="s2">"The `filename` keyword argument is deprecated, use `data` instead"</span><span class="p">,</span>
                 <span class="ne">DeprecationWarning</span><span class="p">,</span>
+                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>  <span class="c1"># this, __init__(), the caller</span>
             <span class="p">)</span>
             <span class="n">_data</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"filename"</span><span class="p">)</span>
 
@@ -3087,6 +3088,7 @@
             <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
                 <span class="s2">"The `array` keyword argument is deprecated, use `data` instead"</span><span class="p">,</span>
                 <span class="ne">DeprecationWarning</span><span class="p">,</span>
+                <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>  <span class="c1"># this, __init__(), the caller</span>
             <span class="p">)</span>
             <span class="n">_data</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"array"</span><span class="p">)</span>
 

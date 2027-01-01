@@ -428,35 +428,25 @@
 <span class="w">        </span><span class="sd">"""Mid-ocean ridge features (all the features which are labelled as ``gpml:MidOceanRidge`` in the model).</span>
 <span class="sd">        A list containing ridge and transform boundary sections of type `pygplates.FeatureType.gpml_mid_ocean_ridge`.</span>
 
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to separate ridges from transforms within them.</span>
+
 <span class="sd">        :type: iterable/list of `pygplates.Feature`_</span>
 <span class="sd">        """</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'ridges' property has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'ridges' property still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'ridges' property contains all the features "</span>
-            <span class="s2">"which are labelled as gpml:MidOceanRidge in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
-        <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ridges</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">transforms</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Transform boundary features (all the features which are labelled as ``gpml:Transform`` in the model).</span>
-<span class="sd">        A list containing transform boundary sections of type `pygplates.FeatureType.gpml_transforms`.</span>
+<span class="sd">        A list containing transform boundary sections of type `pygplates.FeatureType.gpml_transform`.</span>
+
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to find transforms within the ``gpml:MidOceanRidge`` features.</span>
 
 <span class="sd">        :type: iterable/list of `pygplates.Feature`_</span>
 <span class="sd">        """</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'transforms' property has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'transforms' property still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'transforms' property contains all the features "</span>
-            <span class="s2">"which are labelled as gpml:Transform in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
-        <span class="p">)</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_transforms</span>
 
     <span class="nd">@property</span>
@@ -897,17 +887,11 @@
 <span class="sd">            This function only returns the reconstructed mid-ocean ridges as polylines.</span>
 <span class="sd">            If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,</span>
 <span class="sd">            which allows you to plot all topological sections with different styles.</span>
-<span class="sd">        """</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'get_ridges' function has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'get_ridges' function still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'get_ridges' function returns all the features "</span>
-            <span class="s2">"which are labelled as gpml:MidOceanRidge in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
-        <span class="p">)</span>
 
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to separate ridges from transforms within them.</span>
+<span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_feature</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">ridges</span><span class="p">,</span>
             <span class="n">central_meridian</span><span class="o">=</span><span class="n">central_meridian</span><span class="p">,</span>
@@ -928,17 +912,11 @@
 <span class="sd">            This function only plots the reconstructed ridges as polylines.</span>
 <span class="sd">            If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,</span>
 <span class="sd">            which allows you to plot all topological sections with different styles.</span>
-<span class="sd">        """</span>
 
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'plot_ridges' function has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'plot_ridges' function still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'plot_ridges' function plots all the features "</span>
-            <span class="s2">"which are labelled as gpml:MidOceanRidge in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
-        <span class="p">)</span>
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to separate ridges from transforms within them.</span>
+<span class="sd">        """</span>
 
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">plot_feature</span><span class="p">(</span>
             <span class="n">ax</span><span class="p">,</span>
@@ -1782,17 +1760,11 @@
 <span class="sd">            This function only returns the reconstructed transforms as polylines.</span>
 <span class="sd">            If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,</span>
 <span class="sd">            which allows you to plot all topological sections with different styles.</span>
-<span class="sd">        """</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'get_transforms' function has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'get_transforms' function still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'get_transforms' function returns all the features "</span>
-            <span class="s2">"which are labelled as gpml:Transform in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
-        <span class="p">)</span>
 
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to find transforms within the ``gpml:MidOceanRidge`` features.</span>
+<span class="sd">        """</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_feature</span><span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_transforms</span><span class="p">,</span>
             <span class="n">central_meridian</span><span class="o">=</span><span class="n">central_meridian</span><span class="p">,</span>
@@ -1812,17 +1784,11 @@
 <span class="sd">            This function only plots the reconstructed transforms as polylines.</span>
 <span class="sd">            If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,</span>
 <span class="sd">            which allows you to plot all topological sections with different styles.</span>
-<span class="sd">        """</span>
 
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"The 'plot_transforms' function has been changed since GPlately 1.3.0. "</span>
-            <span class="s2">"You need to check your workflow to make sure the new 'plot_transforms' function still suits your purpose. "</span>
-            <span class="s2">"In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "</span>
-            <span class="s2">"Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'plot_transforms' function plots all the features "</span>
-            <span class="s2">"which are labelled as gpml:Transform in the reconstruction model."</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
-            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
-        <span class="p">)</span>
+<span class="sd">        .. versionchanged:: 2.0.0</span>
+<span class="sd">            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm</span>
+<span class="sd">            to find transforms within the ``gpml:MidOceanRidge`` features.</span>
+<span class="sd">        """</span>
 
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">plot_feature</span><span class="p">(</span>
             <span class="n">ax</span><span class="p">,</span>

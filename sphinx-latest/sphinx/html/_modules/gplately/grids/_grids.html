@@ -1649,11 +1649,10 @@
             <span class="n">origin</span> <span class="o">=</span> <span class="kc">None</span>
 
     <span class="k">if</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">to_time</span><span class="p">,</span> <span class="n">from_time</span><span class="p">):</span>
-        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
-            <span class="s2">"Reconstruction time is the same as the original time; returning input grid unchanged"</span><span class="p">,</span>
-            <span class="ne">UserWarning</span><span class="p">,</span>
+        <span class="n">logger</span><span class="o">.</span><span class="n">debug</span><span class="p">(</span>
+            <span class="s2">"Reconstruction time is the same as the original time; returning a copy of the input grid"</span>
         <span class="p">)</span>
-        <span class="k">return</span> <span class="n">grid</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">subok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>  <span class="c1"># (A masked array stays one.)</span>
     <span class="k">assert</span> <span class="n">rotation_model</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">,</span> <span class="s2">"`rotation_model` cannot be None."</span>
 
     <span class="c1"># Convert grid data to numpy array. This will make a copy of the input grid.</span>
