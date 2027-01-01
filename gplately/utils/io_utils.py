@@ -35,10 +35,13 @@ from collections.abc import Sequence
 # pyright: reportMissingModuleSource=false
 
 
+import numpy as np
 import pygplates
 from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 import xarray as xr
+
+from .longitude_convert import join_ends_of_region, unwrap_longitudes
 
 logger = logging.getLogger("gplately")
 
@@ -181,7 +184,25 @@ def _get_geometries_cartopy(filename, buffer=None):
     return buffer_func(geoms, buffer)
 
 
-def load_data_array_from_netcdf(filename, var_name=None):
+# The common names of longitudes and latitudes, in lower case. The first of them that there is.
+LONGITUDE_NAMES = ("lon", "lons", "longitude", "x", "east", "easting", "eastings")
+LATITUDE_NAMES = ("lat", "lats", "latitude", "y", "north", "northing", "northings")
+
+
+def name_of_coordinate(variables, common_names, num_dims=(1,)):
+    """The first of these common names (in any case) among some variables of a netCDF file, or
+    coordinates of a DataArray: a dict of them by their names. Of those with so many dimensions: one
+    has a value for each row or column, and not for each cell, or for a single place. Or None.
+    """
+    names = {
+        str(name).lower(): name
+        for name, variable in variables.items()
+        if variable.ndim in num_dims
+    }
+    return next((names[name] for name in common_names if name in names), None)
+
+
+def load_data_array_from_netcdf(filename, var_name=None, coordinate_names=()):
     """Load an xarray.DataArray object from a netCDF file.
 
     Parameters
@@ -191,6 +212,8 @@ def load_data_array_from_netcdf(filename, var_name=None):
     var_name : str, optional
         The variable name of the raster data in the netCDF file.
         If not provided, the program will try the best to guess.
+    coordinate_names : sequence of str, optional
+        The names of the longitudes and latitudes in the file, if they are not common ones.
 
     Returns
     -------
@@ -203,18 +226,37 @@ def load_data_array_from_netcdf(filename, var_name=None):
     except ValueError:
         # Fallback for NetCDF files with multiple variables.
         dataset = xr.open_dataset(filename, decode_times=False)
+        # Those that are not named after their dimensions, lon(nx) and lat(ny), are data to xarray.
+        names = (*LONGITUDE_NAMES, *LATITUDE_NAMES, *coordinate_names)
+        dataset = dataset.set_coords(
+            [
+                name
+                for name, variable in dataset.data_vars.items()
+                if variable.ndim == 1 and (name in names or name.lower() in names)
+            ]
+        )
+
+        def has_its_own(data_array):
+            # Two dimensions, and longitudes and latitudes for them.
+            has = {name.lower() for name in data_array.coords} | set(data_array.coords)
+            return data_array.ndim == 2 and (
+                len(data_array.coords) == 2
+                or (has & set(LONGITUDE_NAMES) and has & set(LATITUDE_NAMES))
+                or (any(coordinate_names) and has.issuperset(coordinate_names))
+            )
+
         if var_name and var_name in dataset.data_vars:
             raster_xr = dataset[var_name]
         else:
             for name in ["z", "data", "values"]:
                 if name in dataset.data_vars:
                     raster_xr = dataset[name]
-                    if raster_xr.ndim == 2 and len(raster_xr.coords) == 2:
+                    if has_its_own(raster_xr):
                         return raster_xr
 
             for name in dataset.data_vars:
                 raster_xr = dataset[name]
-                if raster_xr.ndim == 2 and len(raster_xr.coords) == 2:
+                if has_its_own(raster_xr):
                     return raster_xr
     assert (
         raster_xr is not None
@@ -263,10 +305,17 @@ def to_geographic_data_array(data_array):
     if "lon" not in ret_da.coords or "lat" not in ret_da.coords:
         raise ValueError("Input data array must contain 'lon' and 'lat' coordinates.")
 
-    # Normalize longitudes to [-180, 180) and sort so GMT receives a valid region.
-    wrapped_lon = ((ret_da.coords["lon"] + 180.0) % 360.0) - 180.0
-    if not wrapped_lon.equals(ret_da.coords["lon"]):
-        ret_da = ret_da.assign_coords(lon=wrapped_lon).sortby("lon")
+    # GMT takes any range of longitudes, such as 0 to 360 or 170 to 200, but they have to be in
+    # increasing order, and in one piece: those that wrap at the dateline (170, 180, -170) are
+    # unwrapped, rather than sorted, or GMT would stretch a region in two pieces over the globe.
+    lon = unwrap_longitudes(ret_da.coords["lon"].values).astype(float)
+    columns, joined_lon = join_ends_of_region(lon)
+    if columns is not None:
+        ret_da, lon = ret_da.isel(lon=columns), joined_lon
+    if not np.array_equal(lon, ret_da.coords["lon"].values):
+        ret_da = ret_da.assign_coords(lon=("lon", lon))
+    if not np.all(np.diff(lon) > 0):
+        ret_da = ret_da.sortby("lon")
 
     ret_da.coords["lon"].attrs.update(
         {

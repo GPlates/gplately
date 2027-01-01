@@ -24,13 +24,21 @@ import pygplates
 
 from gplately import __version__
 
+from .commands._plate_model_args import add_model_arguments
 from .commands import (
+    continent_contours,
+    distance_grids,
     seafloor_grids,
     feature_filter_cmd,
     list_models,
+    paleobathymetry,
+    passive_margins,
     regrid,
     reset_feature_type,
+    ridge_spreading_rate,
     rotate_grid,
+    sediment_grids,
+    subduction_convergence,
 )
 from .ptt import (
     cleanup_topologies,
@@ -42,7 +50,6 @@ from .ptt import (
     resolve_topologies,
     rotation_tools,
     separate_ridge_transform_segments,
-    subduction_convergence,
 )
 
 
@@ -133,6 +140,19 @@ def main():
     # add "rotate_grid" sub-command
     rotate_grid.add_parser(subparser)
 
+    # add "generate-distance-grids"/"generate-sediment-grids" sub-commands
+    distance_grids.add_parser(subparser)
+    sediment_grids.add_parser(subparser)
+
+    # add "paleobathymetry" sub-command
+    paleobathymetry.add_parser(subparser)
+
+    # add "generate-passive-margins" sub-command
+    passive_margins.add_parser(subparser)
+
+    # add "generate-continent-contours" sub-command
+    continent_contours.add_parser(subparser)
+
     # add "fix crossovers" sub-command
     fix_crossovers_cmd = subparser.add_parser(
         "fix-crossovers",
@@ -191,7 +211,9 @@ def main():
         add_help=True,
     )
     _hide_alias(subparser, "resolve_topologies", resolve_topologies_cmd)
-    resolve_topologies.add_arguments(resolve_topologies_cmd)
+    # The rotation and topology files can instead come from a plate model ('--model').
+    resolve_topologies.add_arguments(resolve_topologies_cmd, require_input_files=False)
+    add_model_arguments(resolve_topologies_cmd, resolve_topologies.main)
 
     # add "rotation_tools" sub-command
     rotation_tools_cmd = subparser.add_parser(
@@ -219,15 +241,11 @@ def main():
         separate_ridge_transform_segments_cmd
     )
 
-    # add "subduction_convergence" sub-command
-    subduction_convergence_cmd = subparser.add_parser(
-        "subduction-convergence",
-        aliases=("sc",),
-        help="Find the convergence rates along trenches (subduction zones) over time.",
-        add_help=True,
-    )
-    _hide_alias(subparser, "subduction_convergence", subduction_convergence_cmd)
-    subduction_convergence.add_arguments(subduction_convergence_cmd)
+    # add "subduction convergence" sub-command
+    subduction_convergence.add_parser(subparser)
+
+    # add "ridge spreading rate" sub-command
+    ridge_spreading_rate.add_parser(subparser)
 
     # add "gpmdb" sub-command
     gpmdb_cmd = subparser.add_parser(

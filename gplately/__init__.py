@@ -52,6 +52,26 @@ from . import auxiliary, ptt
 from .auxiliary import get_plate_reconstruction, get_gplot
 from .data_server import DataServer
 from .raster import Raster
+from .lib.paleobathymetry import (
+    AGE_DEPTH_MODELS,
+    DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS,
+    age_to_basement_depth,
+    dutkiewicz_2017_sediment_thickness,
+    sediment_isostatic_correction,
+    add_sediment_to_basement_depth,
+)
+from .grids.paleobathymetry import generate_paleobathymetry_grids
+from .grids.distance_grids import (
+    PRESENT_DAY_PASSIVE_MARGINS_FILENAME,
+    generate_passive_margin_distance_grids,
+)
+from .grids.sediment_thickness import generate_sediment_thickness_grids
+from .grids.pybacktrack_paleobathymetry import merge_pybacktrack_paleobathymetry
+from .grids.continent_contouring import (
+    continent_contouring_buffer_and_gap_ramp,
+    generate_continent_contours,
+)
+from .grids.passive_margins import generate_passive_margins
 from .grids import (
     read_netcdf_grid,
     write_netcdf_grid,
@@ -73,6 +93,7 @@ from .grids.isochron_seafloor_grid import IsochronSeafloorGrid, OutputScalarType
 
 from .plot import PlotTopologies
 from .points import Points
+from .ptt.continent_contours import ContinentContouring, ContouredContinent
 from .ptt.resolve_topologies import (
     resolve_topological_snapshot,
     resolve_topological_snapshot_into_features,
@@ -134,6 +155,8 @@ __all__ = [
     "IsochronSeafloorGrid",
     "TopologySeafloorGrid",
     # other classes
+    "ContinentContouring",
+    "ContouredContinent",
     "PlateModel",
     "PlateModelManager",
     "PresentDayRasterManager",
@@ -152,8 +175,23 @@ __all__ = [
     "load_feature_collection",
     "get_plate_reconstruction",
     "get_gplot",
+    # paleobathymetry workflow (steps 1-5)
+    "age_to_basement_depth",
+    "generate_passive_margin_distance_grids",
+    "generate_continent_contours",
+    "generate_passive_margins",
+    "continent_contouring_buffer_and_gap_ramp",
+    "generate_sediment_thickness_grids",
+    "dutkiewicz_2017_sediment_thickness",
+    "sediment_isostatic_correction",
+    "add_sediment_to_basement_depth",
+    "generate_paleobathymetry_grids",
+    "merge_pybacktrack_paleobathymetry",
     # constants
     "EARTH_RADIUS",
+    "AGE_DEPTH_MODELS",
+    "DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS",
+    "PRESENT_DAY_PASSIVE_MARGINS_FILENAME",
 ]
 
 
@@ -164,7 +202,11 @@ def __getattr__(name):
         import warnings
         from .grids.topology_seafloor_grid import SEAFLOOR_GRID_DEPRECATION_MESSAGE
 
-        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
+        warnings.warn(
+            SEAFLOOR_GRID_DEPRECATION_MESSAGE,
+            DeprecationWarning,
+            stacklevel=2,  # this, the caller
+        )
         return TopologySeafloorGrid
     # 'gplately.oceans' is in 'sys.modules' (above), but importing it that way doesn't make it an attribute.
     if name == "oceans":

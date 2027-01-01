@@ -185,16 +185,9 @@ class DataServer(object):
                     )
                 else:
                     self._rotation_model = _RotationModel(self.pmm.get_rotation_model())
+                # Note: Pickling a pyGPlates object with an attribute set on it (as here) requires pyGPlates 1.1 or later
+                #       (pyGPlates 1.0 raised "Incomplete pickle support (__getstate_manages_dict__ not set)", gplately#366).
                 self._rotation_model.reconstruction_identifier = self._model_name
-                # Setting an attribute on a pyGPlates object produces the following error in version 1.0 of pyGPlates:
-                #   RuntimeError: Incomplete pickle support (__getstate_manages_dict__ not set)
-                #
-                # This is fixed in pyGPlates 1.1 (which implements __getstate__ to copy __dict__ just to be sure),
-                # but until that's released we can just set __getstate_manages_dict__ to True.
-                #
-                # This is because it turns out that Boost.Python (used in pyGPlates) copies the __dict__ in its default __getstate__
-                # so we can just manually set __getstate_manages_dict__ to True (I'm not sure why Boost.Python doesn't set it).
-                self._rotation_model.__getstate_manages_dict__ = True
             else:
                 raise Exception(
                     "Unable to get rotation model. The PlateModel object is not initialized in DataServer."

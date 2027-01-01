@@ -6,6 +6,11 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
+import sys
+
+from sphinx.errors import PycodeError
+from sphinx.pycode import ModuleAnalyzer
+
 import gplately
 
 version = gplately.__version__
@@ -74,5 +79,36 @@ def autodoc_skip_member(app, what, name, obj, skip, options):
     return None
 
 
+def reexported_constant_docstring(app, what, name, obj, options, lines):
+    """Document a constant gplately re-exports (gplately.AGE_DEPTH_MODELS, say) with the ``#:``
+    comment above it in the module that defines it.
+
+    autodoc looks for that comment only in the module the name is documented in (gplately's
+    __init__.py, which just imports it), and otherwise shows the docstring of the constant's
+    type: a tuple's, or a dict's.
+    """
+    if what != "data" or not name.startswith("gplately."):
+        return
+    attribute = name.rpartition(".")[2]
+    for module_name, module in list(sys.modules.items()):
+        if (
+            not module_name.startswith("gplately.")
+            or getattr(module, attribute, None) is not obj
+        ):
+            continue
+        try:
+            comment = (
+                ModuleAnalyzer.for_module(module_name)
+                .find_attr_docs()
+                .get(("", attribute))
+            )
+        except PycodeError:
+            continue
+        if comment:
+            lines[:] = list(comment)
+            return
+
+
 def setup(app):
     app.connect("autodoc-skip-member", autodoc_skip_member)
+    app.connect("autodoc-process-docstring", reexported_constant_docstring)

@@ -9,6 +9,8 @@ Other Classes
    :nosignatures:
    :toctree: generated
 
+    gplately.ContinentContouring
+    gplately.ContouredContinent
     gplately.PlateModel
     gplately.PlateModelManager
     gplately.PresentDayRasterManager

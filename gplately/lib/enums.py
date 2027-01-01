@@ -18,14 +18,6 @@
 from enum import Enum
 
 
-# The numbers representing the registration types are the same with PyGMT's grid registration enum values
-class GridRegistration(Enum):
-    # good for geoscience data because sampled at locations(points) on the grid
-    Gridline = 0
-    # good for image data, the data represents the average value of an area
-    Pixel = 1
-
-
 class LongitudeConvention(Enum):
     POSITIVE_360 = "0_360"
     SIGNED_180 = "-180_180"

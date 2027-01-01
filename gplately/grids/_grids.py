@@ -43,8 +43,19 @@ from scipy.spatial import (
     cKDTree as _cKDTree,  # pyright: ignore[reportAttributeAccessIssue]
 )
 from scipy.spatial.transform import Rotation as _Rotation
+from shapely.ops import transform as _shapely_transform
 
 from ..geometry import pygplates_to_shapely
+from ..lib.move_raster import rotate_points as _rotate_points
+from ..utils.io_utils import (
+    LATITUDE_NAMES as _LATITUDE_NAMES,
+    LONGITUDE_NAMES as _LONGITUDE_NAMES,
+    name_of_coordinate as _name_of_coordinate,
+)
+from ..utils.longitude_convert import (
+    join_ends_of_region as _join_ends_of_region,
+    unwrap_longitudes as _unwrap_longitudes,
+)
 
 logger = logging.getLogger("gplately")
 
@@ -105,8 +116,21 @@ def fill_raster(data, invalid=None):
 
 
 def _realign_grid(array, lons, lats):
-    """realigns grid to -180/180 and flips the array if the latitudinal coordinates are decreasing."""
-    lons = np.asarray(lons)
+    """A grid with longitudes beyond 180, such as 0 to 360, put on longitudes of -180 to 180
+    if it is in one piece there, with its longitudes and latitudes in increasing order.
+
+    * A global grid, evenly spaced all the way round, has its columns moved round. If one of
+      them is at 180 the grid returned has it at both -180 and 180, as a gridline-registered
+      global grid does. If none is (a pixel-registered grid, say) its columns are only moved:
+      as evenly spaced as they were.
+    * A regional grid is kept in one piece, or put in one piece if it is stored as the two
+      ends of 0 to 360, or its longitudes wrap at the dateline (170, 180, -170): it starts after
+      the widest gap between its columns. Its longitudes
+      start between -180 and 180. So 200 to 300 becomes -160 to -60, but one across the
+      dateline (100 to 200) keeps its longitudes: from -180 to 180 it would be in two pieces,
+      one at either end, and look like a global grid.
+    """
+    lons = _unwrap_longitudes(np.asarray(lons, dtype=float))
     lats = np.asarray(lats)
 
     # There must not be any duplicate longitudes or duplicate latitudes.
@@ -127,43 +151,37 @@ def _realign_grid(array, lons, lats):
         array = array[sort_indices, :]
         lats = lats[sort_indices]
 
-    # If we need to wrap (180, 360) to (-180, 0).
-    if lons[-1] > 180:
-        mask_lon_gt_180 = lons > 180
+    if lons[-1] <= 180:
+        return array, lons, lats
 
-        # If we have longitudes at 0 and 360 then we don't want to wrap the 360 column to 0 since we'd end up with two 0 columns.
-        # Both columns should ideally be equal anyway (if input raster wraps 0->360 properly).
-        if np.isclose(lons[0], 0.0) and np.isclose(lons[-1], 360.0):
-            mask_lon_wrap = mask_lon_gt_180.copy()
-            mask_lon_wrap[-1] = False  # drop the 360 column altogether
-        else:
-            mask_lon_wrap = mask_lon_gt_180
+    # Without the first column repeated at the end (0 and 360), if it is.
+    spacing = np.median(np.diff(lons)) if lons.size > 1 else 0.0
+    rounding = _SAMPLING_ROUNDING * spacing
+    columns = np.flatnonzero(lons < lons[0] + 360.0 - rounding)
+    lons = lons[columns]
+    # The gaps between columns, all the way round: the last is from the last to the first.
+    gaps = np.diff(lons, append=lons[0] + 360.0)
 
-        # Wrap (180, 360) to (-180, 0).
-        array = np.hstack([array[:, mask_lon_wrap], array[:, ~mask_lon_gt_180]])
-        lons = np.hstack([lons[mask_lon_wrap] - 360.0, lons[~mask_lon_gt_180]])
+    if lons.size == 1 or np.max(np.abs(gaps - spacing)) > _UNEVEN_SPACING * spacing:
+        # Regional (or unevenly spaced): in one piece, from after its widest gap.
+        widest = int(np.argmax(gaps))
+        first = (widest + 1) % lons.size if gaps[widest] > 1.5 * spacing else 0
+        columns = np.roll(columns, -first)
+        lons = np.concatenate((lons[first:], lons[:first] + 360.0))
+        if lons[0] >= 180.0 - rounding:
+            lons = lons - 360.0
+        return array[:, columns], lons, lats
 
-        # If the input grid crossed the dateline (180) then create a matching column at -180 so that the output wraps -180->180 properly.
-        #
-        # The dateline was crossed if there are longitudes in (0, 180), noting that we already wrapped (180, 360) to (-180, 0).
-        if lons[-1] > 0:
-            if np.isclose(lons[-1], 180.0):
-                # There's a longitude at 180, so duplicate it at -180.
-                array = np.hstack([array[:, [-1]], array])
-                lons = np.hstack([-180.0, lons])
-            else:
-                # There's no longitude at 180, so interpolate at 180 and insert at -180.
-                #
-                # The 360.0 accounts for the fact that lons[0] was wrapped above.
-                interp_180_weight = (180.0 - lons[-1]) / (360.0 - (lons[-1] - lons[0]))
-                interp_180_column = (
-                    array[:, -1] * (1.0 - interp_180_weight)
-                    + array[:, 0] * interp_180_weight
-                )
-                array = np.hstack([interp_180_column[:, np.newaxis], array])
-                lons = np.hstack([-180.0, lons])
-
-    return array, lons, lats
+    # Global: every longitude more than -180 and up to 180 (a hair either side of it is 180)...
+    lons = lons - 360.0 * np.ceil((lons - 180.0 - rounding) / 360.0)
+    order = np.argsort(lons)
+    columns, lons = columns[order], lons[order]
+    # ...and a column at 180 at -180 too.
+    if lons[-1] >= 180.0 - rounding:
+        columns = np.concatenate((columns[-1:], columns))
+        lons = np.concatenate(([-180.0], lons[:-1], [180.0]))
+    # (Indexing a masked array keeps its mask.)
+    return array[:, columns], lons, lats
 
 
 def _guess_data_variable_name(cdf: netCDF4.Dataset, x_name: str, y_name: str) -> Union[str, None]:  # type: ignore
@@ -177,16 +195,6 @@ def _guess_data_variable_name(cdf: netCDF4.Dataset, x_name: str, y_name: str) ->
             if dimensions[0] == y_name and dimensions[1] == x_name:
                 return var
     return None
-
-
-def _is_a_common_name_for_longitude(name: str) -> bool:
-    """Return True if the `name` parameter is a possible common name for longitude."""
-    return name in ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
-
-
-def _is_a_common_name_for_latitude(name: str) -> bool:
-    """Return True if the `name` parameter is a possible common name for latitude."""
-    return name in ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
 
 
 def _spaced_axis(start, stop, step):
@@ -206,32 +214,238 @@ def _spaced_axis(start, stop, step):
     return np.linspace(start, stop, max(n, 0))
 
 
-def _find_extent_from_data(
-    data, origin
-) -> Union[Tuple[float, float, float, float], None]:
-    """Try to find the extent from data. Return None if data doesn't contain coordinates.
-    As of 2025-12-10, only support xarray.DataArray."""
-    extent = None
-    lons = None
-    lats = None
-    try:
-        for name in data.coords:
-            if not lats and _is_a_common_name_for_latitude(name):
-                lats = data.coords[name]
-            elif not lons and _is_a_common_name_for_longitude(name):
-                lons = data.coords[name]
-        if lons is not None and lats is not None:
-            extent = (
-                float(lons.min()),
-                float(lons.max()),
-                float(lats.min()),
-                float(lats.max()),
-            )
-    except Exception as ex:
-        logger.debug(ex)
-        return None
+# How far from even, as a part of a cell, the coordinates of an evenly spaced grid may be.
+# More than the rounding of 32-bit coordinates of even a very fine grid.
+_UNEVEN_SPACING = 0.1
+# And how far if it is only by rounding (to 32 bits, at 1 arc-minute). A few Gaussian latitudes
+# are 0.005 from even.
+_EVEN_BUT_FOR_ROUNDING = 2e-3
 
-    return _adjust_extent_for_origin(extent, origin)
+
+def _is_evenly_spaced(coords, tolerance=_UNEVEN_SPACING):
+    """Whether the longitudes or latitudes of a grid are evenly spaced from first to last, as
+    `sample_grid` and `write_netcdf_grid` take them to be: to `tolerance` of a cell."""
+    coords = np.ma.getdata(coords).astype(float)
+    if coords.size < 3:
+        return True
+    even, spacing = np.linspace(coords[0], coords[-1], coords.size, retstep=True)
+    return bool(np.max(np.abs(coords - even)) <= tolerance * abs(spacing))
+
+
+def _spans_globe(lons, lats):
+    """Whether a grid with these longitudes and latitudes (in either order) spans the globe:
+    360 degrees of longitude (its first and last columns the same meridian, or no more than a
+    cell apart across it), and latitudes to less than a cell from both poles, where no further
+    row would fit. So a gridline-registered or a pixel-registered global grid, or one with
+    Gaussian latitudes."""
+    if len(lons) < 2 or len(lats) < 2:
+        return False
+    lon_range, lat_range = (abs(float(x[-1]) - float(x[0])) for x in (lons, lats))
+    lon_spacing, lat_spacing = lon_range / (len(lons) - 1), lat_range / (len(lats) - 1)
+    to_a_pole = (1.0 - _SAMPLING_ROUNDING) * lat_spacing
+    return bool(
+        360.0 - lon_range <= (1.0 + _SAMPLING_ROUNDING) * lon_spacing
+        and np.min(lats) < -90.0 + to_a_pole
+        and np.max(lats) > 90.0 - to_a_pole
+    )
+
+
+def _resampled_axis(coords, span, spacing=None, size=None, exact_spacing=False):
+    """The longitudes or latitudes to resample a grid at, given those it has (`coords`, evenly
+    spaced, in either order): every `spacing` degrees, or `size` of them, from its first.
+
+    They go to its last, so the spacing may differ a little from `spacing`; or, if
+    `exact_spacing`, to about its last.
+
+    `span` is that of the whole globe: 360 or 180. The cells of a global pixel-registered
+    grid span it, and its first and last coordinates do not (-179.5 to 179.5), so those
+    returned are the centres of new cells that span it (-179.75 to 179.75). Nodes from its
+    first to its last coordinate would leave out a strip at the dateline, and at the poles,
+    wider than the new spacing: it would not be global.
+    """
+    first, last = float(coords[0]), float(coords[-1])
+    if len(coords) == 1:
+        return np.array([first])  # there is nothing to go to
+    old_spacing = (last - first) / (len(coords) - 1)  # negative if they decrease
+    direction = 1.0 if old_spacing >= 0 else -1.0
+    rounding = _SAMPLING_ROUNDING * abs(old_spacing)
+    if abs(abs(last - first + old_spacing) - span) > rounding:
+        if size is None:
+            if not exact_spacing:
+                return _spaced_axis(first, last, direction * spacing)
+            size = int(round(abs(last - first) / spacing)) + 1
+            return first + direction * spacing * np.arange(size, dtype=float)
+        return np.linspace(first, last, size)
+
+    # The cells either side of its coordinates span the globe.
+    if size is None:
+        # (At an exact spacing, no fewer than span it: else there is a gap of over a cell.)
+        cells = span / spacing
+        size = max(int(np.ceil(cells - 1e-6) if exact_spacing else round(cells)), 1)
+    if not exact_spacing:
+        spacing = span / size
+    edge = first - 0.5 * old_spacing
+    if abs(edge - 90.0 * round(edge / 90.0)) <= rounding:
+        # Those of a pixel-registered grid: the first starts at a pole, or -180 or 0.
+        first = edge + 0.5 * direction * spacing
+    # (Otherwise, longitudes of -180 to 179: from the first, and with none repeated.)
+    return first + direction * spacing * np.arange(size, dtype=float)
+
+
+def _even_coordinates(points, coords, period=None):
+    """Longitudes or latitudes of `points` where a grid whose own are `coords` would have them
+    if it were evenly spaced from its first to its last: so that a grid that is not (one with
+    Gaussian latitudes, say) can be sampled as if it were.
+
+    With `period` (360, for longitude), points are looked for among `coords` that many degrees
+    either way. Points beyond the first and last of `coords` are left as they are.
+    """
+    if _is_evenly_spaced(coords, _EVEN_BUT_FOR_ROUNDING):
+        return points
+    coords = np.asarray(coords, dtype=float)
+    even = np.linspace(coords[0], coords[-1], coords.size)
+    if coords[0] > coords[-1]:
+        coords, even = coords[::-1], even[::-1]
+    points = np.asarray(points, dtype=float)
+    within = points
+    if period is not None:
+        within = coords[0] + np.mod(points - coords[0], period)
+    return np.where(
+        (within >= coords[0]) & (within <= coords[-1]),
+        np.interp(within, coords, even),
+        points,
+    )
+
+
+def _find_label(keys, labels):
+    for label in labels:
+        if label in keys:
+            return label
+    return None
+
+
+def _with_capitalised_and_upper_case(labels):
+    return (
+        labels
+        + [label.capitalize() for label in labels]
+        + [label.upper() for label in labels]
+    )
+
+
+# The names a netCDF grid's data variable goes by.
+_Z_LABELS = _with_capitalised_and_upper_case(
+    ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
+)
+
+
+def _is_missing_value(data, attributes):
+    """Which of floating-point `data` is a missing value, given the attributes that a netCDF
+    file has for it: ``missing_value`` and ``_FillValue``.
+
+    Those that are exactly one of them have mostly been found already, by netCDF4 or xarray.
+    This is for those that are not: 32-bit values of a 64-bit one, and those that GPlately 2.0
+    wrote with lossy compression. It gave files a ``missing_value`` only, so netCDF rounded it
+    with the data. (It leaves the cells that are the ``_FillValue`` as they are.)
+
+    By default, GPlately 2.0 gave them a missing value of NaN, and netCDF stored those as zeros:
+    ``np.nan`` as -0.0 (and as 0.0 a NaN with a sign, which arithmetic can make). So in such a file:
+
+    - All zeros are missing if zero is outside the range that it says the data has.
+    - Otherwise those with a minus sign are. (Real data can have them, but rarely does.)
+    - None are if the highest value is -0.0, as in an age grid multiplied by -1: that gives a
+      minus sign to its zeros, and to its NaN. Which are which can't be told.
+
+    Nothing more is taken as missing, or real data goes too: depths of more than 9000 m are
+    within 10% of -9999. But no data is near a value as large as netCDF's default, 9.97e36.
+    """
+
+    def number(name):
+        try:
+            value = float(attributes[name])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return value if np.isfinite(value) else None
+
+    is_missing = np.zeros(np.shape(data), dtype=bool)
+    if "scale_factor" in attributes or "add_offset" in attributes:
+        return is_missing  # they are of the packed data, not of this
+    missing_values = [number("_FillValue")]
+    if number("missing_value") != number("_FillValue"):
+        missing_values.append(number("missing_value"))
+        if number("missing_value") is not None:
+            missing_values += _rounded_by_netcdf(
+                number("missing_value"), np.asarray(data).dtype, attributes
+            )
+    if _is_nan(attributes.get("missing_value")) and any(
+        name.startswith("_QuantizeGranularBitRound") for name in attributes
+    ):
+        lowest, highest = -np.inf, np.inf
+        if np.size(attributes.get("actual_range")) == 2:
+            lowest, highest = np.asarray(attributes["actual_range"], dtype=float)
+        is_zero = np.ma.filled(np.equal(data, 0.0), False)
+        if lowest > 0.0 or highest < 0.0:
+            is_missing |= is_zero
+        elif not (highest == 0.0 and np.signbit(highest)):
+            is_missing |= is_zero & np.signbit(np.ma.getdata(data))
+    for value in missing_values:
+        if value is not None:
+            tolerance = 0.1 if abs(value) > 1e30 else 1e-6
+            is_missing |= np.ma.filled(
+                np.isclose(data, value, rtol=tolerance, atol=0.0), False
+            )
+    return is_missing
+
+
+def _is_nan(value):
+    return isinstance(value, (float, np.floating)) and bool(np.isnan(value))
+
+
+def _rounded_by_netcdf(value, dtype, attributes):
+    """What a number is stored as in a variable of a netCDF file with these attributes, if they
+    say that netCDF rounded its data (lossy compression): a list, empty if they do not.
+    """
+    prefix, suffix = "_Quantize", "NumberOfSignificantDigits"
+    for name, digits in attributes.items():
+        if name.startswith(prefix) and name.endswith(suffix):
+            try:
+                # (In memory: nothing is written to disk.)
+                with netCDF4.Dataset("rounded.nc", "w", diskless=True) as cdf:
+                    cdf.createDimension("value", 2)  # some modes alternate between two
+                    variable = cdf.createVariable(
+                        "rounded",
+                        dtype,
+                        ("value",),
+                        significant_digits=int(digits),
+                        quantize_mode=name[len(prefix) : -len(suffix)],
+                    )
+                    variable[:] = [value, value]
+                    return np.unique(np.ma.getdata(variable[:])).tolist()
+            except Exception as error:
+                # (Not of 7 digits in 32 bits: netCDF 4.9 rounded to those, but later ones can't.)
+                if _is_rounded_by_netcdf(dtype, digits):
+                    logger.warning(
+                        f"Could not find what netCDF rounded the missing value {value} to: {error}"
+                    )
+    return []
+
+
+def _netcdf_coordinate_names(cdf, x_dimension_name="", y_dimension_name=""):
+    """The names of the longitude and latitude variables of an open netCDF grid: those given,
+    or else the first of the common names it has."""
+
+    def first_of(common_names):
+        # (Those of each cell or of a single place, if there are no others.)
+        return _name_of_coordinate(cdf.variables, common_names) or _name_of_coordinate(
+            cdf.variables, common_names, num_dims=(0, 2)
+        )
+
+    key_lon = x_dimension_name or first_of(_LONGITUDE_NAMES)
+    key_lat = y_dimension_name or first_of(_LATITUDE_NAMES)
+    if key_lon is None or key_lat is None:
+        raise ValueError(
+            f"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are {cdf.dimensions.keys()}"
+        )
+    return key_lon, key_lat
 
 
 def read_netcdf_grid(
@@ -253,11 +467,26 @@ def read_netcdf_grid(
     return_grids : bool, optional, default=False
         If set to ``True``, returns lon, lat arrays associated with the grid data.
     realign : bool, optional, default=False
-        if set to ``True``, realigns grid to -180/180 and flips the array if the latitudinal coordinates are decreasing.
+        If set to ``True``, a grid with longitudes beyond 180 degrees is realigned to longitudes
+        between -180 and 180, and the grid is returned with its longitudes and latitudes in
+        increasing order (so the south first):
+
+        * A global grid's columns are moved round, without changing their spacing. If it has
+          a column at 180 degrees (0 to 360 degrees, gridline-registered) that column is at
+          both -180 and 180; if not (0.5 to 359.5, pixel-registered) the grid has the same
+          columns as before (-179.5 to 179.5).
+        * A regional grid beyond 180 degrees (200 to 300) is moved as it is (-160 to -60),
+          and one across Greenwich (0 to 50, and 310 to 359) is put in one piece (-50 to 50).
+        * A regional grid across the dateline (100 to 200) keeps its longitudes, since it
+          would be in two pieces between -180 and 180.
     resample : tuple, optional, default=None
         If provided as ``resample = (spacingX, spacingY)``, the grid data will be resampled with these x and y resolutions.
+        A global pixel-registered grid (-179.5 to 179.5) is resampled to another (-179.75 to 179.75).
+        Longitudes that wrap at the dateline (170, 180, -170) are unwrapped first (170, 180, 190), and
+        a region stored as two ends (0 to 50, and 310 to 360) is put in one piece (-50 to 50).
     resize : tuple, optional, default=None
-        If provided as ``resample = (resX, resY)``, the grid data will be resized to the number of columns (resX) and rows (resY).
+        If provided as ``resize = (resX, resY)``, the grid data will be resized to the number of columns (resX) and rows (resY).
+        Its longitudes are put in one piece first, as they are for ``resample``.
     x_dimension_name : str, optional, default=""
         If the grid file uses the comman names, such as ``x``, ``lon``, ``lons`` or ``longitude``,
         you need not to provide this parameter. Otherwise, you need to tell us what the x dimension name is.
@@ -272,43 +501,23 @@ def read_netcdf_grid(
     Returns
     -------
     grid_z : `MaskedArray`_
-        A `MaskedArray`_ object containing the grid data. The longitudes are re-aligned between -180 and 180 degrees.
+        A `MaskedArray`_ object containing the grid data.
+        Missing values of floating-point data are NaN, as well as masked where the file has
+        a fill value for them: ``np.asarray(grid_z)`` has NaN there (not the file's fill
+        value), and so has ``grid_z.filled()``. (A grid that is resampled or resized is a
+        plain array, with NaN for them.)
     lon, lat : `MaskedArray`_
-        When ``return_grids`` is ``True``, return two additional `MaskedArray`_ objects containing the longitudes and latitudes of the grid data.
+        When ``return_grids`` is ``True``, return two additional arrays containing the longitudes and latitudes of the grid data.
 
+        They are those in the file, unless ``realign`` or ``resample`` or ``resize`` changes them.
+        So take the grid's extent from them (``lon[0], lon[-1], lat[0], lat[-1]``), rather
+        than assume it is -180 to 180 with the south first. :func:`gplately.grids.sample_grid`
+        needs no realigning: given that extent, it finds a point whichever way its longitude is
+        written (190 or -170).
 
     .. _MaskedArray: https://numpy.org/doc/stable/reference/maskedarray.generic.html
     """
 
-    def find_label(keys, labels):
-        for label in labels:
-            if label in keys:
-                return label
-        return None
-
-    # possible permutations of lon/lat/z
-    label_lon = ["lon", "lons", "longitude", "x", "east", "easting", "eastings"]
-    label_lat = ["lat", "lats", "latitude", "y", "north", "northing", "northings"]
-    label_z = ["z", "data", "values", "Band1", "__xarray_dataarray_variable__"]
-
-    # add capitalise and upper case permutations
-    label_lon = (
-        label_lon
-        + [label.capitalize() for label in label_lon]
-        + [label.upper() for label in label_lon]
-    )
-    label_lat = (
-        label_lat
-        + [label.capitalize() for label in label_lat]
-        + [label.upper() for label in label_lat]
-    )
-    label_z = (
-        label_z
-        + [label.capitalize() for label in label_z]
-        + [label.upper() for label in label_z]
-    )
-
-    # open netCDF file and re-align from -180, 180 degrees
     with netCDF4.Dataset(filename, "r") as cdf:
         keys = cdf.variables.keys()
 
@@ -316,20 +525,10 @@ def read_netcdf_grid(
         if data_variable_name:
             key_z = data_variable_name
         else:
-            key_z = find_label(keys, label_z)
-        if x_dimension_name:
-            key_lon = x_dimension_name
-        else:
-            key_lon = find_label(keys, label_lon)
-        if y_dimension_name:
-            key_lat = y_dimension_name
-        else:
-            key_lat = find_label(keys, label_lat)
-
-        if key_lon is None or key_lat is None:
-            raise ValueError(
-                f"Cannot find x,y or lon/lat coordinates in netcdf. The dimensions in the file are {cdf.dimensions.keys()}"
-            )
+            key_z = _find_label(keys, _Z_LABELS)
+        key_lon, key_lat = _netcdf_coordinate_names(
+            cdf, x_dimension_name, y_dimension_name
+        )
 
         if key_z is None:
             key_z = _guess_data_variable_name(cdf, key_lon, key_lat)
@@ -340,25 +539,39 @@ def read_netcdf_grid(
             )
 
         # extract data from cdf variables
-        # TODO: the dimensions of data may not be (lat, lon). It is possible(but unlikely?) that the dimensions are(lon, lat).
-        # just note you may need numpy.swapaxes() here.
         if len(cdf[key_z].dimensions) != 2:
             raise Exception(
-                f"The data in the netcdf file is not two-dimensional. This function can only handle two-dimensional data."
-                + f"The dimensions in the file are {cdf[key_z].dimensions.keys()}"
+                "The data in the netcdf file is not two-dimensional. This function can only handle two-dimensional data. "
+                f"The dimensions of {key_z!r} in the file are {cdf[key_z].dimensions}."
             )
         cdf_grid = cdf[key_z][:]
         cdf_lon = cdf[key_lon][:]
         cdf_lat = cdf[key_lat][:]
+        lon_dimensions, lat_dimensions = (
+            cdf[name].dimensions for name in (key_lon, key_lat)
+        )
+        if (
+            cdf[key_z].dimensions == (*lon_dimensions, *lat_dimensions)
+            and lon_dimensions != lat_dimensions
+        ):
+            # Stored with a row for each longitude: the grid has a row for each latitude.
+            cdf_grid = cdf_grid.T
 
         # fill missing values
         if np.issubdtype(cdf_grid.dtype, np.floating):
-            if hasattr(cdf[key_z], "missing_value"):
-                fill_value = cdf[key_z].missing_value
-                cdf_grid[np.isclose(cdf_grid, fill_value, rtol=0.1)] = np.nan
-            elif hasattr(cdf[key_z], "_FillValue"):
-                fill_value = cdf[key_z]._FillValue
-                cdf_grid[np.isclose(cdf_grid, fill_value, rtol=0.1)] = np.nan
+            attributes = {
+                name: getattr(cdf[key_z], name) for name in cdf[key_z].ncattrs()
+            }
+            cdf_grid[_is_missing_value(cdf_grid, attributes)] = np.nan
+            # A file's missing values come masked (the step above leaves them as they are:
+            # its comparison is masked there too), with the file's fill value, such as -9999
+            # or 9.97e36, still in the data under the mask: which is what np.asarray(), and
+            # so most arithmetic, sees. They are made NaN there, and the mask is kept.
+            if np.ma.isMaskedArray(cdf_grid):
+                missing = np.ma.getmaskarray(cdf_grid)
+                if missing.any():
+                    np.ma.getdata(cdf_grid)[missing] = np.nan
+                cdf_grid.fill_value = np.nan
 
         # convert to boolean array
         if np.issubdtype(cdf_grid.dtype, np.integer):
@@ -367,13 +580,34 @@ def read_netcdf_grid(
                 if (unique_grid == [0, 1]).all():
                     cdf_grid = cdf_grid.astype(bool)
 
-    # we realign the grid to -180/180 when the longitudes are from 0 to 360
-    # this is a temporary fix. we need a more sophisticated solution.
-    if np.max(cdf_lon) > 180:
-        # realign longitudes to -180/180 dateline
+    if realign:
         cdf_grid_z, cdf_lon, cdf_lat = _realign_grid(cdf_grid, cdf_lon, cdf_lat)
     else:
         cdf_grid_z = cdf_grid
+
+    if resample is not None or resize is not None:
+        cdf_lon = _unwrap_longitudes(cdf_lon)
+        columns, joined_lon = _join_ends_of_region(cdf_lon)
+        if columns is not None:
+            # (Or there would be new columns in the gap between its two ends.)
+            cdf_grid_z, cdf_lon = cdf_grid_z[:, columns], joined_lon
+        for name, coords in (("longitudes", cdf_lon), ("latitudes", cdf_lat)):
+            steps = np.diff(coords)
+            if not (np.all(steps > 0) or np.all(steps < 0)):
+                raise ValueError(
+                    f"The {name} of a grid have to be in order for it to be resampled or resized."
+                )
+
+    def sample_nearest(lonq, latq):
+        # At the nodes of the grid, evenly spaced or not.
+        return sample_grid(
+            _even_coordinates(lonq, cdf_lon, 360.0),
+            _even_coordinates(latq, cdf_lat),
+            cdf_grid_z,
+            method="nearest",
+            extent=(cdf_lon[0], cdf_lon[-1], cdf_lat[0], cdf_lat[-1]),
+            return_indices=False,
+        )
 
     # resample
     if resample is not None:
@@ -383,24 +617,15 @@ def read_netcdf_grid(
         dX = np.diff(cdf_lon).mean()
         dY = np.diff(cdf_lat).mean()
 
-        if not np.isclose(dX, spacingX) or not np.isclose(dY, spacingY):
-            lon_grid = _spaced_axis(cdf_lon.min(), cdf_lon.max(), spacingX)
-            lat_grid = _spaced_axis(cdf_lat.min(), cdf_lat.max(), spacingY)
-            lonq, latq = np.meshgrid(lon_grid, lat_grid)
-            original_extent = (
-                cdf_lon[0],
-                cdf_lon[-1],
-                cdf_lat[0],
-                cdf_lat[-1],
-            )
-            cdf_grid_z = sample_grid(
-                lonq,
-                latq,
-                cdf_grid_z,
-                method="nearest",
-                extent=original_extent,
-                return_indices=False,
-            )
+        if not (
+            np.isclose(dX, spacingX)
+            and np.isclose(dY, spacingY)
+            and _is_evenly_spaced(cdf_lon)
+            and _is_evenly_spaced(cdf_lat)
+        ):
+            lon_grid = _resampled_axis(np.sort(cdf_lon), 360.0, spacing=spacingX)
+            lat_grid = _resampled_axis(np.sort(cdf_lat), 180.0, spacing=spacingY)
+            cdf_grid_z = sample_nearest(*np.meshgrid(lon_grid, lat_grid))
             cdf_lon = lon_grid
             cdf_lat = lat_grid
 
@@ -410,24 +635,9 @@ def read_netcdf_grid(
 
         # don't resize if already the same shape
         if resX != cdf_grid_z.shape[1] or resY != cdf_grid_z.shape[0]:  # type: ignore
-            original_extent = (
-                cdf_lon[0],
-                cdf_lon[-1],
-                cdf_lat[0],
-                cdf_lat[-1],
-            )
-            lon_grid = np.linspace(original_extent[0], original_extent[1], resX)
-            lat_grid = np.linspace(original_extent[2], original_extent[3], resY)
-            lonq, latq = np.meshgrid(lon_grid, lat_grid)
-
-            cdf_grid_z = sample_grid(
-                lonq,
-                latq,
-                cdf_grid_z,
-                method="nearest",
-                extent=original_extent,
-                return_indices=False,
-            )
+            lon_grid = _resampled_axis(cdf_lon, 360.0, size=resX)
+            lat_grid = _resampled_axis(cdf_lat, 180.0, size=resY)
+            cdf_grid_z = sample_nearest(*np.meshgrid(lon_grid, lat_grid))
             cdf_lon = lon_grid
             cdf_lat = lat_grid
 
@@ -449,6 +659,9 @@ def write_netcdf_grid(
     fill_value: Union[str, float, bool, None] = None,
     metadata: Union[dict, None] = None,
     title: Union[str, None] = None,
+    *,
+    lons=None,
+    lats=None,
 ):
     """Write geological data contained in a ``grid`` to a netCDF4 grid with a specified ``filename``.
 
@@ -461,9 +674,8 @@ def write_netcdf_grid(
     * Longitudes of ``grid`` data
     * The data stored in ``grid``
 
-    However, the latitudes and longitudes of the grid returned to the user are constrained to those
-    specified in ``extent``.
-    By default, ``extent`` assumes a global latitudinal and longitudinal span: `extent=[-180,180,-90,90]`.
+    The latitudes and longitudes are those given by ``lons`` and ``lats``. Without them, they are evenly
+    spaced over ``extent``, which is global by default: `extent=[-180,180,-90,90]`.
 
     Parameters
     ----------
@@ -475,24 +687,31 @@ def write_netcdf_grid(
         the data's latitudes, while the columns correspond to the data's longitudes.
 
     extent : list, default=[-180,180,-90,90]
-        Four elements that specify the [min lon, max lon, min lat, max lat] to constrain the lat and lon
-        variables of the netCDF grid to. If no extents are supplied, full global extent `[-180, 180, -90, 90]`
-        is assumed.
+        Four elements that specify the longitudes of the first and last columns of ``grid``, and the
+        latitudes of its first and last rows: [min lon, max lon, min lat, max lat], or with the latitudes
+        the other way round for a grid stored north first. The others are evenly spaced between them.
+        If neither this nor ``lons`` and ``lats`` are supplied, the full global extent
+        `[-180, 180, -90, 90]` is assumed. Not used if ``lons`` and ``lats`` are supplied.
 
     significant_digits : int, optional
         Optionally applies lossy data compression up to a specified number of significant digits.
         This significantly reduces file size, but make sure the required precision is preserved in the
-        saved netcdf file.
+        saved netcdf file. It has no effect on a grid of integers, or if it is more than the digits
+        that the grid has: 6 for 32-bit floating-point, and 15 for 64-bit.
 
     fill_value : scalar or False or None, default=None
         Value used to fill in missing data.
+
+        With ``significant_digits``, NaN elements of a floating-point ``grid`` are written as the fill value,
+        since `netCDF` would otherwise write them as zeros. If the fill value is NaN, the default one is used.
 
         If ``False`` is specified then no fill value is used, and you must ensure that data was written to *all* elements of ``grid``.
         And any NaN elements will be written as the raw bit pattern for NaN (rather than automatically converted to a fill value).
 
         If ``None`` is specified then a default fill value is used, as follows:
 
-        * If ``significant_digits`` is NOT specified and the grid data type is floating-point then the default is `np.nan`.
+        * If ``significant_digits`` is NOT specified (or is more than the grid data type has) and the grid data type is
+          floating-point then the default is `np.nan`.
           This essentially means that `np.nan` is only used (as the default) when *losslessly* compressing *floating-point* data.
           This is because *lossy* compression with a NaN fill value appears to *not* always mask out NaN regions.
         * In all other cases the default is determined by `netCDF` based on the grid type.
@@ -509,13 +728,18 @@ def write_netcdf_grid(
         Title to store as the global ``title`` netCDF attribute. If ``None``,
         defaults to ``"Grid produced by gplately <version>"``.
 
+    lons, lats : array-like, optional
+        The longitude of each column and the latitude of each row, such as
+        :func:`gplately.read_netcdf_grid` returns. Supply both or neither: they are used instead
+        of ``extent``, and need not be evenly spaced (Gaussian latitudes, say).
+
     Returns
     -------
     A netCDF grid will be saved to the path specified in ``filename``.
     """
     from gplately import __version__ as _version
 
-    if extent == "global":
+    if isinstance(extent, str) and extent.lower() == "global":
         extent = (-180, 180, -90, 90)
     else:
         extent = tuple(extent)
@@ -523,9 +747,21 @@ def write_netcdf_grid(
 
     nrows, ncols = np.shape(grid)
 
-    assert isinstance(extent, tuple)
-    lon_grid = np.linspace(extent[0], extent[1], ncols)
-    lat_grid = np.linspace(extent[2], extent[3], nrows)
+    if (lons is None) != (lats is None):
+        raise ValueError("Specify both `lons` and `lats`, or neither.")
+    if lons is not None:
+        lon_grid, lat_grid = (
+            np.ma.getdata(coords).astype(float) for coords in (lons, lats)
+        )
+        if lon_grid.shape != (ncols,) or lat_grid.shape != (nrows,):
+            raise ValueError(
+                f"`lons` and `lats` have shapes {lon_grid.shape} and {lat_grid.shape}, "
+                f"but the grid has {ncols} columns and {nrows} rows."
+            )
+        extent = (lon_grid[0], lon_grid[-1], lat_grid[0], lat_grid[-1])
+    else:
+        lon_grid = np.linspace(extent[0], extent[1], ncols)
+        lat_grid = np.linspace(extent[2], extent[3], nrows)
 
     data_kwds = {"compression": "zlib", "complevel": 6}
 
@@ -605,7 +841,8 @@ def write_netcdf_grid(
         crso.spatial_ref = """GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]"""
 
         # add more keyword arguments for quantizing data
-        if significant_digits:
+        is_lossy = _is_rounded_by_netcdf(grid.dtype, significant_digits)
+        if is_lossy:
             data_kwds["significant_digits"] = int(significant_digits)
             data_kwds["quantize_mode"] = "GranularBitRound"
 
@@ -630,6 +867,25 @@ def write_netcdf_grid(
                     "Grid type does not have a default fill value (according to netCDF4)"
                 )
 
+        if is_lossy:
+            # netCDF does not keep NaN when it rounds data (it comes back as zero, and so do
+            # infinities), only the fill value: so NaN is written as that, which cannot be NaN
+            # either.
+            if not isinstance(fill_value, bool) and np.isnan(fill_value):
+                fill_value = default_netcdf_fill_value(grid, significant_digits)
+            if isinstance(grid, np.ma.MaskedArray) and not isinstance(fill_value, bool):
+                grid = grid.filled(fill_value)
+            no_number = ~np.isfinite(np.ma.getdata(grid))
+            if no_number.any():
+                if isinstance(fill_value, bool):
+                    raise ValueError(
+                        "A grid with NaN or infinite values cannot be written with `significant_digits` "
+                        "and no fill value: netCDF would write them as zeros."
+                    )
+                grid = np.where(
+                    no_number, np.asarray(fill_value, dtype=grid.dtype), grid
+                )
+
         # Set the fill value keyword argument.
         #
         # If this is None then netCDF4 will pre-fill using its default fill value (for the grid type).
@@ -644,22 +900,17 @@ def write_netcdf_grid(
 
         cdf_data = cdf.createVariable("z", grid.dtype, ("lat", "lon"), **data_kwds)
 
-        # Ensure min and max z values are properly registered.
-        if isinstance(fill_value, bool):
-            # Fill value is False (note that True is not a valid value/type).
-            # So all values are expected to be valid (note that NaN is a valid floating-point type)
-            cdf_data.actual_range = [np.nanmin(grid), np.nanmax(grid)]
-        elif np.isnan(fill_value):
-            # Fill value is NaN.
-            cdf_data.actual_range = [np.nanmin(grid), np.nanmax(grid)]
+        # Ensure min and max z values are properly registered. (Fill value False is none, so all
+        # values are expected to be valid. NaN is no value, whatever the fill value.)
+        valid = np.ma.compressed(grid)
+        if not isinstance(fill_value, bool):
+            valid = valid[valid != fill_value]
+        if np.issubdtype(valid.dtype, np.floating):
+            valid = valid[~np.isnan(valid)]
+        if valid.size > 0:
+            cdf_data.actual_range = [np.min(valid), np.max(valid)]
         else:
-            # Fill value is a non-NaN number, so create a grid mask using it.
-            grid_mask = grid != fill_value
-            cdf_data.actual_range = [
-                # Note: grid elements could still contain NaN values (though unlikely)...
-                np.nanmin(grid[grid_mask]),
-                np.nanmax(grid[grid_mask]),
-            ]
+            cdf_data.actual_range = [np.nan, np.nan]
 
         cdf_data.standard_name = "z"
 
@@ -686,6 +937,18 @@ def write_netcdf_grid(
         cdf_data[:, :] = grid
 
 
+def _is_rounded_by_netcdf(dtype, significant_digits):
+    """Whether netCDF rounds data of this type that is written with ``significant_digits``.
+
+    It only does so for floating-point data: integers keep all of their digits. And it is an error
+    to ask for more than there are, so such data is written as it is."""
+    return (
+        bool(significant_digits)
+        and np.issubdtype(dtype, np.floating)
+        and int(significant_digits) <= np.finfo(dtype).precision
+    )
+
+
 def default_netcdf_fill_value(grid, significant_digits=None):
     """Return the default fill value that would be used when calling ``write_netcdf_grid`` with ``fill_value=None``.
 
@@ -694,7 +957,8 @@ def default_netcdf_fill_value(grid, significant_digits=None):
     This is useful when you need to set some values in ``grid`` to a fill value (eg, masking out continents from a seafloor age grid)
     before writing out the grid with ``write_netcdf_grid``.
 
-    If ``significant_digits`` is NOT specified (ie, None) and the grid data type is floating-point then the default is `np.nan`.
+    If ``significant_digits`` is NOT specified (ie, None), or is more than the grid data type has (6 for 32-bit, 15 for 64-bit),
+    and the grid data type is floating-point then the default is `np.nan`.
     This essentially means that `np.nan` is only used (as the default) when *losslessly* compressing *floating-point* data.
     This is because *lossy* compression with a NaN fill value appears to *not* always mask out NaN regions.
 
@@ -718,7 +982,9 @@ def default_netcdf_fill_value(grid, significant_digits=None):
     """
     # If we're NOT using *lossy* compression and the grid type is floating-point
     # then set the fill value to np.nan.
-    if significant_digits is None and np.issubdtype(grid.dtype, np.floating):
+    if np.issubdtype(grid.dtype, np.floating) and not _is_rounded_by_netcdf(
+        grid.dtype, significant_digits
+    ):
         return np.nan
 
     # When using *lossy* compression, we can't seem to use NaN as a fill value
@@ -746,8 +1012,9 @@ def sample_grid(
     method: str = "linear",
     extent: Union[tuple, str] = "global",
     origin=None,
-    *,
     return_indices: Literal[False] = False,
+    *,
+    nearest_where_nan: bool = False,
 ) -> np.ndarray: ...
 @overload
 def sample_grid(
@@ -759,6 +1026,7 @@ def sample_grid(
     origin=None,
     *,
     return_indices: Literal[True],
+    nearest_where_nan: bool = False,
 ) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray]]: ...
 def sample_grid(
     lon,
@@ -767,11 +1035,27 @@ def sample_grid(
     method="linear",
     extent: Union[tuple, str] = "global",
     origin=None,
-    *,
     return_indices=False,
+    *,
+    nearest_where_nan=False,
 ):
     """Sample point data with given `lon` and `lat` coordinates onto a `grid`
     using spline interpolation.
+
+    The grid's nodes are evenly spaced from the first to the last coordinate of `extent`,
+    whichever way round they are stored. Whether it wraps round the globe is read from that:
+
+    * A grid that spans 360 degrees of longitude wraps in longitude, so a point is found
+      whatever its longitude (190 as -170). That is a gridline-registered global grid, whose
+      first and last columns are the same meridian (-180 and 180, or 0 and 360), or one
+      without the repeated column (a pixel-registered one, say, whose first and last columns
+      are a cell apart across that meridian, and are interpolated between).
+    * Latitude never wraps: nothing is interpolated across a pole. A point between the last
+      row and the pole takes the last row's value, if there is less than a cell between them
+      (in a pixel-registered grid there is half a cell).
+    * A grid that does not span the globe has no value outside it: a point more than half
+      a cell beyond its first or last row or column is NaN (in longitude, after trying it 360
+      degrees either way), and within that half cell takes the edge's value.
 
     Parameters
     ----------
@@ -788,8 +1072,9 @@ def sample_grid(
         respectively.
     extent : str or 4-tuple, default: 'global'
         4-tuple to specify (min_lon, max_lon, min_lat, max_lat) extents
-        of the raster. If no extents are supplied, full global extent
-        [-180,180,-90,90] is assumed (equivalent to `extent='global'`).
+        of the raster: the coordinates of its first and last columns and rows (for a
+        pixel-registered grid, of their centres). If no extents are supplied, full global
+        extent [-180,180,-90,90] is assumed (equivalent to `extent='global'`).
         For array data with an upper-left origin, make sure `min_lat` is
         greater than `max_lat`, or specify `origin` parameter.
     origin : {'lower', 'upper'}, optional
@@ -798,11 +1083,21 @@ def sample_grid(
     return_indices : bool, default=False
         Whether to return the row and column indices of the nearest grid
         points.
+    nearest_where_nan : bool, default=False
+        Where interpolating gives NaN because a neighbouring node is NaN (or masked), take
+        the value of the nearest node instead, so that a point has a value wherever its
+        nearest node does. Interpolation otherwise loses a band of points around every
+        area of the grid with no data: half a cell wide and more, and even points at the
+        grid's own nodes, where rounding in their coordinates can bring a neighbouring
+        node into the interpolation.
 
     Returns
     -------
     numpy.ndarray
-        The values interpolated at the input points.
+        The values interpolated at the input points, of the grid's data type (rounded to the
+        nearest integer, if that is of integers). NaN at a point
+        outside a grid that does not span the globe: if the grid's data type has no NaN
+        (integers, say), the values are then floating-point numbers.
     indices : 2-tuple of numpy.ndarray
         The i- and j-indices of the nearest grid points to the input
         points, only present if `return_indices=True`.
@@ -834,18 +1129,15 @@ def sample_grid(
     if order not in {0, 1, 2, 3, 4, 5}:
         raise ValueError(f"Invalid `method` parameter: {method}")
 
+    lons = lats = None
     try:
         extent, data = grid.extent, grid.data
+        lons, lats = grid.lons, grid.lats
     except AttributeError:
         extent = _parse_extent(extent, origin)
-        if np.ma.isMaskedArray(grid):
-            grid = np.ma.asarray(grid, dtype=float).filled(np.nan)
-        grid = _check_grid(grid)
+        grid = _check_grid(_with_nan_where_masked(grid))
     else:
-        if np.ma.isMaskedArray(data):
-            grid = np.ma.asarray(data, dtype=float).filled(np.nan)
-        else:
-            grid = np.array(data)
+        grid = np.asarray(_with_nan_where_masked(data))
 
     # Do not wrap from North to South Pole (or vice versa)
     if np.any(np.abs(lat) > 90.0):
@@ -855,54 +1147,319 @@ def sample_grid(
         )
         lat = np.clip(lat, -90.0, 90.0)
 
-    dx = (extent[1] - extent[0]) / (np.shape(grid)[1] - 1)  # type: ignore
-    dy = (extent[3] - extent[2]) / (np.shape(grid)[0] - 1)  # type: ignore
-    point_i = (lat - extent[2]) / dy
-    point_j = (lon - extent[0]) / dx
-
-    point_coords = np.vstack(
-        (
-            np.ravel(point_i),
-            np.ravel(point_j),
-        )
+    lon, lat = np.broadcast_arrays(
+        np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)
     )
-    if np.ndim(grid) == 2:
-        interpolated = map_coordinates(
-            np.array(grid, dtype="float"),
-            point_coords,
-            order=order,
-            mode="grid-wrap",
-            prefilter=order > 1,
-        )
-        interpolated = np.reshape(interpolated, np.shape(lon))
-    else:  # ndim(grid) == 3
-        depth = np.shape(grid)[2]
-        interpolated = []
-        interpolated_k = np.array([])
-        for k in range(depth):
-            interpolated_k = map_coordinates(
-                grid[..., k],
-                point_coords,
-                order=order,
-                mode="grid-wrap",
-                prefilter=order > 1,
-            )
-            interpolated_k = np.reshape(
-                interpolated_k,
-                np.shape(lon),
-            )
-            interpolated.append(interpolated_k)
-        del interpolated_k
-        interpolated = np.stack(interpolated, axis=-1)
-
-    interpolated = interpolated.astype(grid.dtype)
+    if lons is not None:
+        # A Raster has all of its coordinates, which need not be evenly spaced.
+        lon, lat = _even_coordinates(lon, lons, 360.0), _even_coordinates(lat, lats)
+    interpolated, indices, outside = _sample_evenly_spaced_grid(
+        lon, lat, grid, extent, order, nearest_where_nan
+    )
+    if outside.any():
+        if not np.issubdtype(grid.dtype, np.floating):
+            # No NaN in the grid's data type: the same values as floating-point numbers, so
+            # that the points outside the grid are told from those inside.
+            interpolated = interpolated.astype(float)
+        interpolated[outside] = np.nan
     if return_indices:
-        indices = (
-            np.rint(np.ravel(point_i)).astype(np.int_),
-            np.rint(np.ravel(point_j)).astype(np.int_),
-        )
         return interpolated, indices
     return interpolated
+
+
+def _with_nan_where_masked(grid):
+    """A plain array of a masked one, with NaN where it is masked: of its own data type, unless
+    that has no NaN and something is masked. (Any other grid as it is.)"""
+    if not np.ma.isMaskedArray(grid):
+        return grid
+    if not np.ma.getmaskarray(grid).any():
+        return np.ma.getdata(grid)
+    if not np.issubdtype(grid.dtype, np.floating):
+        grid = grid.astype(float)
+    return grid.filled(np.nan)
+
+
+def _sample_evenly_spaced_grid(lon, lat, grid, extent, order, nearest_where_nan=False):
+    """`sample_grid` for a plain array and points of one shape, its latitudes within the
+    poles, with interpolation of spline `order`.
+
+    Returns ``(values, indices, outside)``: the values, of the grid's data type; the row and
+    column of the node nearest each point (flattened); and whether each point is outside the
+    grid, where its value means nothing.
+    """
+    num_rows, num_columns = np.shape(grid)[:2]
+    point_i, point_j, outside, wrap, pad = _grid_sampling_coordinates(
+        lon, lat, extent, num_rows, num_columns, order
+    )
+    point_coords = np.vstack((np.ravel(point_i), np.ravel(point_j) + pad))
+
+    def sample(layer, coords, order):
+        # The columns wrap by being repeated either side (map_coordinates has one mode for
+        # both axes, and its wrapping modes would wrap the rows round the poles too); the
+        # rows, and the columns of a grid that does not wrap, end at their edges.
+        return map_coordinates(
+            _with_wrapped_columns(layer, wrap, pad),
+            coords,
+            order=order,
+            mode="nearest",
+            prefilter=order > 1,
+        )
+
+    def sample_layers(coords, order):
+        if np.ndim(grid) == 2:
+            return sample(np.asarray(grid, dtype="float"), coords, order)
+        # (The layers of an image as they are: map_coordinates rounds to their data type.)
+        return np.stack(
+            [sample(grid[..., k], coords, order) for k in range(np.shape(grid)[2])],
+            axis=-1,
+        )
+
+    interpolated = sample_layers(point_coords, order)
+    if nearest_where_nan and order > 0:
+        # Among the nodes interpolated between was one with no value: the nearest node's.
+        no_value = np.isnan(interpolated)
+        if np.ndim(grid) == 3:
+            no_value = no_value.any(axis=-1)
+        if no_value.any():
+            interpolated[no_value] = sample_layers(point_coords[:, no_value], 0)
+
+    interpolated = np.reshape(interpolated, np.shape(lon) + np.shape(grid)[2:])
+    if np.issubdtype(grid.dtype, np.integer):
+        # To the nearest integer: converting only would cut 104.99999 off to 104. (And a
+        # spline can go beyond the integers its data type has.)
+        limits = np.iinfo(grid.dtype)
+        interpolated = np.clip(np.rint(interpolated), limits.min, limits.max)
+    interpolated = interpolated.astype(grid.dtype)
+    # (Of a grid that wraps without a repeated column, the column after the last is the
+    # first.)
+    indices = (
+        np.rint(np.ravel(point_i)).astype(np.int_),
+        np.rint(np.ravel(point_j)).astype(np.int_) % num_columns,
+    )
+    return interpolated, indices, outside
+
+
+# Two columns are the same meridian, or a point is on a column, to within this much of a
+# cell. Far more than the rounding of 64-bit coordinates, because a grid's coordinates are
+# often stored as 32-bit numbers: 179.95 and 89.95 are then out by 3e-5 of a 0.1 degree
+# cell, and by more of a finer one.
+_SAMPLING_ROUNDING = 1e-2
+# How far beyond the first or last row or column of a grid a point may be and still be
+# within it: half a cell (as the edge of a pixel-registered grid's cells is), and that much
+# for rounding.
+_SAMPLING_SLACK = 0.5 + _SAMPLING_ROUNDING
+
+
+def _grid_sampling_coordinates(lon, lat, extent, num_rows, num_columns, order):
+    """Where to sample a grid of `num_rows` by `num_columns` nodes, evenly spaced over
+    `extent`, for the points at `lon` and `lat` (arrays of one shape): for `sample_grid`.
+
+    Returns ``(point_i, point_j, outside, wrap, pad)``: the row and column coordinates of
+    each point, in nodes, within the grid (wrapped round in longitude, or brought to the
+    edge it is within half a cell of); whether each point is outside the grid, and so has no
+    value; and how the columns wrap, with how many columns must be repeated either side to
+    interpolate across the wrap (see `_with_wrapped_columns`): ``"closed"`` (the first and
+    last columns are the same meridian), ``"open"`` (they are a cell apart across it, or
+    less) or None (the grid does not span 360 degrees of longitude).
+
+    Rows never wrap. In coordinates of nodes, the way round a grid is stored (north or south
+    first, west or east first) makes no difference.
+    """
+    # Degrees, signed. (A single column or row is a degree wide.)
+    column_spacing = (
+        (extent[1] - extent[0]) / (num_columns - 1) if num_columns > 1 else 1.0
+    )
+    row_spacing = (extent[3] - extent[2]) / (num_rows - 1) if num_rows > 1 else 1.0
+    point_i = (lat - extent[2]) / row_spacing
+    point_j = (lon - extent[0]) / column_spacing
+    last_row, last_column = num_rows - 1, num_columns - 1
+
+    # A point with no longitude or latitude (NaN) is nowhere: outside. (Sampled as it is,
+    # the nearest node to it would be the first.)
+    nowhere = ~(np.isfinite(point_i) & np.isfinite(point_j))
+    if nowhere.any():
+        point_i = np.where(nowhere, 0.0, point_i)
+        point_j = np.where(nowhere, 0.0, point_j)
+    # Beyond the first and last rows a point is within the grid up to half a cell from them,
+    # or as far as the pole if no further row would fit before it.
+    first_pole, last_pole = (-90.0, 90.0) if row_spacing > 0 else (90.0, -90.0)
+    first_slack, last_slack = (
+        (
+            to_pole + _SAMPLING_ROUNDING
+            if _SAMPLING_SLACK < to_pole < 1.0 - _SAMPLING_ROUNDING
+            else _SAMPLING_SLACK
+        )
+        for to_pole in (
+            (extent[2] - first_pole) / row_spacing,
+            (last_pole - extent[3]) / row_spacing,
+        )
+    )
+    outside = nowhere | (point_i < -first_slack) | (point_i > last_row + last_slack)
+    point_i = np.clip(point_i, 0.0, last_row)
+
+    # A point that rounding has put a hair before the first column or past the last is on it.
+    point_j = np.where((point_j < 0) & (point_j >= -_SAMPLING_ROUNDING), 0.0, point_j)
+    point_j = np.where(
+        (point_j > last_column) & (point_j <= last_column + _SAMPLING_ROUNDING),
+        last_column,
+        point_j,
+    )
+    # The others not within the columns are brought to within 360 degrees after the first:
+    # within them, or in the gap between the last column and the first one again.
+    columns_in_360_degrees = 360.0 / abs(column_spacing)
+    not_within = (point_j < 0) | (point_j > last_column)
+    if not_within.any():
+        point_j = np.where(not_within, np.mod(point_j, columns_in_360_degrees), point_j)
+    gap = columns_in_360_degrees - last_column
+    in_gap = point_j > last_column
+
+    if gap <= _SAMPLING_ROUNDING:
+        # The first and last columns are the same meridian (or the grid goes further round
+        # than that): no gap to speak of.
+        wrap = "closed"
+        point_j = np.where(in_gap, last_column, point_j)
+    elif gap <= 1.0 + _SAMPLING_ROUNDING:
+        # No further apart across that meridian than columns are: interpolated between,
+        # with the first column repeated after the last, a column on.
+        wrap = "open"
+        point_j = np.where(in_gap, last_column + (point_j - last_column) / gap, point_j)
+    else:
+        # The grid does not go all the way round: a point in the gap is outside it, unless
+        # within half a cell of the column on either side.
+        wrap = None
+        past_last_column = point_j - last_column
+        before_first_column = columns_in_360_degrees - point_j
+        outside = outside | (
+            in_gap
+            & (past_last_column > _SAMPLING_SLACK)
+            & (before_first_column > _SAMPLING_SLACK)
+        )
+        point_j = np.where(
+            in_gap,
+            np.where(past_last_column <= before_first_column, last_column, 0.0),
+            point_j,
+        )
+
+    # Columns to repeat either side, so that interpolating near the first and last columns
+    # of a grid that wraps sees the columns round the other side: none for the nearest node
+    # or between two nodes (but the one after the last, of a grid without a repeated
+    # column), and for a spline enough for it to be the spline of the wrapped grid there.
+    if wrap is None or (order <= 1 and wrap == "closed"):
+        pad = 0
+    elif order <= 1:
+        pad = 1
+    else:
+        pad = min(8 * order, num_columns - 1)
+    return point_i, point_j, outside, wrap, pad
+
+
+def _with_wrapped_columns(grid, wrap, pad):
+    """`grid` (2-D) with `pad` of its columns repeated on either side, as they wrap round the
+    globe: see `_grid_sampling_coordinates`."""
+    if not pad:
+        return grid
+    if wrap == "closed":
+        # The last column is the first again: the columns before it come before the first.
+        return np.concatenate(
+            (grid[:, -1 - pad : -1], grid, grid[:, 1 : 1 + pad]), axis=1
+        )
+    return np.concatenate((grid[:, -pad:], grid, grid[:, :pad]), axis=1)
+
+
+def _check_age_grid_is_global(age_grid_filename, grid_lon=None, grid_lat=None):
+    """Raise ValueError unless the seafloor-age grid in `age_grid_filename` spans the globe.
+
+    The paleobathymetry workflow works on the whole globe: Step 2's ocean points and the
+    grids of every step are global, and so are pyBacktrack's in Step 5. A regional age grid
+    is refused, rather than given a meaning outside its region.
+
+    Global is what `_spans_globe` says. And it must be evenly spaced: a regional grid across
+    the dateline can be stored as two pieces at either end of -180 to 180.
+
+    `grid_lon` and `grid_lat` are its coordinates, if it has been read; otherwise they are
+    read from the file (without its data).
+    """
+    if grid_lon is None or grid_lat is None:
+        grid_lon, grid_lat = _netcdf_grid_coordinates(age_grid_filename)
+    grid_lon = np.ma.getdata(grid_lon).astype(float)
+    grid_lat = np.ma.getdata(grid_lat).astype(float)
+    is_global = (
+        _spans_globe(grid_lon, grid_lat)
+        and _is_evenly_spaced(grid_lon)
+        and _is_evenly_spaced(grid_lat)
+    )
+    if not is_global:
+        raise ValueError(
+            f"The age grid {os.fspath(age_grid_filename)!r} is not global: it has "
+            f"{grid_lon.size} longitudes from {grid_lon[0]:g} to {grid_lon[-1]:g} and "
+            f"{grid_lat.size} latitudes from {grid_lat[0]:g} to {grid_lat[-1]:g}. The "
+            "paleobathymetry workflow needs age grids that span the globe, evenly spaced: "
+            "360 degrees of longitude, and latitudes to less than a cell from both poles "
+            "(its own grids are global, and so are pyBacktrack's)."
+        )
+
+
+def _netcdf_grid_coordinates(filename):
+    """The longitudes and latitudes of a netCDF grid as the file has them (not realigned),
+    without reading its data."""
+    with netCDF4.Dataset(filename, "r") as cdf:
+        key_lon, key_lat = _netcdf_coordinate_names(cdf)
+        return cdf[key_lon][:], cdf[key_lat][:]
+
+
+def _check_present_day_age_grid_is_global(age_grid_filename):
+    """`_check_age_grid_is_global`, for Step 5's present-day age grid, if its coordinates
+    can be read here.
+
+    GPlately does not read that grid: pyBacktrack does, through GMT, which reads grids that
+    netCDF4 does not (and names such as ``age.nc?z``). One that cannot be read here, or is
+    not there, is left for pyBacktrack to report.
+    """
+    try:
+        grid_lon, grid_lat = _netcdf_grid_coordinates(age_grid_filename)
+    except (OSError, ValueError, KeyError, IndexError):
+        return
+    _check_age_grid_is_global(age_grid_filename, grid_lon, grid_lat)
+
+
+def _sample_age_grid_file(age_grid_filename, lon, lat, nearest_only=False):
+    """The ages of the seafloor-age grid in `age_grid_filename`, which must be global, at
+    points.
+
+    Linearly, and where that gives no age because a neighbouring node has none, at the
+    nearest node (`sample_grid`'s ``nearest_where_nan``). Linear interpolation alone loses
+    the ocean points beside the continents (wherever the age grid has no age, submerged
+    continental crust included) -- even at the age grid's own nodes, where rounding in the
+    points' coordinates can bring a neighbouring node into the interpolation (about 0.8% of
+    the ocean at 0.1 degrees). With the nearest node there, a point has an age wherever its
+    nearest node does: the ocean that Step 2's filter writes distances for, so Steps 1, 3
+    and 4 cover the same points. With `nearest_only`, every point takes its nearest node's
+    age (or none): the age grid's ocean, as Step 2's filter needs it.
+
+    Raises
+    ------
+    ValueError
+        If the age grid is not global (see `_check_age_grid_is_global`).
+    """
+    age_grid, grid_lon, grid_lat = read_netcdf_grid(
+        age_grid_filename, return_grids=True
+    )
+    _check_age_grid_is_global(age_grid_filename, grid_lon, grid_lat)
+    return sample_grid(
+        lon,
+        lat,
+        age_grid,
+        method="nearest" if nearest_only else "linear",
+        # First/last coordinates, not min/max: a descending latitude axis must keep its
+        # sign, since that is how sample_grid() knows the row order of the grid.
+        extent=(
+            float(grid_lon[0]),
+            float(grid_lon[-1]),
+            float(grid_lat[0]),
+            float(grid_lat[-1]),
+        ),
+        nearest_where_nan=True,
+    )
 
 
 def reconstruct_grid(
@@ -946,7 +1503,8 @@ def reconstruct_grid(
         Time from which to reconstruct the ``grid``.
     extent : tuple or str, default="global"
         Extent of the ``grid``. Valid arguments are a tuple of the form (xmin, xmax, ymin, ymax), or the string "global",
-        equivalent to (-180.0, 180.0, -90.0, 90.0).
+        equivalent to (-180.0, 180.0, -90.0, 90.0). If ``grid`` is a filename, and this is "global", it is
+        the extent of the grid in the file (and ``origin`` is not used).
     origin : {"upper", "lower"}, optional
         Origin of the ``grid`` - either lower-left or upper-left. By default, determined from `extent`.
     fill_value : float, int, or tuple, optional, default=None
@@ -988,29 +1546,30 @@ def reconstruct_grid(
         colour code or a matplotlib colour name. The default fill
         value will be transparent black (0.0, 0.0, 0.0, 0.0).
     """
-    if math.isclose(to_time, from_time):
-        warnings.warn(
-            "Reconstruction time is the same as the original time; returning input grid unchanged",
-            UserWarning,
-        )
-        return grid
-
-    assert rotation_model is not None, "`rotation_model` cannot be None."
-
     # first, try and see if the `grid` is a file path.
     if isinstance(grid, (str, bytes, os.PathLike)) and os.path.isfile(grid):
-        grid = np.array(
-            read_netcdf_grid(
-                grid,
-                x_dimension_name=x_dimension_name,
-                y_dimension_name=y_dimension_name,
-                data_variable_name=data_variable_name,
-            )
+        grid, file_lons, file_lats = read_netcdf_grid(
+            grid,
+            return_grids=True,
+            x_dimension_name=x_dimension_name,
+            y_dimension_name=y_dimension_name,
+            data_variable_name=data_variable_name,
         )
-    else:
-        # If the grid is not a file, we assume it is already an array-like object and proceed without loading.
-        # convert grid data to numpy array. This will make a copy of the input grid.
         grid = np.array(grid)
+        if isinstance(extent, str):
+            # Not given: the file's own, whichever way round its rows are.
+            extent = (file_lons[0], file_lons[-1], file_lats[0], file_lats[-1])
+            origin = None
+
+    if math.isclose(to_time, from_time):
+        logger.debug(
+            "Reconstruction time is the same as the original time; returning a copy of the input grid"
+        )
+        return np.array(grid, subok=True)  # (A masked array stays one.)
+    assert rotation_model is not None, "`rotation_model` cannot be None."
+
+    # Convert grid data to numpy array. This will make a copy of the input grid.
+    grid = np.array(grid)
 
     extent = _parse_extent(extent, origin)
     dtype = grid.dtype
@@ -1095,19 +1654,17 @@ def reconstruct_grid(
         origin=origin,
         anchor_plate_id=anchor_plate_id,
     )
-    valid_output_mask = (
-        rasterise(
-            features=valid_partitioning_features,
-            rotation_model=rotation_model,
-            key="plate_id",
-            time=to_time,
-            extent=extent,
-            shape=grid.shape[:2],
-            origin=origin,
-            anchor_plate_id=anchor_plate_id,
-        )
-        != -1
+    output_plate_ids = rasterise(
+        features=valid_partitioning_features,
+        rotation_model=rotation_model,
+        key="plate_id",
+        time=to_time,
+        extent=extent,
+        shape=grid.shape[:2],
+        origin=origin,
+        anchor_plate_id=anchor_plate_id,
     )
+    valid_output_mask = output_plate_ids != -1
 
     valid_mask = plate_ids != -1
     valid_m_lons = m_lons[valid_mask]
@@ -1132,6 +1689,8 @@ def reconstruct_grid(
             output_grid[..., k] = fill_value[k]  # type: ignore
     output_lons = m_lons[valid_output_mask]
     output_lats = m_lats[valid_output_mask]
+    if not (valid_mask.any() and valid_output_mask.any()):
+        return output_grid  # none of the grid is on a plate, before or after
 
     unique_plate_ids, inv = np.unique(valid_plate_ids, return_inverse=True)
     rotations_dict = {}
@@ -1164,12 +1723,38 @@ def reconstruct_grid(
         output_lons,
         degrees=True,
     )
+    output_vecs = np.atleast_2d(output_vecs)  # (even for one node)
     # Compatibility with older versions of SciPy:
     # 'n_jobs' argument was replaced with 'workers'
     try:
         _, indices = tree.query(output_vecs, k=1, workers=threads)
     except TypeError:
         _, indices = tree.query(output_vecs, k=1, n_jobs=threads)
+    if not _spans_globe(lons, lats):
+        # A regional grid has no value for a node that was outside it, before moving with the
+        # plate the node is on. (It was given that of the nearest, however far away.)
+        plates, parts = np.unique(
+            output_plate_ids[valid_output_mask], return_inverse=True
+        )
+        previous_lons, previous_lats = _rotate_points(
+            output_lons,
+            output_lats,
+            np.ravel(parts),
+            [
+                rotation_model.get_rotation(
+                    to_time=float(from_time),
+                    moving_plate_id=int(plate),
+                    from_time=float(to_time),
+                    anchor_plate_id=anchor_plate_id,
+                )
+                for plate in plates
+            ],
+        )
+        within = ~_grid_sampling_coordinates(
+            previous_lons, previous_lats, extent, ny, nx, order=0
+        )[2]
+        valid_output_mask[valid_output_mask] = within
+        indices = indices[within]
 
     if grid.ndim == 2:
         output_data = valid_data[indices]
@@ -1305,14 +1890,19 @@ def rasterise(
     try:
         features = _FeaturesFunctionArgument(features).get_features()
         geometries = None
-    except Exception as err:
-        if not str(err).startswith("Python argument types in"):
-            # Not a Boost.Python.ArgumentError
-            raise err
-        geometries = pygplates_to_shapely(
+    except pygplates.ArgumentError:
+        # Not features (eg, geometries, or reconstructed geometries). Caught by its class, not its
+        # message: pyGPlates 1.1.0rc1 changed the message's first line, which this once checked.
+        if isinstance(
             features,
-            tessellate_degrees=tessellate_degrees,
-        )
+            (
+                pygplates.GeometryOnSphere,
+                pygplates.LatLonPoint,
+                pygplates.ReconstructionGeometry,
+            ),
+        ):
+            features = [features]
+        geometries = list(features)
 
     reconstructed = []
     if geometries is None:
@@ -1335,12 +1925,7 @@ def rasterise(
             time,
             anchor_plate_id=anchor_plate_id,
         )
-        geometries = pygplates_to_shapely(
-            reconstructed,
-            tessellate_degrees=tessellate_degrees,
-        )
-    if not isinstance(geometries, list):
-        geometries = [geometries]
+        geometries = reconstructed
 
     if isinstance(key, str):
         values, fill_value, dtype = _get_rasterise_values(key, reconstructed)
@@ -1362,14 +1947,8 @@ def rasterise(
         else:
             raise TypeError("Unrecognised dtype for `key`: {}".format(dtype))
 
-    return _rasterise_geometries(
-        geometries=geometries,
-        values=values,
-        out_shape=(ny, nx),
-        fill_value=fill_value,
-        dtype=dtype,
-        merge_alg=MergeAlg.replace,
-        transform=_from_bounds(minx, miny, maxx, maxy, nx, ny),
+    return _rasterise_at_nodes(
+        geometries, values, lons, lats, fill_value, dtype, tessellate_degrees
     )
 
 
@@ -1416,25 +1995,106 @@ def _get_rasterise_values(
     return values, fill_value, dtype
 
 
-def _rasterise_geometries(
-    geometries,
-    values,
-    out_shape,
-    fill_value,
-    dtype,
-    transform,
-    merge_alg=MergeAlg.replace,
+def _rasterise_at_nodes(
+    geometries, values, lons, lats, fill_value, dtype, tessellate_degrees=0.1
 ):
-    shapes = zip(geometries, values)
-    out = _rasterize(
-        shapes=shapes,
-        out_shape=out_shape,
-        fill=fill_value,
-        dtype=dtype,
-        merge_alg=merge_alg,
-        transform=transform,
+    """The value of the geometry (of pyGPlates) that each node of a grid is in, or
+    `fill_value` if none: the last of `geometries`, if it is in more than one.
+
+    The grid has a column at each of `lons` and a row at each of `lats`, in either order, and
+    longitudes are on any range of up to 360 degrees.
+    """
+    lons, lats = np.asarray(lons, dtype=float), np.asarray(lats, dtype=float)
+    if len(geometries) == 0:
+        return np.full((lats.size, lons.size), fill_value, dtype=dtype)
+    west, east, south, north = lons.min(), lons.max(), lats.min(), lats.max()
+
+    def pixel_edges(first, last, size):
+        # The outer edges of `size` pixels with their centres at the nodes, from the first
+        # to the last. (Not edges at the first and last nodes, which moves the nodes near
+        # them half a cell in.) A hair in from them, since geometries end at the poles, and
+        # at the meridian they are cut at, and a pixel centred on an edge can be out.
+        if size == 1:
+            return first - 0.5, last + 0.5
+        inwards = 1e-6
+        spacing = (last - first - 2.0 * inwards) / (size - 1)
+        return first + inwards - 0.5 * spacing, last - inwards + 0.5 * spacing
+
+    # Cut at the meridian opposite the middle of the grid, and so not within it. (The middle
+    # has to be from -180 to 180: beyond that, pyGPlates gives other longitudes.)
+    middle = 0.5 * (west + east)
+    turns = 360.0 * np.ceil((middle - 180.0) / 360.0)
+    middle -= turns
+    shapes = pygplates_to_shapely(
+        list(geometries),
+        central_meridian=middle,
+        tessellate_degrees=tessellate_degrees,
     )
-    return np.flipud(out)
+
+    def even(shape_lons):
+        return _even_coordinates(np.asarray(shape_lons) + turns, lons) - turns
+
+    if not (
+        _is_evenly_spaced(lons, _EVEN_BUT_FOR_ROUNDING)
+        and _is_evenly_spaced(lats, _EVEN_BUT_FOR_ROUNDING)
+    ):
+        # Move the geometries' points as the nodes would be to make them evenly spaced.
+        def to_even_coordinates(x, y, z=None):
+            return even(x), _even_coordinates(np.asarray(y), lats)
+
+        shapes = [_shapely_transform(to_even_coordinates, shape) for shape in shapes]
+
+    def values_between(left, right, size):
+        # At a row for each of `lats`, and `size` columns between two longitudes (of the shapes).
+        bottom, top = pixel_edges(south, north, lats.size)
+        in_reach = [
+            (shape, value)
+            for shape, value, (shape_west, _, shape_east, _) in zip(
+                shapes, values, bounds
+            )
+            if shape_west <= right and shape_east >= left
+        ]
+        if len(in_reach) == 0:
+            return np.full((lats.size, size), fill_value, dtype=dtype)
+        grid = _rasterize(
+            shapes=in_reach,
+            out_shape=(lats.size, size),
+            fill=fill_value,
+            dtype=dtype,
+            merge_alg=MergeAlg.replace,
+            transform=_from_bounds(left, bottom, right, top, size, lats.size),
+        )
+        return np.flipud(grid) if lats[0] <= lats[-1] else grid  # (north first)
+
+    bounds = [shape.bounds or (np.nan,) * 4 for shape in shapes]  # (none if empty)
+    left, right = pixel_edges(west - turns, east - turns, lons.size)
+    grid = values_between(left, right, lons.size)
+    if lons[0] > lons[-1]:
+        grid = np.fliplr(grid)
+
+    # Polygons often end at the dateline, and all are cut opposite the middle of the grid. A node
+    # there is in those on either side of it: so look on both, in a column just off it (as wide as
+    # the others, for the lines and points that are in it).
+    half_a_column = 0.5 * (right - left) / lons.size
+    for meridian in {180.0, float(np.mod(middle - 180.0, 360.0))}:
+        off_it = np.mod(lons - meridian + 180.0, 360.0) - 180.0
+        columns = np.flatnonzero(np.abs(off_it) < 1e-6)
+        if columns.size > 0:
+            west_side, east_side = (
+                values_between(lon - half_a_column, lon + half_a_column, 1)[:, 0]
+                for lon in even(
+                    np.mod(meridian + np.array([-1e-6, 1e-6]) - middle + 180.0, 360.0)
+                    + middle
+                    - 180.0
+                )
+            )
+            empty = (
+                np.isnan(west_side)
+                if fill_value != fill_value
+                else west_side == fill_value
+            )
+            grid[:, columns] = np.where(empty, east_side, west_side)[:, np.newaxis]
+    return grid
 
 
 rasterize = rasterise  # alias for American English spelling

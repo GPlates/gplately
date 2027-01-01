@@ -675,7 +675,7 @@ class ReconstructByTopologies(object):
             self.get_current_time()
         )
         gridZ, gridX, gridY = read_netcdf_grid(
-            continent_mask_filepath, return_grids=True
+            continent_mask_filepath, return_grids=True, realign=True
         )
         ni, nj = gridZ.shape
         xmin = np.nanmin(gridX)

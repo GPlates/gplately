@@ -39,8 +39,10 @@ dependencies = [
     "pyyaml",
     "pygmt>=0.15.0",
     "rioxarray",
-    "pygplates>=1.0.0",
+    "pygplates>=1.1.0",
     "packaging",
+    "joblib>=1.4",
+    "psutil",
     "tomli; python_version < '3.11'",
 ]
 
@@ -57,6 +59,7 @@ gplately = ["data/*.*"]
 
 [project.optional-dependencies]
 dev = ["black", "bumpver", "isort", "pip-tools", "pytest"]
+paleobathymetry = ["pybacktrack>=1.5"]
 
 [project.urls]
 Homepage = "https://github.com/GPlates/gplately"

@@ -49,7 +49,8 @@ class ReconstructContinents(object):
         .. _pygplates.Feature: https://www.gplates.org/docs/pygplates/generated/pygplates.feature#pygplates.Feature
         .. _pygplates.FeatureCollection: https://www.gplates.org/docs/pygplates/generated/pygplates.featurecollection#pygplates.FeatureCollection
         """
-        self._continent_features_pickle = continent_features  # Pickle the __init__ argument (see __getstate__/__setstate__ for details).
+        # Pickled as it is (a feature collection, not re-read from its files when unpickling), since with pyGPlates 1.1
+        # that's faster (see PlateReconstruction.__getstate__).
         self.continent_features = _load_FeatureCollection(continent_features)
 
         self.max_time = max_time
@@ -61,44 +62,6 @@ class ReconstructContinents(object):
             raise ValueError(
                 "All continent features must reconstruct by plate ID only (excludes by half-stage, motion paths, flowlines, etc)"
             )
-
-    def __getstate__(self):
-        # Save the instance data variables.
-        state = self.__dict__.copy()
-
-        # Set 'continent_features' to None to avoid pickling it.
-        #
-        # Instead we're pickling '_continent_features_pickle'.
-        # If they are just filenames then it's faster to rebuild FeatureCollection's (from files when unpickling)
-        # than it is to pickle/unpickle FeatureCollection's.
-        state["continent_features"] = None
-
-        # Remove the unpicklable entries.
-        #
-        # This includes pygplates reconstructed feature geometries and resolved topological geometries.
-        # Note: PyGPlates features and features collections (and rotation models) can be pickled though.
-        #
-
-        return state
-
-    def __setstate__(self, state):
-        # Restore the instance data variables.
-        self.__dict__.update(state)
-
-        # Load the continent features.
-        #
-        # The pickled attributes could be features and/or filesnames.
-        # If they are just filenames then it's faster to reload FeatureCollection's
-        # from files than it is to pickle/unpickle FeatureCollection's.
-        self.continent_features = _load_FeatureCollection(
-            self._continent_features_pickle
-        )
-
-        # Restore the unpicklable entries.
-        #
-        # This includes pygplates reconstructed feature geometries and resolved topological geometries.
-        # Note: PyGPlates features and features collections (and rotation models) can be pickled though.
-        #
 
     def reconstruct_continent_features(self, plate_reconstruction, nprocs=-2):
         """Reconstruct the continent features.

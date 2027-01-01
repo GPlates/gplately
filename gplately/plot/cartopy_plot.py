@@ -25,8 +25,10 @@ from pygplates import Feature as _Feature  # pyright: ignore[reportAttributeAcce
 import cartopy.crs as ccrs
 from geopandas.geodataframe import GeoDataFrame
 import matplotlib.pyplot as plt
+import numpy as np
 import xarray as xr
 from ..raster import Raster
+from ._raster_image import draw_image, image_extent_of_nodes, image_of_nodes
 
 from ..tools import EARTH_RADIUS
 from .utils import plot_subduction_teeth
@@ -112,7 +114,8 @@ class CartopyPlotEngine(PlotEngine):
                 continue
 
             for geometry in geometries:
-                shapely_geometry = pygplates_to_shapely(geometry)  # type: ignore
+                # (So that holes are not filled.)
+                shapely_geometry = pygplates_to_shapely(geometry, force_ccw=True)  # type: ignore
                 if shapely_geometry is None:
                     continue
 
@@ -291,12 +294,13 @@ class CartopyPlotEngine(PlotEngine):
         # Override matplotlib default origin ('upper')
         origin = kwargs.pop("origin", "lower")
 
+        take = None
         if isinstance(grid, Raster):
-            extent = grid.extent
-            origin = grid.origin
-            data = grid.data
+            data, origin = grid.data, grid.origin
+            extent, take = image_of_nodes(grid.lons, grid.lats)
         else:
             data = grid
+            extent = image_extent_of_nodes(extent, np.shape(data))
 
         if shading is not None and shading is not False:
             cmap = kwargs.pop("cmap", "jet")
@@ -321,8 +325,6 @@ class CartopyPlotEngine(PlotEngine):
                         f"Unknown shading option(s): {unknown_keys}. "
                         "Allowed options are intensity, cmap, scale, azdeg, altdeg, vmin, vmax."
                     )
-            elif isinstance(shading, xr.DataArray):
-                intensity = shading.data
             elif shading is True:
                 intensity = None
             elif hasattr(shading, "shape") and not isinstance(shading, str):
@@ -332,6 +334,10 @@ class CartopyPlotEngine(PlotEngine):
                     "shading must be None, False, True, xarray.DataArray, array-like, or a dict of shading options."
                 )
 
+            if isinstance(intensity, xr.DataArray):
+                # With its rows and columns in the order that a raster has them.
+                intensity = Raster(intensity).data
+
             data = set_shade(
                 data,
                 intensity=intensity,
@@ -339,12 +345,8 @@ class CartopyPlotEngine(PlotEngine):
                 **shading_kwargs,
             )
 
-        return ax_or_fig.imshow(
-            data,
-            extent=extent,
-            transform=projection,
-            origin=origin,
-            **kwargs,
+        return draw_image(
+            ax_or_fig, data, extent, take, origin, transform=projection, **kwargs
         )
 
     def plot_plate_motion_vectors(

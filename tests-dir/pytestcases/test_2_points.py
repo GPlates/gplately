@@ -892,8 +892,10 @@ def test_plate_velocity(
 
 
 def test_point_attributes(gplately_points_object):
-    attr = np.arange(0, gplately_points_object.size)
-    gplately_points_object.add_attributes(FROMAGE=attr, TOAGE=attr)
+    # Use a copy so the (module-scoped) fixture is not modified for later tests.
+    gpts = gplately_points_object.copy()
+    attr = np.arange(0, gpts.size)
+    gpts.add_attributes(FROMAGE=attr, TOAGE=attr)
 
 
 def test_pickle_Points(gplately_points_object):
@@ -938,9 +940,22 @@ def test_pickle_Points(gplately_points_object):
         )
 
     # Test pickling of point attributes.
-    attr = np.arange(0, gplately_points_object.size)
-    gplately_points_object.add_attributes(FROMAGE=attr, TOAGE=attr)
-    pickle.loads(pickle.dumps(gplately_points_object))
+    # Use a copy so the (module-scoped) fixture is not modified for later tests.
+    gpts = gplately_points_object.copy()
+    attr = np.arange(0, gpts.size)
+    gpts.add_attributes(FROMAGE=attr, TOAGE=attr)
+    pickled_points = pickle.loads(pickle.dumps(gpts))
+    # The attributes should also be restored on the (rebuilt) point features (used when saving to gpml/shp).
+    for point_index, pickled_point_feature in enumerate(
+        pickled_points.feature_collection
+    ):
+        assert (
+            pickled_point_feature.get_shapefile_attribute("FROMAGE")
+            == attr[point_index]
+        )
+        assert (
+            pickled_point_feature.get_shapefile_attribute("TOAGE") == attr[point_index]
+        )
 
 
 def test_change_ancbor_plate(gplately_points_object):
@@ -1106,3 +1121,448 @@ def test_reconstruct_points_func():
     assert math.isclose(ret[0]["lons"][0], 95, abs_tol=0.001)
     assert math.isclose(ret[0]["lons"][1], 142, abs_tol=0.001)
     logger.info(ret)
+
+
+# DROPPED (INVALID) POINTS STAY ALIGNED
+#
+# Points that do not exist at the reconstruction time (age < time) are dropped by 'Points.reconstruct()'.
+# Anything else carried per point (attributes, plate IDs, ages) must be dropped along with them.
+
+
+def _points_with_a_young_point(plate_reconstruction):
+    lons = np.array([-60.0, 20.0, 140.0, 100.0])
+    lats = np.array([-20.0, 0.0, 35.0, -30.0])
+    plate_ids = np.array([201, 701, 801, 801])
+    # The second point (age 10 Ma) does not exist at the 50 Ma reconstruction time used below.
+    ages = np.array([200.0, 10.0, 200.0, 200.0])
+    return gplately.Points(
+        plate_reconstruction, lons, lats, plate_id=plate_ids, age=ages
+    )
+
+
+def test_reconstruct_attributes_with_dropped_points(
+    gplately_plate_reconstruction_object,
+):
+    import pandas as pd
+
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    gpts.add_attributes(
+        name=np.array(["a", "b", "c", "d"]),  # numpy array attribute
+        value=[1, 2, 3, 4],  # list attribute
+        flag=(5, 6, 7, 8),  # tuple attribute
+        # pandas Series with a non-default index (must be indexed by position, not label)
+        series=pd.Series([10.0, 20.0, 30.0, 40.0], index=[3, 2, 1, 0]),
+    )
+
+    def feature_attributes(points, key):
+        return [
+            feature.get_shapefile_attribute(key)
+            for feature in points.feature_collection
+        ]
+
+    # The feature attributes (used when saving to gpml/shp) are matched to points by position.
+    assert feature_attributes(gpts, "series") == [10.0, 20.0, 30.0, 40.0]
+
+    reconstructed_points, point_indices = gpts.reconstruct(
+        50, return_point_indices=True
+    )
+    assert list(point_indices) == [0, 2, 3]
+    assert reconstructed_points.size == 3
+
+    # Each attribute keeps its type, and is restricted to the reconstructed points.
+    attributes = reconstructed_points.attributes
+    assert list(attributes["name"]) == ["a", "c", "d"]
+    assert attributes["value"] == [1, 3, 4]
+    assert attributes["flag"] == (5, 7, 8)
+    assert isinstance(attributes["series"], pd.Series)
+    assert list(attributes["series"]) == [10.0, 30.0, 40.0]
+
+    assert feature_attributes(reconstructed_points, "name") == ["a", "c", "d"]
+    assert feature_attributes(reconstructed_points, "value") == [1, 3, 4]
+    assert feature_attributes(reconstructed_points, "series") == [10.0, 30.0, 40.0]
+
+    # No points exist at 300 Ma.
+    reconstructed_points = gpts.reconstruct(300)
+    assert reconstructed_points.size == 0
+    assert reconstructed_points.attributes["value"] == []
+
+
+def test_copy_attributes_are_independent(gplately_plate_reconstruction_object):
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    gpts.add_attributes(
+        name=np.array(["a", "b", "c", "d"]),
+        value=[1, 2, 3, 4],
+    )
+
+    gpts_copy = gpts.copy()
+    gpts_copy.attributes["name"][0] = "z"
+    gpts_copy.attributes["value"][0] = 100
+
+    assert list(gpts.attributes["name"]) == ["a", "b", "c", "d"]
+    assert gpts.attributes["value"] == [1, 2, 3, 4]
+
+
+def test_rotate_reference_frames_with_dropped_points(
+    gplately_plate_reconstruction_object,
+):
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    gpts.add_attributes(name=np.array(["a", "b", "c", "d"]))
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+
+    rlons, rlats = gpts.reconstruct(50, return_array=True)
+
+    # Rotating to the same reference frame should give the reconstructed points.
+    rotated_points = gpts.rotate_reference_frames(
+        50, rotation_model, rotation_model, 0, 0
+    )
+    assert rotated_points.size == 3
+    assert np.allclose(rotated_points.lons, rlons)
+    assert np.allclose(rotated_points.lats, rlats)
+    assert list(rotated_points.plate_id) == [201, 801, 801]
+    assert list(rotated_points.age) == [200.0, 200.0, 200.0]
+    assert list(rotated_points.attributes["name"]) == ["a", "c", "d"]
+
+    rotated_lons, rotated_lats, point_indices = gpts.rotate_reference_frames(
+        50,
+        rotation_model,
+        rotation_model,
+        0,
+        101,
+        return_array=True,
+        return_point_indices=True,
+    )
+    assert rotated_lons.size == rotated_lats.size == 3
+    assert list(point_indices) == [0, 2, 3]
+
+    rotated_points, point_indices = gpts.rotate_reference_frames(
+        50, rotation_model, rotation_model, 0, 101, return_point_indices=True
+    )
+    assert rotated_points.size == 3
+    assert list(point_indices) == [0, 2, 3]
+
+    # No points exist at 300 Ma.
+    rotated_lons, rotated_lats = gpts.rotate_reference_frames(
+        300, rotation_model, rotation_model, 0, 101, return_array=True
+    )
+    assert rotated_lons.size == rotated_lats.size == 0
+    rotated_points = gpts.rotate_reference_frames(
+        300, rotation_model, rotation_model, 0, 101
+    )
+    assert rotated_points.size == 0
+    assert list(rotated_points.attributes["name"]) == []
+
+
+def test_reconstruct_points_with_unpartitioned_points(muller_2019_model):
+    # Continental polygons do not cover the globe, so some points are not partitioned into any polygon.
+    # 'pygplates.partition_into_plates()' moves those points to the end, which must not change which
+    # plate ID is returned for each point.
+    rotation_model = pygplates.RotationModel(muller_2019_model.get_rotation_model())
+    partitioning_polygons = pygplates.FeatureCollection()
+    for filename in muller_2019_model.get_layer("ContinentalPolygons"):
+        partitioning_polygons.add(pygplates.FeatureCollection(filename))
+
+    lons = np.linspace(-180, 175, 40)
+    lats = np.linspace(-70, 70, 40)
+    ret = gplately.reconstruct_points_with_model_files(
+        lons=lons.tolist(),
+        lats=lats.tolist(),
+        rotation_model=rotation_model,
+        static_polygons=partitioning_polygons,
+        times=0.0,
+    )
+
+    plate_partitioner = pygplates.PlatePartitioner(
+        partitioning_polygons, rotation_model
+    )
+    num_unpartitioned_points = 0
+    for index, (lon, lat) in enumerate(zip(lons, lats)):
+        partitioning_polygon = plate_partitioner.partition_point(
+            pygplates.PointOnSphere(lat, lon)
+        )
+        if partitioning_polygon:
+            expected_plate_id = (
+                partitioning_polygon.get_feature().get_reconstruction_plate_id()
+            )
+        else:
+            expected_plate_id = 0  # plate ID of a feature with no plate ID
+            num_unpartitioned_points += 1
+        assert ret[0]["pids"][index] == expected_plate_id
+    # Make sure the test actually exercises points that are not partitioned.
+    assert 0 < num_unpartitioned_points < len(lons)
+
+
+# ROTATE REFERENCE FRAMES BETWEEN ROTATION MODELS
+#
+# The "other" rotation model is the Muller 2019 rotations plus a rotation of plate 0 relative to a new plate 99999.
+# So relative plate motions are the same as Muller 2019, and the "other" model's frame (relative to plate 99999)
+# differs from Muller 2019's frame (relative to plate 0) only by the rotation of plate 0 relative to plate 99999.
+# That means the expected results of converting between the two frames are exact.
+
+_OTHER_FRAME_PLATE = 99999  # not a plate ID in Muller 2019 (unlike 9999)
+
+
+def _other_frame_rotation_model(muller_2019_model):
+    plate_0_relative_to_other_frame = (
+        pygplates.Feature.create_total_reconstruction_sequence(
+            _OTHER_FRAME_PLATE,  # fixed plate
+            0,  # moving plate
+            pygplates.GpmlIrregularSampling(
+                [
+                    pygplates.GpmlTimeSample(
+                        pygplates.GpmlFiniteRotation(
+                            pygplates.FiniteRotation(
+                                pygplates.PointOnSphere(30.0, 40.0),
+                                np.radians(angle),
+                            )
+                        ),
+                        time,
+                    )
+                    for time, angle in ((0.0, 0.0), (100.0, 20.0), (600.0, 60.0))
+                ]
+            ),
+        )
+    )
+    rotation_features = [
+        pygplates.FeatureCollection(filename)
+        for filename in muller_2019_model.get_rotation_model()
+    ]
+    rotation_features.append(
+        pygplates.FeatureCollection([plate_0_relative_to_other_frame])
+    )
+    return pygplates.RotationModel(rotation_features)
+
+
+def _reconstruct_in_other_frame(gpts, other_rotation_model, time):
+    """Reconstruct the present-day locations of 'gpts' to 'time' in the other frame (relative to plate 99999)."""
+    present_day_lons, present_day_lats = gpts.reconstruct(0, return_array=True)
+    other_gpts = gplately.Points(
+        gplately.PlateReconstruction(other_rotation_model),
+        present_day_lons,
+        present_day_lats,
+        plate_id=gpts.plate_id,
+        age=gpts.age,
+    )
+    return other_gpts.reconstruct(
+        time,
+        anchor_plate_id=_OTHER_FRAME_PLATE,
+        return_array=True,
+        return_point_indices=True,
+    )
+
+
+def test_rotate_reference_frames_same_model(gplately_plate_reconstruction_object):
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+
+    # Changing only the anchor plate (within the same model) is the same as reconstructing relative to that anchor.
+    rotated_points = gpts.rotate_reference_frames(
+        50, rotation_model, rotation_model, 0, 101
+    )
+    rlons, rlats = gpts.reconstruct(50, anchor_plate_id=101, return_array=True)
+    assert np.allclose(rotated_points.lons, rlons)
+    assert np.allclose(rotated_points.lats, rlats)
+    assert rotated_points.plate_reconstruction is gplately_plate_reconstruction_object
+    assert rotated_points.anchor_plate_id == 101
+
+
+def test_rotate_reference_frames_none_reference_plates(
+    gplately_plate_reconstruction_object,
+):
+    # Points relative to anchor plate 101 (the plate reconstruction's anchor plate is 0).
+    gpts_0 = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    lons_101, lats_101 = gpts_0.reconstruct(0, anchor_plate_id=101, return_array=True)
+    gpts = gplately.Points(
+        gplately_plate_reconstruction_object,
+        lons_101,
+        lats_101,
+        plate_id=gpts_0.plate_id,
+        age=gpts_0.age,
+        anchor_plate_id=101,
+    )
+
+    # A reference plate of None means the points' anchor plate (101), not plate 0.
+    rotated_points = gpts.rotate_reference_frames(
+        50,
+        from_rotation_reference_plate=None,
+        to_rotation_reference_plate=None,
+    )
+    rlons, rlats = gpts.reconstruct(50, return_array=True)  # relative to plate 101
+    assert np.allclose(rotated_points.lons, rlons)
+    assert np.allclose(rotated_points.lats, rlats)
+    assert rotated_points.anchor_plate_id == 101
+
+
+def test_rotate_reference_frames_to_other_model(
+    gplately_plate_reconstruction_object, muller_2019_model
+):
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+    other_rotation_model = _other_frame_rotation_model(muller_2019_model)
+
+    rotated_points, point_indices = gpts.rotate_reference_frames(
+        50,
+        rotation_model,
+        other_rotation_model,
+        0,
+        _OTHER_FRAME_PLATE,
+        return_point_indices=True,
+    )
+
+    expected_lons, expected_lats, expected_indices = _reconstruct_in_other_frame(
+        gpts, other_rotation_model, 50
+    )
+    assert list(point_indices) == list(expected_indices)
+    assert np.allclose(rotated_points.lons, expected_lons)
+    assert np.allclose(rotated_points.lats, expected_lats)
+
+    # The returned points use the "to" rotation model, relative to the "to" reference plate.
+    assert (
+        rotated_points.plate_reconstruction is not gplately_plate_reconstruction_object
+    )
+    assert rotated_points.anchor_plate_id == _OTHER_FRAME_PLATE
+    assert rotated_points.plate_reconstruction.rotation_model.get_rotation(
+        50, 701
+    ) == other_rotation_model.get_rotation(50, 701, anchor_plate_id=_OTHER_FRAME_PLATE)
+    # So reconstructing them back to present day gives the original present-day locations.
+    present_day_lons, present_day_lats = gpts.reconstruct(0, return_array=True)
+    rlons, rlats = rotated_points.reconstruct(0, return_array=True)
+    assert np.allclose(rlons, present_day_lons[point_indices])
+    assert np.allclose(rlats, present_day_lats[point_indices])
+
+
+def test_rotate_reference_frames_from_other_model(
+    gplately_plate_reconstruction_object, muller_2019_model
+):
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+    other_rotation_model = _other_frame_rotation_model(muller_2019_model)
+
+    # Reconstructing in the other frame and converting back to our frame is the same as reconstructing in our frame.
+    rotated_lons, rotated_lats = gpts.rotate_reference_frames(
+        50,
+        other_rotation_model,
+        rotation_model,
+        _OTHER_FRAME_PLATE,
+        0,
+        return_array=True,
+    )
+    rlons, rlats = gpts.reconstruct(50, return_array=True)
+    assert np.allclose(rotated_lons, rlons)
+    assert np.allclose(rotated_lats, rlats)
+
+
+def test_rotate_reference_frames_with_initial_times(
+    gplately_plate_reconstruction_object, muller_2019_model
+):
+    # The points are first reconstructed from their initial time(s) to present day using our rotation model,
+    # so points defined at a non-zero initial time (or per-point initial times) give the same result.
+    gpts = _points_with_a_young_point(gplately_plate_reconstruction_object)
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+    other_rotation_model = _other_frame_rotation_model(muller_2019_model)
+
+    expected_lons, expected_lats = gpts.rotate_reference_frames(
+        50,
+        rotation_model,
+        other_rotation_model,
+        0,
+        _OTHER_FRAME_PLATE,
+        return_array=True,
+    )
+
+    # Points defined at 5 Ma (all the points exist at 5 Ma, including the young one).
+    lons_5, lats_5 = gpts.reconstruct(5, return_array=True)
+    gpts_5 = gplately.Points(
+        gplately_plate_reconstruction_object,
+        lons_5,
+        lats_5,
+        time=5,
+        plate_id=gpts.plate_id,
+        age=gpts.age,
+    )
+    # Per-point initial times (0 Ma and 5 Ma).
+    initial_times = np.array([0.0, 5.0, 0.0, 5.0])
+    gpts_mixed = gplately.Points(
+        gplately_plate_reconstruction_object,
+        np.where(initial_times == 0, gpts.lons, lons_5),
+        np.where(initial_times == 0, gpts.lats, lats_5),
+        time=initial_times,
+        plate_id=gpts.plate_id,
+        age=gpts.age,
+    )
+    for initial_gpts in (gpts_5, gpts_mixed):
+        rotated_lons, rotated_lats = initial_gpts.rotate_reference_frames(
+            50,
+            rotation_model,
+            other_rotation_model,
+            0,
+            _OTHER_FRAME_PLATE,
+            return_array=True,
+        )
+        assert np.allclose(rotated_lons, expected_lons)
+        assert np.allclose(rotated_lats, expected_lats)
+
+
+def test_rotate_reference_frames_missing_plate_ids(
+    gplately_plate_reconstruction_object, muller_2019_model, caplog
+):
+    import logging
+
+    rotation_model = gplately_plate_reconstruction_object.rotation_model
+    other_rotation_model = _other_frame_rotation_model(muller_2019_model)
+    # The second point has a plate ID that is in neither rotation model.
+    gpts = gplately.Points(
+        gplately_plate_reconstruction_object,
+        [140.0, 150.0],
+        [-30.0, -40.0],
+        plate_id=[801, 88888],
+    )
+
+    def rotate_reference_frames_warnings(*args, **kwargs):
+        caplog.clear()
+        # The "gplately" logger does not propagate to the root logger, so attach caplog's handler to it directly.
+        gplately_logger = logging.getLogger("gplately")
+        gplately_logger.addHandler(caplog.handler)
+        try:
+            gpts.rotate_reference_frames(50, *args, **kwargs)
+        finally:
+            gplately_logger.removeHandler(caplog.handler)
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "rotate_reference_frames" in record.getMessage()
+        ]
+
+    # Default rotation models and reference plates: no warning (consistent with 'reconstruct()').
+    assert rotate_reference_frames_warnings() == []
+
+    # A non-default "to" model: warns about the missing plate ID (needed for the returned Points).
+    warnings = rotate_reference_frames_warnings(
+        rotation_model, other_rotation_model, 0, _OTHER_FRAME_PLATE
+    )
+    assert len(warnings) == 1
+    assert "'to'" in warnings[0] and "88888" in warnings[0]
+    # ...but not when returning arrays (the "to" model is then only used for the non-reference plate).
+    warnings = rotate_reference_frames_warnings(
+        rotation_model,
+        other_rotation_model,
+        0,
+        _OTHER_FRAME_PLATE,
+        return_array=True,
+    )
+    assert warnings == []
+
+    # A non-default "from" model: warns about the missing plate ID (used to reconstruct the points).
+    warnings = rotate_reference_frames_warnings(
+        other_rotation_model,
+        rotation_model,
+        _OTHER_FRAME_PLATE,
+        0,
+        return_array=True,
+    )
+    assert len(warnings) == 1
+    assert "'from'" in warnings[0] and "88888" in warnings[0]
+
+    # An unknown reference plate (with the default model): warns about the frame (not each plate ID).
+    warnings = rotate_reference_frames_warnings(to_rotation_reference_plate=12345)
+    assert len(warnings) == 1
+    assert "'to'" in warnings[0] and "12345" in warnings[0]

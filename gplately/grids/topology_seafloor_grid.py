@@ -145,7 +145,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlateReconstruction_object` argument has been deprecated, use `plate_reconstruction` instead",
                     DeprecationWarning,
-                    stacklevel=2,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
                 # See if 'plate_reconstruction' is also specified (as first positional argument or a keyword argument).
                 if len(args) >= 1 or "plate_reconstruction" in kwargs:
@@ -176,13 +176,11 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`PlotTopologies_object` argument has been deprecated, use `continent_polygon_features` instead",
                     DeprecationWarning,
-                    stacklevel=2,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
                 # Get the features from the PlotTopologies object
                 # (not the reconstructed geometries at a specific time, as it was previously used for).
-                #
-                # Note: Prefer filenames over feature collections since it's faster to pickle (see __getstate__/__setstate__ for details).
-                continent_polygon_features = _plot_topologies._continents_pickle
+                continent_polygon_features = _plot_topologies._continents
                 if "continent_polygon_features" in kwargs:
                     raise TypeError(
                         "Cannot specify a PlotTopologies object and use the 'continent_polygon_features' argument"
@@ -206,7 +204,7 @@ class TopologySeafloorGrid(object):
                 warnings.warn(
                     "`zval_names` keyword argument has been deprecated, it is no longer used",
                     DeprecationWarning,
-                    stacklevel=2,
+                    stacklevel=2,  # this wrapper of __init__(), the caller
                 )
 
             init(self, *args, **kwargs)
@@ -357,7 +355,7 @@ class TopologySeafloorGrid(object):
     def _map_res_to_node_percentage(self, continent_mask_filename):
         """Determine which percentage to use to scale the continent mask resolution at max time."""
         maskY, maskX = read_netcdf_grid(
-            continent_mask_filename.format(self._max_time)
+            continent_mask_filename.format(self._max_time), realign=True
         ).shape  # pyright: ignore[reportAttributeAccessIssue]
 
         mask_deg = (self.extent[1] - self.extent[0]) / (maskX - 1)  # extent / spacing
@@ -873,7 +871,7 @@ class TopologySeafloorGrid(object):
             extent=(-180, 180, -90, 90),
             fill_value=False,
         )
-        logger.warning(
+        logger.info(
             f"Finished building a continental mask at {time} Ma using ptt's 'Continent Contouring'!"
             + " For more information about 'Continent Contouring', visit https://github.com/EarthByte/continent-contouring."
         )
@@ -1837,7 +1835,7 @@ SEAFLOOR_GRID_DEPRECATION_MESSAGE = (
 
 def __getattr__(name):
     if name == "SeafloorGrid":
-        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)
+        warnings.warn(SEAFLOOR_GRID_DEPRECATION_MESSAGE, DeprecationWarning, stacklevel=2)  # this, the caller
         return TopologySeafloorGrid
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
@@ -1967,7 +1965,7 @@ def _lat_lon_z_to_netCDF_time(
     # in the uniform grid defined above. This is important if we
     # pass our own continental mask to TopologySeafloorGrid
     cont_mask = read_netcdf_grid(
-        continent_mask_filename.format(time), resize=(resX, resY)
+        continent_mask_filename.format(time), realign=True, resize=(resX, resY)
     )
 
     # The fill value to use for masking out continents.

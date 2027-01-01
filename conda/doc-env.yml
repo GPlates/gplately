@@ -4,11 +4,14 @@ channels:
   - defaults
 dependencies:
   - gplately
+  - pygplates>=1.1.0
   - pygmt
   - pyyaml
   - jupyter
   - pdoc3
   - rioxarray
+  - joblib>=1.4
+  - psutil
   - docutils
   - sphinx>=8.0
   - sphinx_rtd_theme>=3.0

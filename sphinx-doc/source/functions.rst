@@ -3,9 +3,60 @@ Functions
 
 This page lists the assorted functions of the GPlately Python package.
 
+
 .. contents::
    :local:
    :depth: 3
+
+Paleobathymetry
+-----------------
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+
+   gplately.generate_paleobathymetry_grids
+
+Step 1 -- seafloor age to basement depth:
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+
+   gplately.age_to_basement_depth
+   gplately.AGE_DEPTH_MODELS
+
+Step 2 -- distance to the nearest passive continental margin:
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+
+   gplately.generate_passive_margin_distance_grids
+   gplately.PRESENT_DAY_PASSIVE_MARGINS_FILENAME
+   gplately.generate_continent_contours
+   gplately.generate_passive_margins
+   gplately.continent_contouring_buffer_and_gap_ramp
+
+Steps 3 and 4 -- sediment thickness, and its isostatic correction:
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+
+   gplately.generate_sediment_thickness_grids
+   gplately.dutkiewicz_2017_sediment_thickness
+   gplately.DUTKIEWICZ_2017_SEDIMENT_THICKNESS_CONSTANTS
+   gplately.sediment_isostatic_correction
+   gplately.add_sediment_to_basement_depth
+
+Step 5 -- merging in pyBacktrack's paleobathymetry:
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+
+   gplately.merge_pybacktrack_paleobathymetry
+
 
 Reconstruction
 --------------

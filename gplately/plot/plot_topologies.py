@@ -52,7 +52,7 @@ from .plot_engine import PlotEngine
 from .utils import _meridian_from_ax, PLOT_DOCSTRING, GET_DATE_DOCSTRING
 
 from ..deprecated import deprecated_functions as _deprecated_funs
-from ..utils.io_utils import to_geographic_data_array, load_data_array_from_netcdf
+from ..utils.io_utils import load_data_array_from_netcdf
 from .utils import shapelify_features as _shapelify_features
 
 logger = logging.getLogger("gplately")
@@ -199,10 +199,6 @@ class PlotTopologies(object):
             `Cartopy projection list <https://scitools.org.uk/cartopy/docs/v0.15/crs/projections.html>`__.
         """
 
-        # Pickle the __init__ arguments used to create coastline/continent/COB FeatureCollection's (see __reduce__ for details).
-        self._coastlines_pickle = coastlines
-        self._continents_pickle = continents
-        self._COBs_pickle = COBs
         # Load the coastline/continent/COB FeatureCollection's.
         #
         # These will get used to create reconstructed geometries when the time is updated.
@@ -293,14 +289,13 @@ class PlotTopologies(object):
     def __reduce__(self):
         # Arguments for __init__.
         #
-        # Note: Instead of pickling the coastline/continent/COB FeatureCollection's we're pickling the __init__ arguments
-        #       used to create them. And if they are just filenames then it ends up being faster to rebuild the FeatureCollection's
-        #       (from files when __init__ is called during unpickling) than it is to pickle/unpickle the FeatureCollection's.
+        # Note: The coastline/continent/COB FeatureCollection's are pickled as they are (not re-read from their files when
+        #       unpickling), since with pyGPlates 1.1 that's faster (see PlateReconstruction.__getstate__).
         init_args = (
             self.plate_reconstruction,
-            self._coastlines_pickle,  # pickle the __init__ argument
-            self._continents_pickle,  # pickle the __init__ argument
-            self._COBs_pickle,  # pickle the __init__ argument
+            self._coastlines,
+            self._continents,
+            self._COBs,
             self._time,  # is always valid (due to 'self.time = time' in __init__)
             self._anchor_plate_id,  # can be None (meaning use PlateReconstruction's anchor plate ID)
             self._plot_engine,
@@ -343,35 +338,25 @@ class PlotTopologies(object):
         """Mid-ocean ridge features (all the features which are labelled as ``gpml:MidOceanRidge`` in the model).
         A list containing ridge and transform boundary sections of type `pygplates.FeatureType.gpml_mid_ocean_ridge`.
 
+        .. versionchanged:: 2.0.0
+            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm
+            to separate ridges from transforms within them.
+
         :type: iterable/list of `pygplates.Feature`_
         """
-        warnings.warn(
-            "The 'ridges' property has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'ridges' property still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'ridges' property contains all the features "
-            "which are labelled as gpml:MidOceanRidge in the reconstruction model.",
-            UserWarning,
-            stacklevel=2,
-        )
         return self._ridges
 
     @property
     def transforms(self):
         """Transform boundary features (all the features which are labelled as ``gpml:Transform`` in the model).
-        A list containing transform boundary sections of type `pygplates.FeatureType.gpml_transforms`.
+        A list containing transform boundary sections of type `pygplates.FeatureType.gpml_transform`.
+
+        .. versionchanged:: 2.0.0
+            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm
+            to find transforms within the ``gpml:MidOceanRidge`` features.
 
         :type: iterable/list of `pygplates.Feature`_
         """
-        warnings.warn(
-            "The 'transforms' property has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'transforms' property still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'transforms' property contains all the features "
-            "which are labelled as gpml:Transform in the reconstruction model.",
-            UserWarning,
-            stacklevel=2,
-        )
         return self._transforms
 
     @property
@@ -786,17 +771,11 @@ class PlotTopologies(object):
             This function only returns the reconstructed mid-ocean ridges as polylines.
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
-        """
-        warnings.warn(
-            "The 'get_ridges' function has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'get_ridges' function still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'get_ridges' function returns all the features "
-            "which are labelled as gpml:MidOceanRidge in the reconstruction model.",
-            UserWarning,
-            stacklevel=5,
-        )
 
+        .. versionchanged:: 2.0.0
+            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm
+            to separate ridges from transforms within them.
+        """
         return self.get_feature(
             self.ridges,
             central_meridian=central_meridian,
@@ -814,17 +793,11 @@ class PlotTopologies(object):
             This function only plots the reconstructed ridges as polylines.
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
-        """
 
-        warnings.warn(
-            "The 'plot_ridges' function has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'plot_ridges' function still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'plot_ridges' function plots all the features "
-            "which are labelled as gpml:MidOceanRidge in the reconstruction model.",
-            UserWarning,
-            stacklevel=5,
-        )
+        .. versionchanged:: 2.0.0
+            All the ``gpml:MidOceanRidge`` features are included. Earlier versions used an algorithm
+            to separate ridges from transforms within them.
+        """
 
         return self.plot_feature(
             ax,
@@ -990,12 +963,12 @@ class PlotTopologies(object):
             ax, gdf_subduction_left, gdf_subduction_right, color=color, **kwargs
         )
 
-    def plot_plate_polygon_by_id(self, ax_or_fig, plate_id, color="black", **kwargs):
+    def plot_plate_polygon_by_id(self, ax, plate_id, color="black", **kwargs):
         """Plot a plate polygon with the given ``plate_id`` on a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure object.
 
         plate_id : int
@@ -1016,20 +989,18 @@ class PlotTopologies(object):
                 ],
             )
         self.plot_feature(
-            ax_or_fig,
+            ax,
             features,
             color=color,
             **kwargs,
         )
 
-    def plot_grid(
-        self, ax_or_fig, grid, extent=(-180, 180, -90, 90), shading=None, **kwargs
-    ):
+    def plot_grid(self, ax, grid, extent=(-180, 180, -90, 90), shading=None, **kwargs):
         """Plot a grid onto a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure object.
 
         grid : NumPy `MaskedArray`_, GPlately `Raster` or a time-dependent raster name.
@@ -1067,7 +1038,7 @@ class PlotTopologies(object):
             )
 
         return self._plot_engine.plot_grid(
-            ax_or_fig,
+            ax,
             grid,
             extent=extent,
             shading=shading,
@@ -1077,7 +1048,7 @@ class PlotTopologies(object):
 
     def plot_grid_from_netCDF(
         self,
-        ax_or_fig,
+        ax,
         filename,
         var_name="",
         shading=None,
@@ -1088,7 +1059,7 @@ class PlotTopologies(object):
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure.
         filename : str
             Full path to a netCDF file.
@@ -1103,8 +1074,17 @@ class PlotTopologies(object):
             Keyword arguments for Matplotlib's ``imshow()`` or PyGMT's ``grdimage()``.
         """
 
-        raster_xr = load_data_array_from_netcdf(filename, var_name=var_name)
-        raster_xr = to_geographic_data_array(raster_xr)
+        data_array = load_data_array_from_netcdf(filename, var_name=var_name)
+        if data_array.ndim != 2:
+            raise ValueError(
+                f"The data to plot from {filename} has to be two-dimensional. Its dimensions are {data_array.dims}."
+            )
+        raster = Raster(data_array)
+        if None in raster._names_of_coordinates(data_array):
+            # (The raster is taken to be global.)
+            raise ValueError(
+                f"Cannot find the longitudes and latitudes of the data in {filename}. The coordinates it has are {list(data_array.coords)}."
+            )
 
         if (
             shading
@@ -1113,40 +1093,19 @@ class PlotTopologies(object):
         ):
             shading = load_data_array_from_netcdf(shading, var_name=shading_var_name)
 
-        lon_coords = raster_xr.coords["lon"].values
-        lat_coords = raster_xr.coords["lat"].values
-        extent = [
-            float(np.nanmin(lon_coords)),
-            float(np.nanmax(lon_coords)),
-            float(np.nanmin(lat_coords)),
-            float(np.nanmax(lat_coords)),
-        ]
-
-        # Override matplotlib default origin ('upper')
-        origin = kwargs.pop("origin", "lower")
-        if lat_coords[0] < lat_coords[-1]:
-            origin = "lower"
-        else:
-            origin = "upper"
-
-        return self.plot_grid(
-            ax_or_fig,
-            raster_xr,
-            shading=shading,
-            extent=extent,
-            origin=origin,
-            **kwargs,
-        )
+        # (The raster knows which way round it is.)
+        kwargs.pop("origin", None)
+        return self.plot_grid(ax, raster, shading=shading, **kwargs)
 
     def plot_plate_motion_vectors(
         self,
-        ax_or_fig,
-        color="black",
-        lons=[],
-        lats=[],
+        ax,
         spacingX=10,
         spacingY=10,
         normalise=False,
+        color="black",
+        lons=[],
+        lats=[],
         delta_time=5.0,
         **kwargs,
     ):
@@ -1167,20 +1126,20 @@ class PlotTopologies(object):
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Cartopy ax or PyGMT figure.
-        color : str, default='black'
-            The colour of the velocity vectors. By default, it is set to black.
-        lons : list of float, default=[]
-            A list of longitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
-        lats : list of float, default=[]
-            A list of latitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
         spacingX : int, default=10
             The spacing in the X direction used to make the velocity domain point feature mesh.
         spacingY : int, default=10
             The spacing in the Y direction used to make the velocity domain point feature mesh.
         normalise : bool, default=False
             Choose whether to normalise the velocity magnitudes so that vector lengths are all equal.
+        color : str, default='black'
+            The colour of the velocity vectors. By default, it is set to black.
+        lons : list of float, default=[]
+            A list of longitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
+        lats : list of float, default=[]
+            A list of latitudes for the velocity domain point features. If not provided, a global mesh grid of points will be generated with the given spacings in the X and Y directions (``spacingX`` and ``spacingY``).
         delta_time : float, default=5.0
             The time interval (in Ma) used to calculate the velocity vectors. The stage rotation between the current time and the time interval is used to calculate the velocity vectors. By default, it is set to 5 Ma.
         **kwargs :
@@ -1228,16 +1187,16 @@ class PlotTopologies(object):
         )
 
         return self._plot_engine.plot_plate_motion_vectors(
-            ax_or_fig, data, projection=self.base_projection, color=color, **kwargs
+            ax, data, projection=self.base_projection, color=color, **kwargs
         )
 
-    def plot_pole(self, ax_or_fig, lon, lat, a95, color="green", **kwargs):
+    def plot_pole(self, ax, lon, lat, a95, color="green", **kwargs):
         """
         Plot a paleomagnetic pole onto a map.
 
         Parameters
         ----------
-        ax_or_fig :
+        ax :
             Matplotlib axes or PyGMT figure.
         lon : float
             Longitudinal coordinate of the pole.
@@ -1250,7 +1209,7 @@ class PlotTopologies(object):
         -------
         Matplotlib axes or PyGMT figure.
         """
-        return self._plot_engine.plot_pole(ax_or_fig, lon, lat, a95, color=color)
+        return self._plot_engine.plot_pole(ax, lon, lat, a95, color=color)
 
     @validate_reconstruction_time
     @append_docstring(GET_DATE_DOCSTRING.format("continental rifts"))
@@ -1574,17 +1533,11 @@ class PlotTopologies(object):
             This function only returns the reconstructed transforms as polylines.
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
-        """
-        warnings.warn(
-            "The 'get_transforms' function has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'get_transforms' function still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'get_transforms' function returns all the features "
-            "which are labelled as gpml:Transform in the reconstruction model.",
-            UserWarning,
-            stacklevel=5,
-        )
 
+        .. versionchanged:: 2.0.0
+            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm
+            to find transforms within the ``gpml:MidOceanRidge`` features.
+        """
         return self.get_feature(
             self._transforms,
             central_meridian=central_meridian,
@@ -1601,17 +1554,11 @@ class PlotTopologies(object):
             This function only plots the reconstructed transforms as polylines.
             If you need to plot gap-free topological plate boundaries, see :meth:`plot_all_topological_sections`,
             which allows you to plot all topological sections with different styles.
-        """
 
-        warnings.warn(
-            "The 'plot_transforms' function has been changed since GPlately 1.3.0. "
-            "You need to check your workflow to make sure the new 'plot_transforms' function still suits your purpose. "
-            "In earlier releases of GPlately, we used an algorithm to identify the 'ridges' and 'transforms' within the gpml:MidOceanRidge features. "
-            "Unfortunately, the algorithm did not work very well. So we have removed the algorithm and now the 'plot_transforms' function plots all the features "
-            "which are labelled as gpml:Transform in the reconstruction model.",
-            UserWarning,
-            stacklevel=5,
-        )
+        .. versionchanged:: 2.0.0
+            All the ``gpml:Transform`` features are included. Earlier versions used an algorithm
+            to find transforms within the ``gpml:MidOceanRidge`` features.
+        """
 
         return self.plot_feature(
             ax,

@@ -4,6 +4,10 @@ channels:
   - defaults
 dependencies:
   - gplately
+  - pygplates>=1.1.0
   - pytest
   - pyyaml
   - pygmt
+  - pybacktrack>=1.5
+  - joblib>=1.4
+  - psutil

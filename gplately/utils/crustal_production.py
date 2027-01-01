@@ -44,13 +44,13 @@ def compute_crustal_production_rate(agegrid_fn: str, age_threshold: int = 3):
     """
 
     if not os.path.isfile(agegrid_fn):
-        logging.error(
+        logger.error(
             f"The given age grid file({agegrid_fn}) does not exist or is not a file."
         )
 
     if age_threshold < 3:
-        logging.warn(
-            f"The give age threshold({age_threshold}) is too small. It is highly recommended that the value >=3."
+        logger.warning(
+            f"The given age threshold ({age_threshold}) is too small. A value of 3 or more is highly recommended."
         )
 
     age_grid = xr.open_dataset(agegrid_fn)

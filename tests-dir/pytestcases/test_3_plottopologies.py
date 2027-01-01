@@ -1,4 +1,9 @@
+import inspect
+import warnings
+
+import cartopy.crs as ccrs
 import matplotlib.pyplot as plt  # pyright: ignore[reportMissingModuleSource]
+import numpy as np
 import pytest  # pyright: ignore[reportMissingImports]
 from conftest import gplately_plot_topologies_object as gplot
 from conftest import logger, muller_2019_model, reconstruction_times
@@ -257,3 +262,104 @@ def test_set_invalid_time(gplot):
         logger.info(ex)
         assert True
 
+
+def test_plotting_functions_take_the_map_as_ax():
+    """Also those that draw on a PyGMT figure: five had another name for it, unlike in 2.0."""
+    first = {
+        name: list(inspect.signature(function).parameters)[1]
+        for name, function in inspect.getmembers(
+            gplately.PlotTopologies, inspect.isfunction
+        )
+        if name.startswith("plot_") and name != "plot_plate_id"  # (deprecated)
+    }
+    assert len(first) > 30
+    assert {name for name, argument in first.items() if argument != "ax"} == set()
+
+
+def test_plotting_functions_take_the_arguments_of_2_0(gplot, tmp_path):
+    import cartopy.crs as ccrs
+
+    grid = np.arange(12.0).reshape(3, 4)
+    filename = str(tmp_path / "grid.nc")
+    gplately.grids.write_netcdf_grid(filename, grid, extent=(0, 30, -10, 10))
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    image = gplot.plot_grid(ax=ax, grid=grid, extent=(0, 30, -10, 10))
+    np.testing.assert_array_equal(image.get_array(), grid)
+    image = gplot.plot_grid_from_netCDF(ax=ax, filename=filename)
+    np.testing.assert_array_equal(image.get_array(), grid)
+    gplot.plot_pole(ax=ax, lon=0, lat=80, a95=5)
+    gplot.plot_plate_polygon_by_id(ax=ax, plate_id=801)
+    gplot.plot_plate_id(ax=ax, plate_id=801)
+    # spacingX, spacingY and normalise, by position.
+    arrows = gplot.plot_plate_motion_vectors(ax, 60, 45, True)
+    named = gplot.plot_plate_motion_vectors(
+        ax=ax, spacingX=60, spacingY=45, normalise=True
+    )
+    assert arrows.N == named.N == 7 * 5
+    np.testing.assert_array_equal(arrows.U, named.U)
+    speeds = np.hypot(arrows.U, arrows.V)
+    assert speeds[speeds > 0] == pytest.approx(1.0)
+    plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda gplot, ax: gplot.ridges,
+        lambda gplot, ax: gplot.transforms,
+        lambda gplot, ax: gplot.get_ridges(),
+        lambda gplot, ax: gplot.get_transforms(),
+        lambda gplot, ax: gplot.plot_ridges(ax),
+        lambda gplot, ax: gplot.plot_transforms(ax),
+        lambda gplot, ax: gplot.get_all_topological_sections(),
+        lambda gplot, ax: gplot.plot_all_topological_sections(ax),
+    ],
+    ids=[
+        "ridges",
+        "transforms",
+        "get_ridges",
+        "get_transforms",
+        "plot_ridges",
+        "plot_transforms",
+        "get_all_topological_sections",
+        "plot_all_topological_sections",
+    ],
+)
+def test_ridges_and_transforms_do_not_warn(gplot, use):
+    # They warned, on every call, that they had changed in 2.0.0 (issue #502).
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        use(gplot, ax)
+    plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "name, use",
+    [
+        ("ridge_transforms", lambda gplot, ax: gplot.ridge_transforms),
+        ("misc_transforms", lambda gplot, ax: gplot.misc_transforms),
+        (
+            "get_ridges_and_transforms",
+            lambda gplot, ax: gplot.get_ridges_and_transforms(),
+        ),
+        ("get_misc_transforms", lambda gplot, ax: gplot.get_misc_transforms()),
+        (
+            "plot_ridges_and_transforms",
+            lambda gplot, ax: gplot.plot_ridges_and_transforms(ax),
+        ),
+        ("plot_misc_transforms", lambda gplot, ax: gplot.plot_misc_transforms(ax)),
+        ("plot_plate_id", lambda gplot, ax: gplot.plot_plate_id(ax, 701)),
+    ],
+)
+def test_deprecation_warnings_are_of_the_line_that_calls(gplot, name, use):
+    # Python only shows a DeprecationWarning that is of a line of the user's script, by default.
+    figure = plt.figure()
+    ax = figure.add_subplot(projection=ccrs.PlateCarree())
+    with pytest.warns(DeprecationWarning, match=name) as warned:
+        use(gplot, ax)
+    # (Matplotlib and others can warn too.)
+    assert [w.filename for w in warned if name in str(w.message)] == [__file__]
+    plt.close(figure)

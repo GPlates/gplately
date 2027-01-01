@@ -43,7 +43,7 @@ def _misc_transforms_impl(self):
         "Update your workflow to use the 'transforms' property instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     return self._transforms
 
@@ -58,7 +58,7 @@ def _plot_misc_transforms_impl(self, ax, color="black", **kwargs):
         "Update your workflow to use the 'plot_transforms' function instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     self.plot_transforms(ax=ax, color=color, **kwargs)
 
@@ -78,7 +78,7 @@ def _get_misc_transforms_impl(
         "Update your workflow to use the 'get_transforms' function instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     return self.get_transforms(
         central_meridian=central_meridian, tessellate_degrees=tessellate_degrees
@@ -95,7 +95,7 @@ def _plot_ridges_and_transforms_impl(self, ax, color="black", **kwargs):
         "Update your workflow to use the 'plot_ridges' and 'plot_transforms' functions instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     logger.debug(
         "The 'plot_ridges_and_transforms' function has been changed since GPlately 1.3.0. "
@@ -122,7 +122,7 @@ def _plot_plate_id_impl(self, *args, **kwargs):
     warnings.warn(
         "The class method plot_plate_id is deprecated and will be removed in the future soon. Use plot_plate_polygon_by_id instead.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     return self.plot_plate_polygon_by_id(*args, **kwargs)
 
@@ -139,7 +139,7 @@ def _ridge_transforms_impl(self):
         "Update your workflow to use the 'ridges' and 'transforms' properties instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=4,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     logger.debug(
         "The 'ridge_transforms' property has been changed since GPlately 1.3.0. "
@@ -161,7 +161,7 @@ def _get_ridges_and_transforms_impl(self, central_meridian=0.0, tessellate_degre
         "Update your workflow to use the 'get_ridges' and 'get_transforms' functions instead, "
         "otherwise your workflow will not work with the future GPlately releases.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=4,  # this, the method, its decorator, the caller
     )
     logger.debug(
         "The 'get_ridges_and_transforms' function has been changed since GPlately 1.3.0. "
