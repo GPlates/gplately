@@ -235,6 +235,20 @@ def test_plate_without_a_previous_motion_is_not_extrapolated(tmp_path):
     _assert_moved(active, {lon: lon for lon in lons})
 
 
+def test_plate_with_a_rotation_at_the_current_time_only_is_not_extrapolated(tmp_path):
+    # Plate B (and its trench) has rotations from 10.5 to 9.5 Ma only: it has a rotation at 10 Ma, but none at 11 or 9 Ma. So it
+    # has no motion over the previous step, and pyGPlates places the trench at its present-day position (longitude 5) at 9 Ma.
+    # (Continuing the apparent motion from present day to 10 Ma would place it at longitude -5, consuming points on A.)
+    rotation_model = _rotation_model(
+        tmp_path,
+        FIXED_TRENCH_ROTATIONS[:2] + ["2 9.5 90.0 0.0 -5.0 0", "2 10.5 90.0 0.0 -5.0 0"],
+    )
+    features, _ = _two_plate_model(rotation_model)
+    active = _reconstruct(rotation_model, features, [-30.0, -3.0, -0.5, 2.0, 20.0])
+    # Plate B's points stay where they are, so the one the trench has passed over is deactivated.
+    _assert_moved(active, {-30.0: -29.0, -3.0: -2.0, -0.5: 0.5, 20.0: 20.0})
+
+
 def _plate_a_rotations(lon_moved_in_step):
     """Plate A moves east at 1 degree/Myr until 10 Ma, then by this many degrees over the 10 to 9 Ma step."""
     return [
@@ -282,6 +296,16 @@ def test_plate_that_has_ended_is_extrapolated_if_its_rotation_is_implausible(
         active,
         {-30.0: -29.0, -5.0: -4.0, -3.5: -2.5, -2.5: -1.5, -1.5: -0.5, 0.5: 0.5, 5.0: 5.0},
     )
+
+
+def test_plate_that_has_ended_without_a_previous_motion_keeps_its_rotation(tmp_path):
+    # The same jump after plate A's topology ends, but its rotations begin at 10 Ma. So it has no motion over the previous
+    # step, to compare the jump with or to continue.
+    rotations = _plate_a_rotations(20.0)
+    rotation_model = _rotation_model(tmp_path, rotations[:3] + FIXED_TRENCH_ROTATIONS[2:])
+    features, _ = _two_plate_model(rotation_model, plate_a_valid_time=(30.0, 9.5))
+    active = _reconstruct(rotation_model, features, LONS)
+    _assert_moved(active, {-30.0: -10.0, 0.5: 0.5, 5.0: 5.0})
 
 
 def test_plate_that_carries_on_keeps_its_rotation_however_fast(tmp_path):
@@ -369,7 +393,7 @@ def test_points_outside_all_topologies_are_deactivated_with_a_warning(tmp_path, 
 def test_a_few_points_outside_all_topologies_are_not_warned_about(tmp_path, caplog):
     rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
     features, _ = _two_plate_model(rotation_model)
-    # One point outside both plates, among points inside them (as in a crack between topologies).
+    # One point outside both plates (as in a crack between topologies).
     with caplog.at_level(logging.WARNING, logger="gplately"):
         active = _reconstruct(rotation_model, features, [-30.0, -20.0, -10.0])
         outside = _reconstruct(rotation_model, features, [-30.0], lat=40.0)
@@ -443,8 +467,8 @@ def test_reconstructions_sharing_warning_times_warn_once_about_a_gap(tmp_path, c
     assert num_warnings(10.0) == 1
 
 
-def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
-    # Plates A and B spread apart (A moves west at 1 degree/Myr) until both end at 9.5 Ma, leaving the whole globe uncovered.
+def _spreading_grid(tmp_path, **kwargs):
+    """Gridding, from 11 to 8 Ma, of plates A and B spreading apart (A moves west at 1 degree/Myr) until both end at 9.5 Ma."""
     rotation_model = _rotation_model(
         tmp_path,
         ["1 0.0 90.0 0.0 0.0 0", "1 30.0 90.0 0.0 30.0 0"] + FIXED_TRENCH_ROTATIONS[2:],
@@ -459,7 +483,7 @@ def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
     continent.set_reconstruction_plate_id(2)
     continent.set_geometry(pygplates.PolygonOnSphere([(5, 25), (5, 30), (10, 30), (10, 25)]))
 
-    grid = gplately.TopologySeafloorGrid(
+    return gplately.TopologySeafloorGrid(
         gplately.PlateReconstruction(rotation_model, topology_features=features),
         max_time=11,
         min_time=8,
@@ -469,9 +493,15 @@ def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
         refinement_levels=3,
         continent_polygon_features=[continent],
         nprocs=1,
+        **kwargs,
     )
+
+
+def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
+    grid = _spreading_grid(tmp_path)
     # The initial seed points (covering the globe) meet the gap around the two plates at 11 Ma, and those left meet the gap
-    # at 9 Ma. The ridge seed points created at 10 Ma also meet the gap at 9 Ma, but that has already been warned about.
+    # at 9 Ma (the whole globe, since both plates have ended). The ridge seed points created at 10 Ma also meet the gap at
+    # 9 Ma, but that has already been warned about.
     # The second run warns again.
     for _ in range(2):
         caplog.clear()
@@ -482,6 +512,20 @@ def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
             "Reconstructing from 11 to 10 Ma",
             "Reconstructing from 9 to 8 Ma",
         ]
+
+
+def test_arguments_and_methods_of_the_old_algorithm_are_deprecated(tmp_path):
+    # Each warns of the line that calls it (Python only shows a DeprecationWarning of a line of the user's script, by default).
+    with pytest.warns(DeprecationWarning) as warned:
+        grid = _spreading_grid(tmp_path, subduction_collision_parameters=(5.0, 10.0))
+        grid.generate(use_topological_model=True)
+        grid.reconstruct_by_topological_model()
+    for name in (
+        "subduction_collision_parameters",
+        "use_topological_model",
+        "reconstruct_by_topological_model",
+    ):
+        assert [w.filename for w in warned if name in str(w.message)] == [__file__]
 
 
 def test_topology_that_cannot_be_rebuilt_deactivates_only_its_points(tmp_path, caplog):
