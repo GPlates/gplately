@@ -12,10 +12,12 @@ A point on A is consumed by a 10 to 9 Ma step if it crosses the trench (as the t
 
 import logging
 
+import numpy as np
 import pygplates
 import pytest
 
 import gplately
+from gplately.grids import write_netcdf_grid
 from gplately.lib.reconstruct_by_topologies import ReconstructByTopologies
 
 REF_TIME = 10.0
@@ -127,14 +129,14 @@ def _two_plate_model(
     return list(sections.values()) + [plate_a, plate_b], sections
 
 
-def _reconstruct(rotation_model, features, lons, lat=0.0, begin=10.0, end=9.0):
+def _reconstruct(rotation_model, features, lons, lat=0.0, begin=10.0, end=9.0, **kwargs):
     """Reconstruct points (on a line of latitude) one step, returning {start longitude: final (lat, lon)} of the active ones."""
     plate_reconstruction = gplately.PlateReconstruction(
         rotation_model, topology_features=features
     )
     points = [pygplates.PointOnSphere(lat, lon) for lon in lons]
     reconstruction = ReconstructByTopologies(
-        plate_reconstruction, begin, end, abs(end - begin), points
+        plate_reconstruction, begin, end, abs(end - begin), points, **kwargs
     )
     active_points = reconstruction.reconstruct()
     return {
@@ -376,6 +378,31 @@ def test_a_few_points_outside_all_topologies_are_not_warned_about(tmp_path, capl
     assert not any(
         "fell outside all topologies" in record.getMessage() for record in caplog.records
     )
+
+
+@pytest.mark.parametrize("lons_outside_mask", [[-20.0], [35.0], [-20.0, 35.0]])
+def test_points_outside_a_regional_continent_mask_use_its_nearest_edge(tmp_path, lons_outside_mask):
+    rotation_model = _rotation_model(tmp_path, FIXED_TRENCH_ROTATIONS)
+    features, _ = _two_plate_model(rotation_model)
+    # The mask covers longitudes -10 to 30 (every 1 degree), and is continent from 15 to 30.
+    mask = np.zeros((41, 41), dtype="i1")
+    mask[:, 25:] = 1
+    mask_filepath_format = str(tmp_path / "mask_{:0.2f}Ma.nc")
+    for time in (10.0, 9.0):
+        write_netcdf_grid(
+            mask_filepath_format.format(time), mask, extent=(-10, 30, -20, 20), fill_value=False
+        )
+    active = _reconstruct(
+        rotation_model,
+        features,
+        [-5.0, 10.0, 25.0] + lons_outside_mask,
+        continent_mask_filepath_format=mask_filepath_format,
+    )
+    # The point at 25 is on the continent. The mask's western edge is ocean, and its eastern edge is continent.
+    expected = {-5.0: -4.0, 10.0: 10.0}
+    if -20.0 in lons_outside_mask:
+        expected[-20.0] = -19.0
+    _assert_moved(active, expected)
 
 
 def _uncovered_points_warnings(caplog):

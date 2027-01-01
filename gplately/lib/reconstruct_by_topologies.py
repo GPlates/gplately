@@ -702,14 +702,11 @@ class ReconstructByTopologies(object):
         # Sample continent mask grid, which is one over continents and zero over oceans.
         points_i = (ni - 1) * ((curr_points_lat - ymin) / (ymax - ymin))
         points_j = (nj - 1) * ((curr_points_lon - xmin) / (xmax - xmin))
-        points_i_uint = np.rint(points_i).astype(np.uint)
-        points_j_uint = np.rint(points_j).astype(np.uint)
-        try:
-            mask_values = gridZ[points_i_uint, points_j_uint]
-        except IndexError:
-            points_i = np.clip(np.rint(points_i), 0, ni - 1).astype(np.int_)
-            points_j = np.clip(np.rint(points_j), 0, nj - 1).astype(np.int_)
-            mask_values = gridZ[points_i, points_j]
+        # A point outside the mask's extent (if the mask doesn't cover the globe) takes the nearest value along its edge.
+        # Note: Without this, a negative index would silently sample the opposite side of the mask.
+        points_i = np.clip(np.rint(points_i), 0, ni - 1).astype(np.int_)
+        points_j = np.clip(np.rint(points_j), 0, nj - 1).astype(np.int_)
+        mask_values = gridZ[points_i, points_j]
 
         # Deactivate any points that sampled inside the continent mask.
         self._point_is_currently_active[
