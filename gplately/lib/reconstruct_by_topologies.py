@@ -801,7 +801,11 @@ class ReconstructByTopologies(object):
             return rigid_plate_boundaries
 
         def is_plate_untrusted(self, plate_id):
-            """Whether the rotation of the plate at the next time can't be trusted (see the class docstring)."""
+            """Whether the rotation of the plate at the next time can't be trusted (see the class docstring).
+
+            If so, what the plate moves is extrapolated. So this is False for a plate with no motion over the previous step:
+            not because its rotation is known to be good, but because there's no motion to continue in its place.
+            """
             is_untrusted = self._is_plate_untrusted.get(plate_id)
             if is_untrusted is None:
                 has_ended = (
