@@ -6783,7 +6783,6 @@ def test_processes_started_in_a_worker_process_need_no_main_guard(tmp_path):
         capture_output=True,
         text=True,
         timeout=300,
-        env={**os.environ, "GPLATELY_DISABLE_DEV_WARNING": "true"},
     )
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.count("script body ran") == 1

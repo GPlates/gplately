@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-import os
 import sys
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import cartopy.crs as ccrs
 import matplotlib.pyplot as plt
 import numpy as np

@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 
-import os
 import sys
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import cartopy
 import matplotlib.pyplot as plt
 from common import MODEL_REPO_DIR, save_fig

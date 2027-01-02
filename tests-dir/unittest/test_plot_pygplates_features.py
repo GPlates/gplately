@@ -3,10 +3,8 @@
 
 # matplotlib.use("QtAgg")
 
-import os
 import sys
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import cartopy.crs as ccrs  # pyright: ignore[reportMissingImports]
 import matplotlib.pyplot as plt  # pyright: ignore[reportMissingModuleSource]
 from common import save_fig

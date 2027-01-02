@@ -1,5 +1,4 @@
 #!/bin/bash
-export GPLATELY_DISABLE_DEV_WARNING=true
 
 TEST_DATA_DIR="./output/test-reset-feature-type-data"
 mkdir -p $TEST_DATA_DIR

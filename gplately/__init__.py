@@ -14,8 +14,9 @@
 #    with this program; if not, write to Free Software Foundation, Inc.,
 #    51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
+import logging as _logging
+
 from .utils import settings
-from .utils import dev_warning
 from .utils.check_pmm import (
     ensure_plate_model_manager_compatible,
     get_required_pmm_version,
@@ -31,15 +32,16 @@ REQUIRED_PMM_VERSION = get_required_pmm_version()
 __version__ = get_distribution_version()
 
 
+# GPlately itself does not use this.
 if any(s in __version__ for s in ["post", "git", "dirty"]):
     USING_DEV_VERSION = True
 else:
     USING_DEV_VERSION = False
 
-if USING_DEV_VERSION:
-    dev_warning.print_dev_warning(__version__)
-    dev_warning.print_using_source_code_warning(__version__)
-del dev_warning
+# The version is that of the last install: an editable install can have newer code.
+_logging.getLogger("gplately").debug(
+    "GPlately, installed as version %s, in %s", __version__, __path__[0]
+)
 
 ensure_plate_model_manager_compatible(REQUIRED_PMM_VERSION)
 del ensure_plate_model_manager_compatible

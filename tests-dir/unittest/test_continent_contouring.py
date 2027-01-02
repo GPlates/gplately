@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 import math
-import os
 
 import pygplates
 from common import MODEL_REPO_DIR
 from plate_model_manager import PlateModel, PlateModelManager
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 import gplately
 from gplately.ptt import continent_contours
 

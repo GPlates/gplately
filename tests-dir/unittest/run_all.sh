@@ -2,8 +2,6 @@
 
 set -euo pipefail
 
-export GPLATELY_DISABLE_DEV_WARNING=true
-
 # Resolve to an absolute path so $BASEDIR/... below still works correctly
 # after cd'ing into RUN_OUTPUT_DIR.
 BASEDIR=$(cd "$(dirname "$0")" && pwd)

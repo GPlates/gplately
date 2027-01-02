@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
 
-import os
-
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
-
 from common import *
 from plate_model_manager import PlateModel, PlateModelManager
 

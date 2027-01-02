@@ -3,12 +3,9 @@
 
 # matplotlib.use("QtAgg")
 
-import os
 import sys
 
 from gplately.auxiliary import get_gplot
-
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 
 # pyright: reportMissingImports=false
 # pyright: reportMissingModuleSource=false

@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-import os
 
-os.environ["GPLATELY_DISABLE_DEV_WARNING"] = "true"
 from common import get_logger
 
 # pyright: reportMissingImports=false

@@ -27,7 +27,6 @@ logger = logging.getLogger("gplately")
 # If ~/.gplately/settings.toml does not exist, it is created with default values.
 
 _DEFAULTS = {
-    "disable_dev_warning": False,
     "model_repository": "~/.gplately/plate-models",
     "debug": False,
     "notebook_quick_run": False,
@@ -35,7 +34,6 @@ _DEFAULTS = {
 }
 
 _ENV_VARS = {
-    "disable_dev_warning": "GPLATELY_DISABLE_DEV_WARNING",
     "model_repository": "GPLATELY_MODEL_REPOSITORY",
     "debug": "GPLATELY_DEBUG",
     "notebook_quick_run": "GPLATELY_NOTEBOOK_QUICK_RUN",
@@ -122,7 +120,6 @@ def _get_int(key: str) -> int:
     return int(_get_setting(key))
 
 
-disable_dev_warning = _get_bool("disable_dev_warning")
 model_repository = _get_str("model_repository")
 debug = _get_bool("debug")
 notebook_quick_run = _get_bool("notebook_quick_run")
