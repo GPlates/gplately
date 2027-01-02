@@ -121,10 +121,7 @@
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..</span><span class="w"> </span><span class="kn">import</span> <span class="n">tools</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.reconstruct_by_topologies</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">_ContinentCollision</span><span class="p">,</span>
-    <span class="n">_DefaultCollision</span><span class="p">,</span>
-    <span class="n">_ReconstructByTopologiesImpl</span><span class="p">,</span>
-    <span class="n">_ReconstructByTopologicalModelImpl</span><span class="p">,</span>
+    <span class="n">ReconstructByTopologies</span><span class="p">,</span>
 <span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.reconstruct_continents</span><span class="w"> </span><span class="kn">import</span> <span class="n">ReconstructContinents</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">..lib.icosahedron</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_mesh</span><span class="p">,</span> <span class="n">xyz2lonlat</span>
@@ -135,6 +132,14 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">..raster</span><span class="w"> </span><span class="kn">import</span> <span class="n">Raster</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"gplately"</span><span class="p">)</span>
+
+<span class="c1"># The times at which this process has warned, in the current gridding run, about seed points that fell outside all topologies.</span>
+<span class="c1">#</span>
+<span class="c1"># The seed points created at each time are reconstructed separately, and all those that exist at the time of a gap in the</span>
+<span class="c1"># topologies meet it. So they share these times, to avoid warning about the same gap once for each time seed points were created.</span>
+<span class="c1">#</span>
+<span class="c1"># Note: This is not an attribute of TopologySeafloorGrid because a worker process gets a new copy of that with each chunk of work.</span>
+<span class="n">_uncovered_seed_points_warning_times</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
 
 
 <div class="viewcode-block" id="TopologySeafloorGrid">
@@ -193,14 +198,7 @@
 <span class="sd">        :alt: NewRidgePoints</span>
 
 <span class="sd">    Reconstruction by topologies involves determining which points are active and inactive (collided with a continent or subducted at a trench)</span>
-<span class="sd">    for each reconstruction time step. This is done using a hidden object in :class:`PlateReconstruction` called ``ReconstructByTopologies``.</span>
-
-<span class="sd">    If an ocean point with a certain velocity on one plate ID transitions into another rigid plate ID at another timestep (with another velocity),</span>
-<span class="sd">    the velocity difference between both plates is calculated. The point may have subducted/collided with a continent if this velocity difference</span>
-<span class="sd">    is higher than a specified velocity threshold (which can be controlled with ``subduction_collision_parameters``). To ascertain whether the point</span>
-<span class="sd">    should be deactivated, a displacement test is conducted. If the proximity of the point's previous time position to the polygon boundary it is</span>
-<span class="sd">    approaching is higher than a set distance threshold, then the point is far enough away from the boundary that it cannot be subducted or consumed by it,</span>
-<span class="sd">    and hence the point is still active. Otherwise, it is deemed inactive and deleted from the ocean basin mesh.</span>
+<span class="sd">    for each reconstruction time step. This is done by the internal class ``gplately.lib.reconstruct_by_topologies.ReconstructByTopologies``.</span>
 
 <span class="sd">    With each reconstruction time step, points from mid-ocean ridges (which have more accurate spreading rates and attributed valid times) will spread across</span>
 <span class="sd">    the ocean floor. Eventually, points will be pushed into continental boundaries or subduction zones, where they are deleted. Ideally, all initial ocean points</span>
@@ -285,6 +283,16 @@
                 <span class="n">kwargs</span><span class="p">[</span><span class="s2">"continent_polygon_features"</span><span class="p">]</span> <span class="o">=</span> <span class="n">continent_polygon_features</span>
 
             <span class="c1">#</span>
+            <span class="c1"># Handle the deprecated 'subduction_collision_parameters' argument.</span>
+            <span class="c1">#</span>
+            <span class="k">if</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"subduction_collision_parameters"</span><span class="p">,</span> <span class="kc">None</span><span class="p">):</span>
+                <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+                    <span class="s2">"`subduction_collision_parameters` keyword argument has been deprecated, it is no longer used"</span><span class="p">,</span>
+                    <span class="ne">DeprecationWarning</span><span class="p">,</span>
+                    <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+                <span class="p">)</span>
+
+            <span class="c1">#</span>
             <span class="c1"># Handle the deprecated 'zval_names' argument.</span>
             <span class="c1">#</span>
             <span class="k">if</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="s2">"zval_names"</span><span class="p">,</span> <span class="kc">None</span><span class="p">):</span>
@@ -314,7 +322,6 @@
         <span class="n">ridge_sampling</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">,</span>
         <span class="n">extent</span><span class="p">:</span> <span class="n">Tuple</span> <span class="o">=</span> <span class="p">(</span><span class="o">-</span><span class="mi">180</span><span class="p">,</span> <span class="mi">180</span><span class="p">,</span> <span class="o">-</span><span class="mi">90</span><span class="p">,</span> <span class="mi">90</span><span class="p">),</span>
         <span class="n">grid_spacing</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.1</span><span class="p">,</span>
-        <span class="n">subduction_collision_parameters</span><span class="o">=</span><span class="p">(</span><span class="mf">5.0</span><span class="p">,</span> <span class="mf">10.0</span><span class="p">),</span>
         <span class="n">initial_ocean_mean_spreading_rate</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">75.0</span><span class="p">,</span>
         <span class="n">resume_from_checkpoints</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
         <span class="n">continent_polygon_features</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
@@ -352,8 +359,6 @@
 <span class="sd">        grid_spacing : float, default=0.1</span>
 <span class="sd">            The degree spacing/interval with which to space grid points across all masking and</span>
 <span class="sd">            final grids. If ``grid_spacing`` is provided, all grids will use it. If not, ``grid_spacing`` defaults to 0.1.</span>
-<span class="sd">        subduction_collision_parameters : len-2 tuple of float, default=(5.0, 10.0)</span>
-<span class="sd">            A 2-tuple of (threshold velocity delta in kms/my, threshold distance to boundary per My in kms/my)</span>
 <span class="sd">        initial_ocean_mean_spreading_rate : float, default=75.</span>
 <span class="sd">            A spreading rate to uniformly allocate to points that define the initial ocean</span>
 <span class="sd">            basin. These points will have inaccurate ages, but most of them will be phased</span>
@@ -425,7 +430,6 @@
         <span class="c1"># Topological parameters</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">refinement_levels</span> <span class="o">=</span> <span class="n">refinement_levels</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">ridge_sampling</span> <span class="o">=</span> <span class="n">ridge_sampling</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">subduction_collision_parameters</span> <span class="o">=</span> <span class="n">subduction_collision_parameters</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">initial_ocean_mean_spreading_rate</span> <span class="o">=</span> <span class="n">initial_ocean_mean_spreading_rate</span>
 
         <span class="c1"># Gridding parameters</span>
@@ -1238,21 +1242,29 @@
 
 <div class="viewcode-block" id="TopologySeafloorGrid.generate">
 <a class="viewcode-back" href="../../../generated/gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid.generate">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">generate</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">use_topological_model</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""</span>
-<span class="sd">        Call :meth:`reconstruct_by_topological_model` or :meth:`reconstruct_by_topologies` to generate the seafloor grids using topologies.</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">generate</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Call :meth:`reconstruct_by_topologies` to generate the seafloor grids using topologies."""</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">reconstruct_by_topologies</span><span class="p">()</span></div>
 
-<span class="sd">        Parameters</span>
-<span class="sd">        ----------</span>
-<span class="sd">        use_topological_model : bool, optional</span>
-<span class="sd">            If True, use the `pygplates.TopologicalModel &lt;https://www.gplates.org/docs/pygplates/generated/pygplates.TopologicalModel.html&gt;`_  class to reconstruct seed points.</span>
-<span class="sd">            If False, use the GPlately Python code to reconstruct. Default is True.</span>
 
+<div class="viewcode-block" id="TopologySeafloorGrid.reconstruct_by_topological_model">
+<a class="viewcode-back" href="../../../generated/gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid.reconstruct_by_topological_model">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">reconstruct_by_topological_model</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Alias for :meth:`reconstruct_by_topologies`.</span>
+
+<span class="sd">        Introduced in version ``2.0``, this method used to use the `pygplates.TopologicalModel &lt;https://www.gplates.org/docs/pygplates/generated/pygplates.TopologicalModel.html&gt;`_ class to reconstruct seed points.</span>
+<span class="sd">        Now it's just an alias for :meth:`reconstruct_by_topologies` and is deprecated.</span>
+
+<span class="sd">        .. deprecated:: 2.1</span>
+
+<span class="sd">            Use :meth:`reconstruct_by_topologies` instead.</span>
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="n">use_topological_model</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">reconstruct_by_topological_model</span><span class="p">()</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">reconstruct_by_topologies</span><span class="p">()</span></div>
+        <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+            <span class="s2">"`reconstruct_by_topological_model()` has been deprecated, use `reconstruct_by_topologies()` instead"</span><span class="p">,</span>
+            <span class="ne">DeprecationWarning</span><span class="p">,</span>
+            <span class="n">stacklevel</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+        <span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">reconstruct_by_topologies</span><span class="p">()</span></div>
 
 
 <div class="viewcode-block" id="TopologySeafloorGrid.reconstruct_by_topologies">
@@ -1262,19 +1274,6 @@
 <span class="sd">        or have not collided with continental polygons. Active points' latitudes, longitues, seafloor ages, spreading rates and all</span>
 <span class="sd">        other general z-values are saved to a gridding input file (.npz).</span>
 <span class="sd">        """</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_reconstruct_by_topologies_impl</span><span class="p">(</span><span class="n">use_topological_model</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span></div>
-
-
-<div class="viewcode-block" id="TopologySeafloorGrid.reconstruct_by_topological_model">
-<a class="viewcode-back" href="../../../generated/gplately.TopologySeafloorGrid.html#gplately.TopologySeafloorGrid.reconstruct_by_topological_model">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">reconstruct_by_topological_model</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Use `pygplates.TopologicalModel &lt;https://www.gplates.org/docs/pygplates/generated/pygplates.TopologicalModel.html&gt;`_  class to reconstruct seed points.</span>
-<span class="sd">        This method is an alternative to :meth:`reconstruct_by_topologies()` which uses Python code to do the reconstruction.</span>
-<span class="sd">        """</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_reconstruct_by_topologies_impl</span><span class="p">(</span><span class="n">use_topological_model</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span></div>
-
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">_reconstruct_by_topologies_impl</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">use_topological_model</span><span class="p">):</span>
 
         <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Preparing to reconstruct ocean seed points using topologies..."</span><span class="p">)</span>
 
@@ -1302,6 +1301,10 @@
 
         <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Reconstructing ocean seed points using topologies..."</span><span class="p">)</span>
 
+        <span class="c1"># Each run warns again about the gaps in the topologies (it might use a different plate model).</span>
+        <span class="c1"># Worker processes are created below, so they also start without any times.</span>
+        <span class="n">_uncovered_seed_points_warning_times</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+
         <span class="c1"># At each time (between `min_time` and `max_time`) generate seed points (for that time) and reconstruct them to `min_time`.</span>
         <span class="c1">#</span>
         <span class="c1"># When time is `max_time` the seed points will be the *initial* ocean seed points, and</span>
@@ -1325,15 +1328,12 @@
                     <span class="n">partial</span><span class="p">(</span>
                         <span class="n">_build_and_reconstruct_ocean_seed_points_parallel</span><span class="p">,</span>
                         <span class="n">seafloor_grid</span><span class="o">=</span><span class="bp">self</span><span class="p">,</span>
-                        <span class="n">use_topological_model</span><span class="o">=</span><span class="n">use_topological_model</span><span class="p">,</span>
                     <span class="p">),</span>
                     <span class="bp">self</span><span class="o">.</span><span class="n">_times</span><span class="p">,</span>
                 <span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="k">for</span> <span class="n">time</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_times</span><span class="p">:</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span>
-                    <span class="n">time</span><span class="p">,</span> <span class="n">use_topological_model</span><span class="o">=</span><span class="n">use_topological_model</span>
-                <span class="p">)</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
 
         <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span>
             <span class="s2">"Aggregating reconstructed ocean seed point data for gridding input..."</span>
@@ -1417,11 +1417,10 @@
             <span class="k">else</span><span class="p">:</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_generate_debug_files_containing_reconstructed_ocean_seed_point_data</span><span class="p">(</span>
                     <span class="n">all_reconstructed_seed_point_data</span>
-                <span class="p">)</span>
+                <span class="p">)</span></div>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">from_time</span><span class="p">,</span> <span class="n">use_topological_model</span>
-    <span class="p">):</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">from_time</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Creates ocean seed points at `from_time` and reconstructs them to `min_time`.</span>
 
 <span class="sd">        Ocean seed points can be either the *initial* ocean seed points at `from_time=max_time` or</span>
@@ -1491,47 +1490,18 @@
         <span class="c1"># Begin the reconstruction by topology process.</span>
         <span class="c1">#</span>
 
-        <span class="c1"># Specify the default collision detection region as subduction zones</span>
-        <span class="n">default_collision</span> <span class="o">=</span> <span class="n">_DefaultCollision</span><span class="p">(</span>
-            <span class="n">feature_specific_collision_parameters</span><span class="o">=</span><span class="p">[</span>
-                <span class="p">(</span>
-                    <span class="n">pygplates</span><span class="o">.</span><span class="n">FeatureType</span><span class="o">.</span><span class="n">gpml_subduction_zone</span><span class="p">,</span>  <span class="c1"># type: ignore</span>
-                    <span class="bp">self</span><span class="o">.</span><span class="n">subduction_collision_parameters</span><span class="p">,</span>
-                <span class="p">)</span>
-            <span class="p">]</span>
+        <span class="c1"># Call the reconstruct-by-topologies object.</span>
+        <span class="n">topology_reconstruction</span> <span class="o">=</span> <span class="n">ReconstructByTopologies</span><span class="p">(</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="p">,</span>
+            <span class="n">from_time</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_min_time</span><span class="p">,</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_ridge_time_step</span><span class="p">,</span>
+            <span class="n">points</span><span class="p">,</span>
+            <span class="n">point_begin_times</span><span class="o">=</span><span class="n">appearance_times</span><span class="p">,</span>
+            <span class="c1"># This filename string should not have a time formatted into it - this is taken care of later...</span>
+            <span class="n">continent_mask_filepath_format</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">continent_mask_filepath</span><span class="p">,</span>
+            <span class="n">uncovered_points_warning_times</span><span class="o">=</span><span class="n">_uncovered_seed_points_warning_times</span><span class="p">,</span>
         <span class="p">)</span>
-        <span class="c1"># In addition to the default subduction detection, also detect continental collisions</span>
-        <span class="n">collision_spec</span> <span class="o">=</span> <span class="n">_ContinentCollision</span><span class="p">(</span>
-            <span class="c1"># This filename string should not have a time formatted into it - this is</span>
-            <span class="c1"># taken care of later.</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">continent_mask_filepath</span><span class="p">,</span>
-            <span class="n">default_collision</span><span class="p">,</span>
-            <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
-        <span class="p">)</span>
-
-        <span class="c1"># Call the reconstruct by topologies object</span>
-        <span class="k">if</span> <span class="n">use_topological_model</span><span class="p">:</span>
-            <span class="n">topology_reconstruction</span> <span class="o">=</span> <span class="n">_ReconstructByTopologicalModelImpl</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">rotation_model</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">topology_features</span><span class="p">,</span>
-                <span class="n">from_time</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_min_time</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_ridge_time_step</span><span class="p">,</span>
-                <span class="n">points</span><span class="p">,</span>
-                <span class="n">point_begin_times</span><span class="o">=</span><span class="n">appearance_times</span><span class="p">,</span>
-                <span class="n">detect_collisions</span><span class="o">=</span><span class="n">collision_spec</span><span class="p">,</span>
-            <span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">topology_reconstruction</span> <span class="o">=</span> <span class="n">_ReconstructByTopologiesImpl</span><span class="p">(</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">rotation_model</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">plate_reconstruction</span><span class="o">.</span><span class="n">topology_features</span><span class="p">,</span>
-                <span class="n">from_time</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_min_time</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_ridge_time_step</span><span class="p">,</span>
-                <span class="n">points</span><span class="p">,</span>
-                <span class="n">point_begin_times</span><span class="o">=</span><span class="n">appearance_times</span><span class="p">,</span>
-                <span class="n">detect_collisions</span><span class="o">=</span><span class="n">collision_spec</span><span class="p">,</span>
-            <span class="p">)</span>
 
         <span class="c1"># Initialise the reconstruction.</span>
         <span class="n">topology_reconstruction</span><span class="o">.</span><span class="n">begin_reconstruction</span><span class="p">()</span>
@@ -1541,53 +1511,51 @@
         <span class="c1"># have been deactivated (subducted forward in time or consumed by MOR backward in time).</span>
         <span class="k">while</span> <span class="kc">True</span><span class="p">:</span>
 
-            <span class="c1"># Get *all* (active and inactive) points at the current time step.</span>
+            <span class="c1"># Get the currently *active* points, at their reconstructed positions at the current time step.</span>
             <span class="c1">#</span>
-            <span class="c1"># This is the same size as 'points', which is either the initial ocean points at `time=max_time` or the MOR seed points at `time`.</span>
-            <span class="c1"># Here 'current_points', despite being the same size, differs in that any *inactive* points at the current time</span>
-            <span class="c1"># are None and the *active* points are at their reconstructed position at the current time.</span>
-            <span class="n">current_points</span> <span class="o">=</span> <span class="n">topology_reconstruction</span><span class="o">.</span><span class="n">get_all_current_points</span><span class="p">()</span>
-
-            <span class="c1"># Get the indices of the currently *active* points into all the points.</span>
-            <span class="c1">#</span>
-            <span class="c1"># Note: Points that are None represent currently *inactive* points.</span>
-            <span class="c1">#       These are points that have either:</span>
-            <span class="c1">#         1) not been activated yet because the current time is older than their appearance time, or</span>
-            <span class="c1">#         2) have been deactivated because the current time is younger than their dissappearance time, or</span>
-            <span class="c1">#         3) have been deactivated through collision detection (ie, collided with a continent or trench).</span>
-            <span class="c1">#       However, note that (2) does not apply here because the points currently don't have a hardwired disappearance time</span>
-            <span class="c1">#       (it's implicitly '-inf'). Instead we rely on collision detection to deactivate points.</span>
-            <span class="c1">#       And note that (1) does not apply here either, because the initial ocean seed points all exist at 'time=max_time' and</span>
-            <span class="c1">#       all MOR seed points created at 'time' also exist at 'time'.</span>
-            <span class="c1">#</span>
-            <span class="n">active_point_indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">fromiter</span><span class="p">(</span>
-                <span class="p">(</span>
-                    <span class="n">point_index</span>
-                    <span class="k">for</span> <span class="n">point_index</span><span class="p">,</span> <span class="n">point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">current_points</span><span class="p">)</span>
-                    <span class="k">if</span> <span class="n">point</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span>
-                <span class="p">),</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int32</span><span class="p">,</span>
-            <span class="p">)</span>
+            <span class="c1"># These are a subset of 'points' (either the initial ocean points at `time=max_time` or the MOR seed points at `time`).</span>
+            <span class="c1"># Inactive points are left out, and 'get_current_active_point_indices()' (below) gives the indices of the</span>
+            <span class="c1"># active ones into 'points'.</span>
+            <span class="n">active_points</span> <span class="o">=</span> <span class="n">topology_reconstruction</span><span class="o">.</span><span class="n">get_current_active_points</span><span class="p">()</span>
 
             <span class="c1"># logger.debug(</span>
-            <span class="c1">#    f"At {time:.2f} Ma, {len(active_point_indices)} of the {len(points)} points created at {from_time:.2f} Ma are still active."</span>
+            <span class="c1">#    f"At {time:.2f} Ma, {len(active_points)} of the {len(points)} points created at {from_time:.2f} Ma are still active."</span>
             <span class="c1"># )</span>
 
             <span class="c1"># Store the reconstructed seed point data if any seed points are currently active.</span>
-            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">active_point_indices</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">active_points</span><span class="p">:</span>
 
                 <span class="c1"># Latitudes and longitudes of the active points.</span>
                 <span class="c1"># Store as 32-bit floating-point to save memory/disk-space.</span>
-                <span class="n">active_latitudes</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">active_point_indices</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-                <span class="n">active_longitudes</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span>
-                    <span class="nb">len</span><span class="p">(</span><span class="n">active_point_indices</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span>
-                <span class="p">)</span>
-                <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">point_index</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">active_point_indices</span><span class="p">):</span>
-                    <span class="n">active_latitudes</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="n">active_longitudes</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="n">current_points</span><span class="p">[</span>
-                        <span class="n">point_index</span>
-                    <span class="p">]</span><span class="o">.</span><span class="n">to_lat_lon</span><span class="p">()</span>
+                <span class="n">active_latitudes</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">active_points</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+                <span class="n">active_longitudes</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">active_points</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">active_point</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">active_points</span><span class="p">):</span>
+                    <span class="n">active_latitudes</span><span class="p">[</span><span class="n">index</span><span class="p">],</span> <span class="n">active_longitudes</span><span class="p">[</span><span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span>
+                        <span class="n">active_point</span><span class="o">.</span><span class="n">to_lat_lon</span><span class="p">()</span>
+                    <span class="p">)</span>
 
-                <span class="c1"># Store the active reconstructed seed point locations their active point indices for the current time.</span>
+                <span class="c1"># Get the indices of the currently *active* points into all the points (active and inactive).</span>
+                <span class="c1">#</span>
+                <span class="c1"># Note: Points whose indices are missing are currently *inactive*.</span>
+                <span class="c1">#       These are points that have either:</span>
+                <span class="c1">#         1) not been activated yet because the current time is older than their appearance time, or</span>
+                <span class="c1">#         2) have been deactivated because the current time is younger than their dissappearance time, or</span>
+                <span class="c1">#         3) have been deactivated by the reconstruction: they were consumed at a converging plate boundary</span>
+                <span class="c1">#            (their plate resolved at the next time step no longer contains them), they fell outside</span>
+                <span class="c1">#            all topologies, or they fell inside the continent mask.</span>
+                <span class="c1">#       However, note that (2) does not apply here because the points currently don't have a hardwired disappearance time</span>
+                <span class="c1">#       (it's implicitly '-inf'). Instead we rely on the reconstruction (3) to deactivate points.</span>
+                <span class="c1">#       And note that (1) does not really apply here either, because the initial ocean seed points all exist at the</span>
+                <span class="c1">#       start time 'from_time=max_time' and all MOR seed points created at 'from_time' also exist at 'from_time'.</span>
+                <span class="c1">#</span>
+                <span class="c1"># Store as 32-bit integers to save memory/disk-space.</span>
+                <span class="n">active_point_indices</span> <span class="o">=</span> <span class="p">(</span>
+                    <span class="n">topology_reconstruction</span><span class="o">.</span><span class="n">get_current_active_point_indices</span><span class="p">()</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span>
+                        <span class="n">np</span><span class="o">.</span><span class="n">int32</span>
+                    <span class="p">)</span>
+                <span class="p">)</span>
+
+                <span class="c1"># Store the active reconstructed seed point locations and their active point indices for the current time.</span>
                 <span class="c1">#</span>
                 <span class="c1"># Use a time "index" (associated with the current time - in the range `min_time &lt;= time &lt;= from_time`).</span>
                 <span class="n">time_index</span> <span class="o">=</span> <span class="n">topology_reconstruction</span><span class="o">.</span><span class="n">get_current_time_index</span><span class="p">()</span>
@@ -2153,12 +2121,9 @@
 <span class="k">def</span><span class="w"> </span><span class="nf">_build_and_reconstruct_ocean_seed_points_parallel</span><span class="p">(</span>
     <span class="n">time</span><span class="p">,</span>
     <span class="n">seafloor_grid</span><span class="p">,</span>
-    <span class="n">use_topological_model</span><span class="p">,</span>
 <span class="p">):</span>
     <span class="c1"># Dispatch from parallel helper function to TopologySeafloorGrid class method.</span>
-    <span class="n">seafloor_grid</span><span class="o">.</span><span class="n">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span>
-        <span class="n">time</span><span class="p">,</span> <span class="n">use_topological_model</span><span class="o">=</span><span class="n">use_topological_model</span>
-    <span class="p">)</span>
+    <span class="n">seafloor_grid</span><span class="o">.</span><span class="n">_build_and_reconstruct_ocean_seed_points</span><span class="p">(</span><span class="n">time</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_create_icosahedral_mesh</span><span class="p">(</span><span class="n">refinement_levels</span><span class="p">):</span>
