@@ -1150,25 +1150,8 @@ class TopologySeafloorGrid(object):
 
         return shifted_mor_points, np.array(point_spreading_rates)
 
-    def generate(self, use_topological_model=None):
-        """
-        Call :meth:`reconstruct_by_topologies` to generate the seafloor grids using topologies.
-
-        Parameters
-        ----------
-        use_topological_model : bool, optional
-            Deprecated, and ignored. It used to choose between two ways of reconstructing the seed points,
-            and there is now only one.
-
-            .. deprecated:: 2.1
-
-        """
-        if use_topological_model is not None:
-            warnings.warn(
-                "`use_topological_model` keyword argument has been deprecated, it is no longer used",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+    def generate(self):
+        """Call :meth:`reconstruct_by_topologies` to generate the seafloor grids using topologies."""
         return self.reconstruct_by_topologies()
 
     def reconstruct_by_topological_model(self):

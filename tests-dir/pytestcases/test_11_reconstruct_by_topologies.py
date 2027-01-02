@@ -542,17 +542,12 @@ def test_each_gridding_run_warns_once_about_a_gap(tmp_path, caplog):
         ]
 
 
-def test_arguments_and_methods_of_the_old_algorithm_are_deprecated(tmp_path):
+def test_argument_and_method_of_the_old_algorithm_are_deprecated(tmp_path):
     # Each warns of the line that calls it (Python only shows a DeprecationWarning of a line of the user's script, by default).
     with pytest.warns(DeprecationWarning) as warned:
         grid = _spreading_grid(tmp_path, subduction_collision_parameters=(5.0, 10.0))
-        grid.generate(use_topological_model=True)
         grid.reconstruct_by_topological_model()
-    for name in (
-        "subduction_collision_parameters",
-        "use_topological_model",
-        "reconstruct_by_topological_model",
-    ):
+    for name in ("subduction_collision_parameters", "reconstruct_by_topological_model"):
         assert [w.filename for w in warned if name in str(w.message)] == [__file__]
 
 
